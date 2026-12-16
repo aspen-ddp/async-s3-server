@@ -176,3 +176,27 @@ class NettyResponseSuite extends AnyFunSuite:
         assert(head.header("content-length").contains("10"))
         val rest = c.in.readAllBytes()
         assert(rest.length == 8)
+
+  test("an invalid response header closes the connection instead of hanging"):
+    val handler: HttpHandler = req =>
+      if req.rawPath == "/bad" then
+        Future.successful(HttpResponse(200, Headers("Bad Header" -> "x"), text("nope"), Some(4)))
+      else Future.successful(HttpResponse(200, Headers.empty, text("ok"), Some(2)))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send("GET /bad HTTP/1.1\r\nHost: h\r\n\r\n")
+        assert(c.in.readAllBytes().isEmpty)
+      TestClient.using(server.port): c =>
+        c.send("GET /good HTTP/1.1\r\nHost: h\r\n\r\n")
+        assert(c.readResponse().bodyString == "ok")
+
+  test("a body whose read() throws closes the connection and is cancelled"):
+    val cancelled = Promise[Unit]()
+    val body = new ByteStream:
+      def read(): Future[Option[ByteBuffer]] = throw new RuntimeException("boom")
+      def cancel(): Unit = cancelled.trySuccess(())
+    withServer(_ => Future.successful(HttpResponse(200, Headers.empty, body, None))): server =>
+      TestClient.using(server.port): c =>
+        c.send("GET /throws HTTP/1.1\r\nHost: h\r\n\r\n")
+        c.in.readAllBytes() // returns at EOF; the head may or may not have been flushed before the close
+        Await.result(cancelled.future, 5.seconds)

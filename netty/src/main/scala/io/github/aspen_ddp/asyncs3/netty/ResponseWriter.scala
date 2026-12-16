@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.http.{HttpRequest, HttpResponse, StreamAborted}
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, HttpRequest, HttpResponse, StreamAborted}
 import io.netty.buffer.Unpooled
 import io.netty.channel.{ChannelFuture, ChannelFutureListener, ChannelHandlerContext}
 import io.netty.handler.codec.http.{
@@ -11,6 +11,7 @@ import io.netty.util.AttributeKey
 import java.nio.ByteBuffer
 import java.util.concurrent.RejectedExecutionException
 import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success, Try}
 
 /** Writes one response to a channel, pulling its body with backpressure.
@@ -35,17 +36,27 @@ private[netty] object ResponseWriter:
   /** Writes `response` to `request`; completes when the last byte is flushed, fails if the body or channel fails. */
   def write(ctx: ChannelHandlerContext, request: HttpRequest, response: HttpResponse)(using
     ExecutionContext): Future[Unit] =
-    val w = new Writer(ctx, request.method == "HEAD", response)
-    try ctx.executor().execute(() => w.start())
-    catch case e: RejectedExecutionException => w.abort(new StreamAborted("Connection closed", e))
-    w.result
+    val isHead = request.method == "HEAD"
+    Try(head(isHead, response)) match
+      case Failure(e) =>
+        cancelQuietly(response.body)
+        Future.failed(e)
+      case Success(h) =>
+        val w = new Writer(ctx, isHead, h, response)
+        try ctx.executor().execute(() => w.start())
+        catch case e: RejectedExecutionException => w.abort(new StreamAborted("Connection closed", e))
+        w.result
 
   /** Resumes the channel's active writer, if it was waiting for the channel to become writable. Event loop only. */
   def writabilityChanged(ctx: ChannelHandlerContext): Unit =
     val w = ctx.channel().attr(Active).get()
     if w != null then w.writabilityChanged()
 
-  /** Builds the response head, applying the framing rules. */
+  private def cancelQuietly(body: ByteStream): Unit =
+    try body.cancel()
+    catch case NonFatal(_) => ()
+
+  /** Builds the response head, applying the framing rules. Throws on an invalid status or header. */
   private def head(isHead: Boolean, response: HttpResponse): DefaultHttpResponse =
     val h = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status))
     val headers = h.headers()
@@ -59,8 +70,11 @@ private[netty] object ResponseWriter:
           headers.set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
     h
 
-  private final class Writer(ctx: ChannelHandlerContext, isHead: Boolean, response: HttpResponse)(using
-    ExecutionContext):
+  private final class Writer(
+    ctx: ChannelHandlerContext,
+    isHead: Boolean,
+    head: DefaultHttpResponse,
+    response: HttpResponse)(using ExecutionContext):
     private val promise = Promise[Unit]()
     private val body = response.body
     private val expected = response.contentLength
@@ -72,8 +86,8 @@ private[netty] object ResponseWriter:
     def result: Future[Unit] = promise.future
 
     /** Runs on the event loop. */
-    def start(): Unit =
-      ctx.write(head(isHead, response))
+    def start(): Unit = guarded:
+      ctx.write(head)
       if isHead then
         body.cancel()
         whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
@@ -83,46 +97,55 @@ private[netty] object ResponseWriter:
         if !done then pull()
 
     /** Event loop only. */
-    def writabilityChanged(): Unit =
+    def writabilityChanged(): Unit = guarded:
       if waitingForWritable && !done && ctx.channel().isWritable then
         waitingForWritable = false
         pull()
 
     /** Safe from any thread; used when the event loop can no longer run tasks. */
     def abort(cause: Throwable): Unit =
-      body.cancel()
+      cancelQuietly(body)
       promise.tryFailure(cause)
 
     private def pull(): Unit =
-      body.read().onComplete: r =>
+      val f =
+        try body.read()
+        catch case NonFatal(e) => Future.failed(e)
+      f.onComplete: r =>
         try ctx.executor().execute(() => if !done then received(r))
         catch case e: RejectedExecutionException => abort(new StreamAborted("Connection closed", e))
 
-    private def received(r: Try[Option[ByteBuffer]]): Unit = r match
-      case Failure(e) => finish(Failure(e))
-      case Success(None) =>
-        expected match
-          case Some(n) if sent != n =>
-            finish(Failure(new IllegalStateException(s"Response body ended after $sent of $n bytes")))
-          case _ => whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
-      case Success(Some(buf)) if !buf.hasRemaining => pull()
-      case Success(Some(buf)) =>
-        sent += buf.remaining()
-        expected match
-          case Some(n) if sent > n =>
-            finish(Failure(new IllegalStateException(s"Response body longer than Content-Length $n")))
-          case _ =>
-            whenWritten(ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))):
-              if ctx.channel().isWritable then pull()
-              else waitingForWritable = true
+    private def received(r: Try[Option[ByteBuffer]]): Unit = guarded:
+      r match
+        case Failure(e) => finish(Failure(e))
+        case Success(None) =>
+          expected match
+            case Some(n) if sent != n =>
+              finish(Failure(new IllegalStateException(s"Response body ended after $sent of $n bytes")))
+            case _ => whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
+        case Success(Some(buf)) if !buf.hasRemaining => pull()
+        case Success(Some(buf)) =>
+          sent += buf.remaining()
+          expected match
+            case Some(n) if sent > n =>
+              finish(Failure(new IllegalStateException(s"Response body longer than Content-Length $n")))
+            case _ =>
+              whenWritten(ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))):
+                if ctx.channel().isWritable then pull()
+                else waitingForWritable = true
 
     /** Runs `next` on the event loop once `f` succeeds; fails the write if it does not. */
     private def whenWritten(f: ChannelFuture)(next: => Unit): Unit =
       f.addListener((f: ChannelFuture) =>
         if done then ()
-        else if f.isSuccess then next
+        else if f.isSuccess then guarded(next)
         else if f.isCancelled then finish(Failure(new StreamAborted("Write cancelled")))
         else finish(Failure(f.cause())))
+
+    /** Runs `f` on the event loop, failing the write if it throws, since Netty would only log the exception. */
+    private def guarded(f: => Unit): Unit =
+      try f
+      catch case NonFatal(e) => finish(Failure(e))
 
     private def finish(r: Try[Unit]): Unit =
       if !done then
@@ -130,5 +153,5 @@ private[netty] object ResponseWriter:
         waitingForWritable = false
         ctx.channel().closeFuture().removeListener(onClose)
         if ctx.channel().attr(Active).get() eq this then ctx.channel().attr(Active).set(null)
-        if r.isFailure then body.cancel()
+        if r.isFailure then cancelQuietly(body)
         promise.complete(r)
