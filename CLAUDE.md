@@ -22,6 +22,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - `core` has no library dependencies besides ScalaTest (test scope) and none on any HTTP server
 - Every API that runs callbacks takes a `given ExecutionContext`
 - No adapter ever buffers a whole body in memory; bodies flow as `ByteStream`s
+- `ByteStream.read()` and `cancel()` must not block: the Netty adapter calls them on the network event loop. A stream that has to wait returns a `Future` instead
 - Scala 3 quiet syntax: indentation-based, `if/then/else` indented, `test("..."):` style in ScalaTest
 
 ## Netty adapter behavior
@@ -30,15 +31,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Child channels run with `AUTO_READ` off; all channel state is touched only on the channel's event loop
 - One request at a time per connection; pipelined requests wait in a backlog until the response before them completes
 - Request bodies are pulled: each `HttpContent` is copied to a heap `ByteBuffer` and released at once; `ctx.read()` only while a body `read()` is pending and nothing is queued
-- `rawPath`/`rawQuery` reach the handler undecoded; an absolute-form target (`http://host/p`) is reduced to its path
+- `rawPath`/`rawQuery` reach the handler undecoded; an absolute-form target (`http://host/p`) is reduced to its path; any other target not starting with `/` (`*`, `foo`) gets `400` with `Connection: close`
 - Response framing is owned by `ResponseWriter`: `contentLength = Some(n)` sets `Content-Length: n` and a body of any other length closes the connection; `None` uses chunked encoding
 - Response bodies are pulled with backpressure: next `read()` only after the previous write completed and the channel is writable
-- HEAD: status and headers only, handler's `Content-Length` kept, body cancelled unread
+- Responses that never have a body (to HEAD, or status 1xx, 204, 304): status and headers only; `contentLength` is ignored, the handler's own `Content-Length` (if any) is kept as given and none is synthesised, no `Transfer-Encoding`; body cancelled unread; the connection stays usable
 - Channel closes while writing a response: the response body is cancelled
 - Client disconnect (close or socket error) fails a pending request-body `read()` with `StreamAborted`, and every later read
 - Response sent before the request body was fully received: `Connection: close`, then close; the rest of the body is not drained
 - Handler `Future` fails, handler throws, or its response cannot be sent: `500` with empty body if nothing was sent yet, else close; logged to `System.err`
-- `Expect: 100-continue` is answered with `100` as soon as the request head arrives (deferring it until auth is a later chunk)
+- `Expect: 100-continue` is answered with `100` as soon as the request head arrives (deferring it until auth is a later chunk). This is Netty's `HttpServerExpectContinueHandler`: it removes the `Expect` header before the handler sees the request, and a pipelined `Expect` request decoded while a previous response is still streaming makes it write the `100` mid-response, which fails and closes the connection (affects pipelining clients only). To be replaced by our own handling in L3
 - Request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, other decode failures `400`; all with `Connection: close`
 - `Connection: close` from the client, or HTTP/1.0 without keep-alive: close after the response; HTTP/1.0 unknown-length bodies are sent unchunked and ended by close
 - Logging is `System.err` for now; a logging library is chosen in a later chunk

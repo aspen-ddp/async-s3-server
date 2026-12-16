@@ -118,6 +118,66 @@ class NettyResponseSuite extends AnyFunSuite:
         assert(headBody.reads.get == 0)
         assert(headBody.cancelled.isCompleted)
 
+  test("304 keeps the handler's Content-Length and sends no body; connection stays usable"):
+    val notModified = new Generated(12345)
+    val handler: HttpHandler = req =>
+      if req.rawPath == "/cached" then
+        Future.successful(HttpResponse(304, Headers("Content-Length" -> "12345", "ETag" -> "\"e\""), notModified))
+      else Future.successful(HttpResponse(200, Headers.empty, text("got it"), Some(6)))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send("GET /cached HTTP/1.1\r\nHost: h\r\nIf-None-Match: \"e\"\r\n\r\n")
+        val head = c.readHead()
+        assert(head.status == 304)
+        assert(head.headers.count((n, _) => n.equalsIgnoreCase("content-length")) == 1)
+        assert(head.header("content-length").contains("12345"))
+        assert(head.header("transfer-encoding").isEmpty)
+        // If any body bytes were sent they would be parsed as the next status line and fail.
+        c.send("GET /obj HTTP/1.1\r\nHost: h\r\n\r\n")
+        val r = c.readResponse()
+        assert(r.status == 200)
+        assert(r.bodyString == "got it")
+        assert(notModified.reads.get == 0)
+        assert(notModified.cancelled.isCompleted)
+
+  test("304 without a handler Content-Length sends neither Content-Length nor Transfer-Encoding"):
+    val handler: HttpHandler = req =>
+      if req.rawPath == "/cached" then Future.successful(HttpResponse(304))
+      else if req.rawPath == "/chunked" then Future.successful(HttpResponse(304, Headers.empty, text("x"), None))
+      else Future.successful(HttpResponse(200, Headers.empty, text("got it"), Some(6)))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        for path <- Seq("/cached", "/chunked") do
+          c.send(s"GET $path HTTP/1.1\r\nHost: h\r\n\r\n")
+          val head = c.readHead()
+          assert(head.status == 304)
+          assert(head.header("content-length").isEmpty, path)
+          assert(head.header("transfer-encoding").isEmpty, path)
+          assert(head.header("connection").isEmpty, path)
+        c.send("GET /obj HTTP/1.1\r\nHost: h\r\n\r\n")
+        val r = c.readResponse()
+        assert(r.status == 200)
+        assert(r.bodyString == "got it")
+
+  test("204 sends no body and cancels its body stream unread"):
+    val noContent = new Generated(500)
+    val handler: HttpHandler = req =>
+      if req.rawPath == "/del" then Future.successful(HttpResponse(204, Headers.empty, noContent, Some(500)))
+      else Future.successful(HttpResponse(200, Headers.empty, text("got it"), Some(6)))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send("DELETE /del HTTP/1.1\r\nHost: h\r\n\r\n")
+        val head = c.readHead()
+        assert(head.status == 204)
+        assert(head.header("content-length").isEmpty)
+        assert(head.header("transfer-encoding").isEmpty)
+        c.send("GET /obj HTTP/1.1\r\nHost: h\r\n\r\n")
+        val r = c.readResponse()
+        assert(r.status == 200)
+        assert(r.bodyString == "got it")
+        assert(noContent.reads.get == 0)
+        assert(noContent.cancelled.isCompleted)
+
   test("client disconnect during download cancels the response body"):
     val body = new Generated(Long.MaxValue)
     withServer(_ => Future.successful(HttpResponse(200, Headers.empty, body, None))): server =>

@@ -203,3 +203,30 @@ class NettyFailureSuite extends AnyFunSuite:
         assert(c.readResponse().bodyString == "/bkt/key%20x a=1")
         c.send("GET HTTP://host?a=2 HTTP/1.1\r\nHost: host\r\n\r\n")
         assert(c.readResponse().bodyString == "/ a=2")
+
+  test("a request target that is neither origin-form nor absolute-form gets 400"):
+    val called = new AtomicLong
+    val handler: HttpHandler = _ =>
+      called.incrementAndGet()
+      Future.successful(textResponse("ok"))
+    withServer(handler): server =>
+      for target <- Seq("foo", "*") do
+        TestClient.using(server.port): c =>
+          c.send(s"GET $target HTTP/1.1\r\nHost: h\r\n\r\n")
+          val r = c.readResponse()
+          assert(r.status == 400, target)
+          assert(r.header("connection").exists(_.equalsIgnoreCase("close")), target)
+          assert(c.in.read() == -1, target)
+      assert(called.get == 0)
+
+  test("a second read() while the first is pending fails with IllegalStateException"):
+    val handler: HttpHandler = req =>
+      val first = req.body.read() // no body bytes have been sent, so this stays pending
+      val second = req.body.read()
+      second.transformWith: r =>
+        first.transform(_ => Success(textResponse(r.failed.map(_.getClass.getSimpleName).getOrElse("succeeded"))))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send("PUT /bkt/up HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n")
+        val r = c.readResponse()
+        assert(r.bodyString == "IllegalStateException")

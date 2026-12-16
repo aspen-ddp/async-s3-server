@@ -88,10 +88,15 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     else
       o match
         case r: NettyRequest =>
-          startRequest(ctx, r)
-          r match
-            case c: HttpContent => body.nn.offer(c)
-            case _ => ()
+          splitTarget(r.uri()) match
+            case None =>
+              ReferenceCountUtil.release(r)
+              rejectWith(ctx, HttpResponseStatus.BAD_REQUEST, s"invalid request target ${r.uri()}")
+            case Some(target) =>
+              startRequest(ctx, r, target)
+              r match
+                case c: HttpContent => body.nn.offer(c)
+                case _ => ()
         case other => ReferenceCountUtil.release(other)
 
   /** Answers a request the codec failed to decode, then closes. Only called while idle. */
@@ -102,17 +107,21 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
       case _: TooLongHttpHeaderException => HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE
       case _: TooLongHttpLineException => HttpResponseStatus.REQUEST_URI_TOO_LONG
       case _ => HttpResponseStatus.BAD_REQUEST
-    log(s"Rejecting request from ${ctx.channel().remoteAddress()} with $status: $cause")
+    rejectWith(ctx, status, cause.toString)
+
+  /** Answers `status` with `Connection: close` and closes, skipping whatever else arrives. Only called while idle. */
+  private def rejectWith(ctx: ChannelHandlerContext, status: HttpResponseStatus, reason: String): Unit =
+    log(s"Rejecting request from ${ctx.channel().remoteAddress()} with $status: $reason")
     closing = true
     releaseBacklog()
     val response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status)
     response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0).set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
     ctx.writeAndFlush(response).addListener((_: ChannelFuture) => closeGracefully(ctx))
 
-  private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest): Unit =
+  private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest, target: (String, String)): Unit =
     val b = new RequestBody(ctx)
     body = b
-    val (rawPath, rawQuery) = splitTarget(r.uri())
+    val (rawPath, rawQuery) = target
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
     val request = HttpRequest(r.method().name(), rawPath, rawQuery, headers, b)
     val prepare = connectionPolicy(b, HttpUtil.isKeepAlive(r), r.protocolVersion() == HttpVersion.HTTP_1_0)
@@ -182,20 +191,22 @@ private[netty] object ConnectionHandler:
       case _ => ctx.close()
 
   /** Splits a request target into undecoded path and query. An absolute-form target (`http://host/p?q`, as sent to
-    * proxies) loses its scheme and authority, so the path starts with `/` (and is `/` when empty).
+    * proxies) loses its scheme and authority, so the path starts with `/` (and is `/` when empty). Any other target
+    * that does not start with `/` (`*`, `foo`, an authority) is invalid: `None`.
     */
-  def splitTarget(uri: String): (String, String) =
-    val target = stripAuthority(uri)
-    val q = target.indexOf('?')
-    if q < 0 then (target, "") else (target.substring(0, q), target.substring(q + 1))
+  def splitTarget(uri: String): Option[(String, String)] =
+    stripAuthority(uri).map: target =>
+      val q = target.indexOf('?')
+      if q < 0 then (target, "") else (target.substring(0, q), target.substring(q + 1))
 
-  private def stripAuthority(uri: String): String =
+  private def stripAuthority(uri: String): Option[String] =
     val s = uri.indexOf("://")
     val absolute = !uri.startsWith("/") && s > 0 &&
       uri.substring(0, s).forall(c => c.isLetterOrDigit || c == '+' || c == '-' || c == '.')
-    if !absolute then uri
+    if uri.startsWith("/") then Some(uri)
+    else if !absolute then None
     else
       val end = uri.indexWhere(c => c == '/' || c == '?', s + 3) match
         case -1 => uri.length
         case i => i
-      if end < uri.length && uri.charAt(end) == '/' then uri.substring(end) else "/" + uri.substring(end)
+      Some(if end < uri.length && uri.charAt(end) == '/' then uri.substring(end) else "/" + uri.substring(end))

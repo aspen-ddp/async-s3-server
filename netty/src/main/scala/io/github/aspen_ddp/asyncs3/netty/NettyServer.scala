@@ -24,7 +24,8 @@ final case class NettyServerConfig(
   *  - Request bodies are pulled: the socket is read only while the handler has a `read()` outstanding on the body.
   *  - Each connection serves one request at a time; pipelined requests wait for the response before them.
   *  - The raw path and query reach the handler undecoded; an absolute-form target (`http://host/p`) is reduced to
-  *    its path, so the path always starts with `/`.
+  *    its path, so the path always starts with `/`. Any other target not starting with `/` (`*`, `foo`) gets `400`
+  *    with `Connection: close`.
   *
   * Failures and connection management:
   *  - Client disconnect (close or socket error) fails a pending body `read()` with `StreamAborted`, and every later
@@ -34,7 +35,10 @@ final case class NettyServerConfig(
   *  - A handler whose `Future` fails, or that throws, or that returns a response that cannot be sent (an invalid
   *    header), gets a `500` with an empty body if no response byte was sent yet; otherwise (e.g. its body fails
   *    mid-stream) the connection is closed. Failures are logged to `System.err`.
-  *  - `Expect: 100-continue` is answered with `100 Continue` as soon as the request head arrives.
+  *  - `Expect: 100-continue` is answered with `100 Continue` as soon as the request head arrives, by Netty's
+  *    `HttpServerExpectContinueHandler`, which removes the `Expect` header before the handler sees the request.
+  *  - Responses that never have a body (to HEAD, or 1xx, 204, 304) carry only the handler's own `Content-Length`,
+  *    if any; their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
   *    undecodable request `400`, each with `Connection: close`, then the connection is closed.
   *  - `Connection: close` from the client, or HTTP/1.0 without `Connection: keep-alive`, closes the connection

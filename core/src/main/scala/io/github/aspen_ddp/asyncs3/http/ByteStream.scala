@@ -21,6 +21,8 @@ final class BodyTooLarge(limit: Long) extends Exception(s"Body exceeds limit of 
   *  - Once a read fails, the stream is unusable and every later read fails too.
   *  - `cancel()` may be called at any time, from any thread, including after end of stream. A read pending at that
   *    moment, and every later read, fails with [[StreamAborted]]. `cancel()` is idempotent.
+  *  - `read()` and `cancel()` must not block: server adapters call them on network event-loop threads. A stream
+  *    that has to wait for data returns a `Future` that completes later instead.
   */
 trait ByteStream:
   def read(): Future[Option[ByteBuffer]]

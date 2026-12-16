@@ -17,9 +17,10 @@ import scala.util.{Failure, Success, Try}
 /** Writes one response to a channel, pulling its body with backpressure.
   *
   * The writer owns the framing headers: a handler's `Transfer-Encoding` is always dropped, and `Content-Length`
-  * follows `contentLength` (`Some(n)`: `Content-Length: n`; `None`: chunked, no `Content-Length`). A HEAD response
-  * is the exception: a handler-supplied `Content-Length` is kept as given, the body is cancelled unread, and only the
-  * head is sent.
+  * follows `contentLength` (`Some(n)`: `Content-Length: n`; `None`: chunked, no `Content-Length`). A response that
+  * never has a body (to HEAD, or with status 1xx, 204 or 304) is the exception: `contentLength` is ignored, a
+  * handler-supplied `Content-Length` is kept as given (none is synthesised), no `Transfer-Encoding` is set, the body
+  * is cancelled unread, and only the head is sent; the connection stays usable.
   *
   * The body is pulled one buffer at a time: the next `read()` is issued only once the previous buffer's write has
   * completed and the channel is writable, so a slow client stops the body from being read. A body that yields more
@@ -51,13 +52,13 @@ private[netty] object ResponseWriter:
     request: HttpRequest,
     response: HttpResponse,
     prepare: NettyResponse => Boolean)(using ExecutionContext): Future[Boolean] =
-    val isHead = request.method == "HEAD"
-    Try(head(isHead, response)) match
+    val bodiless = request.method == "HEAD" || neverHasBody(response.status)
+    Try(head(bodiless, response)) match
       case Failure(e) =>
         cancelQuietly(response.body)
         Future.failed(new WriteFailed(false, e))
       case Success(h) =>
-        val w = new Writer(ctx, isHead, h, response, prepare)
+        val w = new Writer(ctx, bodiless, h, response, prepare)
         try ctx.executor().execute(() => w.start())
         catch case e: RejectedExecutionException => w.abort(new StreamAborted("Connection closed", e))
         w.result
@@ -71,13 +72,17 @@ private[netty] object ResponseWriter:
     try body.cancel()
     catch case NonFatal(_) => ()
 
+  /** Statuses whose responses never carry a body (RFC 9110 §6.4.1). */
+  private def neverHasBody(status: Int): Boolean =
+    (status >= 100 && status < 200) || status == 204 || status == 304
+
   /** Builds the response head, applying the framing rules. Throws on an invalid status or header. */
-  private def head(isHead: Boolean, response: HttpResponse): DefaultHttpResponse =
+  private def head(bodiless: Boolean, response: HttpResponse): DefaultHttpResponse =
     val h = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status))
     val headers = h.headers()
     response.headers.entries.foreach((n, v) => headers.add(n, v))
     headers.remove(HttpHeaderNames.TRANSFER_ENCODING)
-    if !(isHead && headers.contains(HttpHeaderNames.CONTENT_LENGTH)) then
+    if !bodiless then
       response.contentLength match
         case Some(n) => headers.set(HttpHeaderNames.CONTENT_LENGTH, n)
         case None =>
@@ -87,7 +92,7 @@ private[netty] object ResponseWriter:
 
   private final class Writer(
     ctx: ChannelHandlerContext,
-    isHead: Boolean,
+    bodiless: Boolean,
     head: DefaultHttpResponse,
     response: HttpResponse,
     prepare: NettyResponse => Boolean)(using ExecutionContext):
@@ -108,8 +113,8 @@ private[netty] object ResponseWriter:
       keepAlive = prepare(head)
       committed = true
       ctx.write(head)
-      if isHead then
-        body.cancel()
+      if bodiless then
+        cancelQuietly(body)
         whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
       else
         ctx.channel().attr(Active).set(this)
@@ -174,7 +179,7 @@ private[netty] object ResponseWriter:
         ctx.channel().closeFuture().removeListener(onClose)
         if ctx.channel().attr(Active).get() eq this then ctx.channel().attr(Active).set(null)
         r match
-          case Success(_) => promise.success(keepAlive)
+          case Success(_) => promise.trySuccess(keepAlive)
           case Failure(e) =>
             cancelQuietly(body)
-            promise.failure(new WriteFailed(committed, e))
+            promise.tryFailure(new WriteFailed(committed, e))
