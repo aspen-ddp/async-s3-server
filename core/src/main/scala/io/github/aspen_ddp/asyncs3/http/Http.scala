@@ -7,7 +7,9 @@ import scala.concurrent.Future
   */
 final case class HttpRequest(method: String, rawPath: String, rawQuery: String, headers: Headers, body: ByteStream)
 
-/** A response. `contentLength = None` means chunked transfer encoding. */
+/** A response. `contentLength` defaults to `Some(0)`, so a response with a body must set it; `None` means chunked
+  * transfer encoding.
+  */
 final case class HttpResponse(
   status: Int,
   headers: Headers = Headers.empty,

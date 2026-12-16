@@ -13,11 +13,14 @@ final class BodyTooLarge(limit: Long) extends Exception(s"Body exceeds limit of 
 /** An asynchronous, pull-based stream of byte buffers (a request or response body).
   *
   * Contract:
-  *  - At most one `read()` may be outstanding; a second concurrent call fails with `IllegalStateException`.
-  *  - `None` means end of stream, and keeps being returned by subsequent reads.
-  *  - The returned buffer belongs to the caller.
-  *  - After `cancel()` every read fails with [[StreamAborted]].
-  *  - `cancel()` is idempotent.
+  *  - A new `read()` may be issued only after the future from the previous one has completed; otherwise it fails
+  *    with `IllegalStateException`.
+  *  - A successful read yields `Some(buffer)`, positioned at its content with `remaining() > 0` (never empty), and
+  *    the buffer belongs to the caller.
+  *  - `None` means end of stream, and is returned again by every later read (unless the stream was cancelled).
+  *  - Once a read fails, the stream is unusable and every later read fails too.
+  *  - `cancel()` may be called at any time, from any thread, including after end of stream. A read pending at that
+  *    moment, and every later read, fails with [[StreamAborted]]. `cancel()` is idempotent.
   */
 trait ByteStream:
   def read(): Future[Option[ByteBuffer]]
@@ -25,11 +28,14 @@ trait ByteStream:
 
 object ByteStream:
 
-  /** A stream that is immediately at its end. */
-  val empty: ByteStream = apply()
+  /** A stream that is immediately at its end. It is stateless and safe to share: `cancel()` is a no-op. */
+  val empty: ByteStream = new ByteStream:
+    def read(): Future[Option[ByteBuffer]] = Future.successful(None)
+    def cancel(): Unit = ()
 
-  /** An in-memory stream yielding each array, in order, as one buffer. */
-  def apply(chunks: Array[Byte]*): ByteStream = new InMemory(chunks.iterator.map(ByteBuffer.wrap).toVector)
+  /** An in-memory stream yielding each non-empty array, in order, as one buffer. */
+  def apply(chunks: Array[Byte]*): ByteStream =
+    new InMemory(chunks.iterator.filter(_.length > 0).map(ByteBuffer.wrap).toVector)
 
   /** Reads the stream to its end. Fails with [[BodyTooLarge]], cancelling the stream, once more than `limit`
     * bytes have arrived.

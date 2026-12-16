@@ -43,3 +43,19 @@ class ByteStreamSuite extends AnyFunSuite:
 
   test("empty returns None immediately"):
     assert(await(ByteStream.empty.read()).isEmpty)
+
+  test("cancelling the shared empty stream does not affect later reads"):
+    ByteStream.empty.cancel()
+    assert(await(ByteStream.empty.read()).isEmpty)
+
+  test("apply skips empty arrays, so buffers are never empty"):
+    val s = ByteStream(Array.empty[Byte], "a".getBytes(UTF_8), Array.empty[Byte])
+    assert(str(await(s.read())) == Some("a"))
+    assert(await(s.read()).isEmpty)
+
+  test("cancel after end of stream makes later reads fail"):
+    val s = ByteStream("a".getBytes(UTF_8))
+    await(s.read())
+    assert(await(s.read()).isEmpty)
+    s.cancel()
+    assertThrows[StreamAborted](await(s.read()))

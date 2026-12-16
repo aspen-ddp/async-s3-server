@@ -13,7 +13,7 @@ final case class Headers(entries: Vector[(String, String)]):
 
   def add(name: String, value: String): Headers = Headers(entries :+ (name -> value))
 
-  /** Replaces every existing header of that name (any case) with a single one. */
+  /** Replaces every existing header of that name (any case) with a single one, which moves to the end. */
   def set(name: String, value: String): Headers =
     Headers(entries.filterNot((n, _) => n.equalsIgnoreCase(name)) :+ (name -> value))
 

@@ -8,10 +8,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 ## Modules
 
-| Module  | Package                          | Purpose                                                           |
-|---------|----------------------------------|-------------------------------------------------------------------|
-| `core`  | `io.github.aspen_ddp.asyncs3.http` | Server-agnostic HTTP types and S3 protocol logic. Only dep: ScalaTest (test) |
-| `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers. Depends on `core`        |
+| Module  | Package                             | Purpose                                                            |
+|---------|-------------------------------------|--------------------------------------------------------------------|
+| `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types and S3 protocol logic                   |
+| `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -19,6 +19,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 - Organization `io.github.aspen-ddp`, version `0.1-SNAPSHOT`, Scala `3.7.3`, `scalacOptions ++= Seq("-feature", "-deprecation")`
 - Asynchrony uses Scala `Future`s with `given ExecutionContext`; no Java interface is required
+- `core` has no library dependencies besides ScalaTest (test scope) and none on any HTTP server
+- Every API that runs callbacks takes a `given ExecutionContext`
+- No adapter ever buffers a whole body in memory; bodies flow as `ByteStream`s
 - Scala 3 quiet syntax: indentation-based, `if/then/else` indented, `test("..."):` style in ScalaTest
 
 ## Build and test
