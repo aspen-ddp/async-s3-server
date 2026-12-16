@@ -4,8 +4,8 @@ import io.github.aspen_ddp.asyncs3.http.{ByteStream, HttpRequest, HttpResponse, 
 import io.netty.buffer.Unpooled
 import io.netty.channel.{ChannelFuture, ChannelFutureListener, ChannelHandlerContext}
 import io.netty.handler.codec.http.{
-  DefaultHttpContent, DefaultHttpResponse, HttpHeaderNames, HttpHeaderValues, HttpResponseStatus, HttpVersion,
-  LastHttpContent
+  DefaultHttpContent, DefaultHttpResponse, HttpHeaderNames, HttpHeaderValues, HttpResponse as NettyResponse,
+  HttpResponseStatus, HttpVersion, LastHttpContent
 }
 import io.netty.util.AttributeKey
 import java.nio.ByteBuffer
@@ -26,23 +26,38 @@ import scala.util.{Failure, Success, Try}
   * or fewer bytes than a known `contentLength` fails the write (the caller closes the connection); the excess is
   * never sent. If the channel closes first, the body is cancelled.
   *
+  * Just before the head is written, on the event loop, `prepare` may adjust its headers (the connection-management
+  * ones) and decides whether the connection can serve another request afterwards; the write completes with that
+  * decision. A failed write fails with [[ResponseWriter.WriteFailed]], which tells whether the head had already been
+  * handed to the channel.
+  *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
   */
 private[netty] object ResponseWriter:
 
+  /** Failure of a response write. `committed` is true once the head was handed to the channel: from then on no other
+    * response can be sent on the connection.
+    */
+  final class WriteFailed(val committed: Boolean, cause: Throwable) extends Exception(cause.toString, cause)
+
   private val Active = AttributeKey.valueOf[Writer]("asyncs3.responseWriter")
 
-  /** Writes `response` to `request`; completes when the last byte is flushed, fails if the body or channel fails. */
-  def write(ctx: ChannelHandlerContext, request: HttpRequest, response: HttpResponse)(using
-    ExecutionContext): Future[Unit] =
+  /** Writes `response` to `request`. Completes, once the last byte is flushed, with `prepare`'s keep-alive decision;
+    * fails with [[WriteFailed]] if the response, its body or the channel fails.
+    */
+  def write(
+    ctx: ChannelHandlerContext,
+    request: HttpRequest,
+    response: HttpResponse,
+    prepare: NettyResponse => Boolean)(using ExecutionContext): Future[Boolean] =
     val isHead = request.method == "HEAD"
     Try(head(isHead, response)) match
       case Failure(e) =>
         cancelQuietly(response.body)
-        Future.failed(e)
+        Future.failed(new WriteFailed(false, e))
       case Success(h) =>
-        val w = new Writer(ctx, isHead, h, response)
+        val w = new Writer(ctx, isHead, h, response, prepare)
         try ctx.executor().execute(() => w.start())
         catch case e: RejectedExecutionException => w.abort(new StreamAborted("Connection closed", e))
         w.result
@@ -74,19 +89,24 @@ private[netty] object ResponseWriter:
     ctx: ChannelHandlerContext,
     isHead: Boolean,
     head: DefaultHttpResponse,
-    response: HttpResponse)(using ExecutionContext):
-    private val promise = Promise[Unit]()
+    response: HttpResponse,
+    prepare: NettyResponse => Boolean)(using ExecutionContext):
+    private val promise = Promise[Boolean]()
     private val body = response.body
     private val expected = response.contentLength
     private var sent = 0L
     private var waitingForWritable = false
     private var done = false
+    @volatile private var committed = false // read by abort() off the event loop
+    private var keepAlive = false
     private val onClose: ChannelFutureListener = _ => finish(Failure(new StreamAborted("Connection closed")))
 
-    def result: Future[Unit] = promise.future
+    def result: Future[Boolean] = promise.future
 
     /** Runs on the event loop. */
     def start(): Unit = guarded:
+      keepAlive = prepare(head)
+      committed = true
       ctx.write(head)
       if isHead then
         body.cancel()
@@ -105,7 +125,7 @@ private[netty] object ResponseWriter:
     /** Safe from any thread; used when the event loop can no longer run tasks. */
     def abort(cause: Throwable): Unit =
       cancelQuietly(body)
-      promise.tryFailure(cause)
+      promise.tryFailure(new WriteFailed(committed, cause))
 
     private def pull(): Unit =
       val f =
@@ -153,5 +173,8 @@ private[netty] object ResponseWriter:
         waitingForWritable = false
         ctx.channel().closeFuture().removeListener(onClose)
         if ctx.channel().attr(Active).get() eq this then ctx.channel().attr(Active).set(null)
-        if r.isFailure then cancelQuietly(body)
-        promise.complete(r)
+        r match
+          case Success(_) => promise.success(keepAlive)
+          case Failure(e) =>
+            cancelQuietly(body)
+            promise.failure(new WriteFailed(committed, e))

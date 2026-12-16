@@ -1,26 +1,40 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.http.{Headers, HttpHandler, HttpRequest, StreamAborted}
-import io.netty.channel.{ChannelHandlerContext, ChannelInboundHandlerAdapter}
-import io.netty.handler.codec.http.{HttpContent, HttpObject, HttpRequest as NettyRequest}
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpHandler, HttpRequest, HttpResponse, StreamAborted}
+import io.netty.channel.{ChannelFuture, ChannelHandlerContext, ChannelInboundHandlerAdapter}
+import io.netty.channel.socket.SocketChannel
+import io.netty.handler.codec.http.{
+  DefaultFullHttpResponse, HttpContent, HttpHeaderNames, HttpHeaderValues, HttpObject, HttpRequest as NettyRequest,
+  HttpResponse as NettyResponse, HttpResponseStatus, HttpUtil, HttpVersion, TooLongHttpHeaderException,
+  TooLongHttpLineException
+}
 import io.netty.util.ReferenceCountUtil
 import java.util.ArrayDeque
+import java.util.concurrent.RejectedExecutionException
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success, Try}
 
 /** Serves one connection, one request at a time: decoded request -> [[HttpHandler]] (on the `ExecutionContext`) ->
   * response. The channel runs with auto-read off; while a request is in flight the socket is read only on behalf
   * of its [[RequestBody]], and once the response completes `ctx.read()` asks for the next request. Messages of
   * pipelined requests that arrive early wait in a backlog. All state here is confined to the channel's event loop.
+  *
+  * Failure handling and connection management follow the rules listed on [[NettyServer]].
   */
 private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: ExecutionContext)
     extends ChannelInboundHandlerAdapter:
+  import ConnectionHandler.*
+
   /** Body of the request in flight; null when idle. */
   private var body: RequestBody | Null = null
 
   /** Messages that arrived after the in-flight request's body ended, belonging to later requests. */
   private val backlog = new ArrayDeque[HttpObject]
+
+  /** Set once the connection is being closed: no further request is started. */
+  private var closing = false
 
   override def channelActive(ctx: ChannelHandlerContext): Unit =
     ctx.read()
@@ -32,10 +46,14 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
 
   override def channelReadComplete(ctx: ChannelHandlerContext): Unit =
     if body != null then body.nn.readComplete()
+    // Idle, yet the read produced no request (HttpServerExpectContinueHandler answered one with 417 and dropped
+    // it): keep reading, or the connection would stall.
+    else if !closing then ctx.read()
 
   override def channelInactive(ctx: ChannelHandlerContext): Unit =
+    closing = true
     if body != null then body.nn.fail(new StreamAborted("Connection closed"))
-    while !backlog.isEmpty do ReferenceCountUtil.release(backlog.poll())
+    releaseBacklog()
     ctx.fireChannelInactive()
 
   override def channelWritabilityChanged(ctx: ChannelHandlerContext): Unit =
@@ -43,21 +61,30 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     ctx.fireChannelWritabilityChanged()
 
   override def exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable): Unit =
-    System.err.println(s"Closing connection ${ctx.channel().remoteAddress()}: $cause")
+    log(s"Closing connection ${ctx.channel().remoteAddress()}: $cause")
+    closing = true
     if body != null then body.nn.fail(new StreamAborted("Connection failed", cause))
     ctx.close()
 
   private def dispatch(ctx: ChannelHandlerContext, o: HttpObject): Unit =
     val current = body
-    if o.decoderResult().isFailure then
+    if closing then
       ReferenceCountUtil.release(o)
-      ctx.close()
     else if current != null && !current.fullyReceived then
       o match
+        case c: HttpContent if c.decoderResult().isFailure =>
+          val cause = c.decoderResult().cause()
+          ReferenceCountUtil.release(c)
+          log(s"Malformed request body, closing connection ${ctx.channel().remoteAddress()}: $cause")
+          closing = true
+          current.fail(new StreamAborted("Malformed request body", cause))
+          ctx.close()
         case c: HttpContent => current.offer(c)
         case other => ReferenceCountUtil.release(other)
     else if current != null then
       backlog.add(o)
+    else if o.decoderResult().isFailure then
+      reject(ctx, o)
     else
       o match
         case r: NettyRequest =>
@@ -67,30 +94,108 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
             case _ => ()
         case other => ReferenceCountUtil.release(other)
 
+  /** Answers a request the codec failed to decode, then closes. Only called while idle. */
+  private def reject(ctx: ChannelHandlerContext, o: HttpObject): Unit =
+    val cause = o.decoderResult().cause()
+    ReferenceCountUtil.release(o)
+    val status = cause match
+      case _: TooLongHttpHeaderException => HttpResponseStatus.REQUEST_HEADER_FIELDS_TOO_LARGE
+      case _: TooLongHttpLineException => HttpResponseStatus.REQUEST_URI_TOO_LONG
+      case _ => HttpResponseStatus.BAD_REQUEST
+    log(s"Rejecting request from ${ctx.channel().remoteAddress()} with $status: $cause")
+    closing = true
+    releaseBacklog()
+    val response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status)
+    response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0).set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
+    ctx.writeAndFlush(response).addListener((_: ChannelFuture) => closeGracefully(ctx))
+
   private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest): Unit =
     val b = new RequestBody(ctx)
     body = b
-    val uri = r.uri()
-    val q = uri.indexOf('?')
-    val (rawPath, rawQuery) = if q < 0 then (uri, "") else (uri.substring(0, q), uri.substring(q + 1))
+    val (rawPath, rawQuery) = splitTarget(r.uri())
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
     val request = HttpRequest(r.method().name(), rawPath, rawQuery, headers, b)
+    val prepare = connectionPolicy(b, HttpUtil.isKeepAlive(r), r.protocolVersion() == HttpVersion.HTTP_1_0)
+    val remote = ctx.channel().remoteAddress()
     Future(handler.handle(request)).flatten
-      .flatMap(response => ResponseWriter.write(ctx, request, response))
-      .onComplete(result => ctx.executor().execute(() => requestDone(ctx, b, result)))
+      .recover:
+        case NonFatal(e) =>
+          log(s"Handler failed for ${request.method} ${request.rawPath} from $remote, replying 500: $e")
+          HttpResponse(500)
+      .flatMap(response => ResponseWriter.write(ctx, request, response, prepare))
+      .recoverWith:
+        case f: ResponseWriter.WriteFailed if !f.committed =>
+          log(s"Invalid response to ${request.method} ${request.rawPath} from $remote, replying 500: ${f.getCause}")
+          ResponseWriter.write(ctx, request, HttpResponse(500), prepare)
+      .onComplete: result =>
+        try ctx.executor().execute(() => requestDone(ctx, b, result))
+        catch case _: RejectedExecutionException => () // the event loop has shut down, taking the channel with it
 
   /** Runs on the event loop once the response is written (or failed). */
-  private def requestDone(ctx: ChannelHandlerContext, b: RequestBody, result: Try[Unit]): Unit =
+  private def requestDone(ctx: ChannelHandlerContext, b: RequestBody, result: Try[Boolean]): Unit =
     result match
       case Failure(e) =>
-        System.err.println(s"Request failed, closing connection ${ctx.channel().remoteAddress()}: $e")
+        log(s"Response failed, closing connection ${ctx.channel().remoteAddress()}: ${Option(e.getCause).getOrElse(e)}")
+        closing = true
         b.fail(new StreamAborted("Request failed", e))
         ctx.close()
-      case Success(_) if !b.fullyReceived =>
-        // The rest of the body is still on the wire, so the next request cannot be found.
-        b.fail(new StreamAborted("Response sent before the request body was read"))
-        ctx.close()
-      case Success(_) =>
+      case Success(false) =>
+        // The client asked to close, or the rest of the body is still on the wire so the next request cannot be
+        // found. The body is not drained.
+        closing = true
+        if !b.fullyReceived then b.fail(new StreamAborted("Response sent before the request body was read"))
+        releaseBacklog()
+        closeGracefully(ctx)
+      case Success(true) =>
         body = null
         while !backlog.isEmpty && (body == null || !body.nn.fullyReceived) do dispatch(ctx, backlog.poll())
-        if body == null then ctx.read()
+        if body == null && !closing then ctx.read()
+
+  private def releaseBacklog(): Unit =
+    while !backlog.isEmpty do ReferenceCountUtil.release(backlog.poll())
+
+private[netty] object ConnectionHandler:
+
+  private def log(msg: String): Unit = System.err.println(msg)
+
+  /** Decides, just before the response head is written (on the event loop), whether the connection stays open, and
+    * sets the `Connection` header to match. It stays open only if the client keeps it alive, the request body was
+    * fully received, and the response neither says `Connection: close` nor needs the close to end its body.
+    */
+  private def connectionPolicy(b: RequestBody, clientKeepAlive: Boolean, http10: Boolean): NettyResponse => Boolean =
+    head =>
+      val h = head.headers()
+      // HTTP/1.0 has no chunked encoding: send the body raw and end it by closing.
+      val unframed = http10 && HttpUtil.isTransferEncodingChunked(head)
+      if unframed then h.remove(HttpHeaderNames.TRANSFER_ENCODING)
+      val keepAlive = clientKeepAlive && b.fullyReceived && !unframed && HttpUtil.isKeepAlive(head)
+      if !keepAlive then h.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
+      else if http10 then h.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE)
+      keepAlive
+
+  /** Sends FIN after what was written, then closes. Unread request bytes turn the close into a reset, but the FIN is
+    * already ahead of it, so the client reads the response and then EOF rather than an error.
+    */
+  private def closeGracefully(ctx: ChannelHandlerContext): Unit =
+    ctx.channel() match
+      case ch: SocketChannel if ch.isActive => ch.shutdownOutput().addListener((_: ChannelFuture) => ctx.close())
+      case _ => ctx.close()
+
+  /** Splits a request target into undecoded path and query. An absolute-form target (`http://host/p?q`, as sent to
+    * proxies) loses its scheme and authority, so the path starts with `/` (and is `/` when empty).
+    */
+  def splitTarget(uri: String): (String, String) =
+    val target = stripAuthority(uri)
+    val q = target.indexOf('?')
+    if q < 0 then (target, "") else (target.substring(0, q), target.substring(q + 1))
+
+  private def stripAuthority(uri: String): String =
+    val s = uri.indexOf("://")
+    val absolute = !uri.startsWith("/") && s > 0 &&
+      uri.substring(0, s).forall(c => c.isLetterOrDigit || c == '+' || c == '-' || c == '.')
+    if !absolute then uri
+    else
+      val end = uri.indexWhere(c => c == '/' || c == '?', s + 3) match
+        case -1 => uri.length
+        case i => i
+      if end < uri.length && uri.charAt(end) == '/' then uri.substring(end) else "/" + uri.substring(end)

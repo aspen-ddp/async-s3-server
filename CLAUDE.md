@@ -24,6 +24,25 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - No adapter ever buffers a whole body in memory; bodies flow as `ByteStream`s
 - Scala 3 quiet syntax: indentation-based, `if/then/else` indented, `test("..."):` style in ScalaTest
 
+## Netty adapter behavior
+
+- Pipeline: `HttpServerCodec(maxInitialLineBytes, maxHeaderBytes, 8192)`, `HttpServerExpectContinueHandler`, `ConnectionHandler`; no `HttpObjectAggregator`
+- Child channels run with `AUTO_READ` off; all channel state is touched only on the channel's event loop
+- One request at a time per connection; pipelined requests wait in a backlog until the response before them completes
+- Request bodies are pulled: each `HttpContent` is copied to a heap `ByteBuffer` and released at once; `ctx.read()` only while a body `read()` is pending and nothing is queued
+- `rawPath`/`rawQuery` reach the handler undecoded; an absolute-form target (`http://host/p`) is reduced to its path
+- Response framing is owned by `ResponseWriter`: `contentLength = Some(n)` sets `Content-Length: n` and a body of any other length closes the connection; `None` uses chunked encoding
+- Response bodies are pulled with backpressure: next `read()` only after the previous write completed and the channel is writable
+- HEAD: status and headers only, handler's `Content-Length` kept, body cancelled unread
+- Channel closes while writing a response: the response body is cancelled
+- Client disconnect (close or socket error) fails a pending request-body `read()` with `StreamAborted`, and every later read
+- Response sent before the request body was fully received: `Connection: close`, then close; the rest of the body is not drained
+- Handler `Future` fails, handler throws, or its response cannot be sent: `500` with empty body if nothing was sent yet, else close; logged to `System.err`
+- `Expect: 100-continue` is answered with `100` as soon as the request head arrives (deferring it until auth is a later chunk)
+- Request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, other decode failures `400`; all with `Connection: close`
+- `Connection: close` from the client, or HTTP/1.0 without keep-alive: close after the response; HTTP/1.0 unknown-length bodies are sent unchunked and ended by close
+- Logging is `System.err` for now; a logging library is chosen in a later chunk
+
 ## Build and test
 
 ```

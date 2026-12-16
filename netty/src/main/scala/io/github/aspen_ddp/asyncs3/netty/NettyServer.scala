@@ -6,7 +6,7 @@ import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.channel.{Channel, ChannelInitializer, ChannelOption, EventLoopGroup, MultiThreadIoEventLoopGroup}
 import io.netty.channel.nio.NioIoHandler
-import io.netty.handler.codec.http.HttpServerCodec
+import io.netty.handler.codec.http.{HttpServerCodec, HttpServerExpectContinueHandler}
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
@@ -23,7 +23,23 @@ final case class NettyServerConfig(
   *
   *  - Request bodies are pulled: the socket is read only while the handler has a `read()` outstanding on the body.
   *  - Each connection serves one request at a time; pipelined requests wait for the response before them.
-  *  - The raw path and query reach the handler undecoded.
+  *  - The raw path and query reach the handler undecoded; an absolute-form target (`http://host/p`) is reduced to
+  *    its path, so the path always starts with `/`.
+  *
+  * Failures and connection management:
+  *  - Client disconnect (close or socket error) fails a pending body `read()` with `StreamAborted`, and every later
+  *    read too.
+  *  - A response sent before the request body was fully received carries `Connection: close`; the connection is
+  *    closed after it, and the rest of the body is never read.
+  *  - A handler whose `Future` fails, or that throws, or that returns a response that cannot be sent (an invalid
+  *    header), gets a `500` with an empty body if no response byte was sent yet; otherwise (e.g. its body fails
+  *    mid-stream) the connection is closed. Failures are logged to `System.err`.
+  *  - `Expect: 100-continue` is answered with `100 Continue` as soon as the request head arrives.
+  *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
+  *    undecodable request `400`, each with `Connection: close`, then the connection is closed.
+  *  - `Connection: close` from the client, or HTTP/1.0 without `Connection: keep-alive`, closes the connection
+  *    after the response (which says `Connection: close`). An HTTP/1.0 response of unknown length is sent without
+  *    chunked encoding and ended by closing.
   */
 final class NettyServer private (channel: Channel, groups: Seq[EventLoopGroup]):
 
@@ -54,6 +70,7 @@ object NettyServer:
           override def initChannel(ch: SocketChannel): Unit =
             ch.pipeline()
               .addLast("http-codec", new HttpServerCodec(config.maxInitialLineBytes, config.maxHeaderBytes, ChunkBytes))
+              .addLast("expect-continue", new HttpServerExpectContinueHandler())
               .addLast("connection", new ConnectionHandler(handler)))
       val channel = bootstrap.bind(config.host, config.port).syncUninterruptibly().channel()
       new NettyServer(channel, groups)

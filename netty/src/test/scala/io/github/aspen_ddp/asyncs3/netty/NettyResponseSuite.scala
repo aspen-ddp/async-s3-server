@@ -177,7 +177,7 @@ class NettyResponseSuite extends AnyFunSuite:
         val rest = c.in.readAllBytes()
         assert(rest.length == 8)
 
-  test("an invalid response header closes the connection instead of hanging"):
+  test("an invalid response header gives 500 instead of hanging"):
     val handler: HttpHandler = req =>
       if req.rawPath == "/bad" then
         Future.successful(HttpResponse(200, Headers("Bad Header" -> "x"), text("nope"), Some(4)))
@@ -185,7 +185,9 @@ class NettyResponseSuite extends AnyFunSuite:
     withServer(handler): server =>
       TestClient.using(server.port): c =>
         c.send("GET /bad HTTP/1.1\r\nHost: h\r\n\r\n")
-        assert(c.in.readAllBytes().isEmpty)
+        val r = c.readResponse()
+        assert(r.status == 500)
+        assert(r.body.isEmpty)
       TestClient.using(server.port): c =>
         c.send("GET /good HTTP/1.1\r\nHost: h\r\n\r\n")
         assert(c.readResponse().bodyString == "ok")
