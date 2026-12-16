@@ -1,15 +1,11 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.http.{Headers, HttpHandler, HttpRequest, HttpResponse, StreamAborted}
-import io.netty.buffer.Unpooled
-import io.netty.channel.{ChannelFuture, ChannelHandlerContext, ChannelInboundHandlerAdapter}
-import io.netty.handler.codec.http.{
-  DefaultHttpContent, DefaultHttpResponse, HttpContent, HttpHeaderNames, HttpObject, HttpResponseStatus, HttpUtil,
-  HttpVersion, LastHttpContent, HttpRequest as NettyRequest
-}
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpHandler, HttpRequest, StreamAborted}
+import io.netty.channel.{ChannelHandlerContext, ChannelInboundHandlerAdapter}
+import io.netty.handler.codec.http.{HttpContent, HttpObject, HttpRequest as NettyRequest}
 import io.netty.util.ReferenceCountUtil
 import java.util.ArrayDeque
-import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try}
 
@@ -20,8 +16,6 @@ import scala.util.{Failure, Success, Try}
   */
 private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: ExecutionContext)
     extends ChannelInboundHandlerAdapter:
-  import ConnectionHandler.*
-
   /** Body of the request in flight; null when idle. */
   private var body: RequestBody | Null = null
 
@@ -43,6 +37,10 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     if body != null then body.nn.fail(new StreamAborted("Connection closed"))
     while !backlog.isEmpty do ReferenceCountUtil.release(backlog.poll())
     ctx.fireChannelInactive()
+
+  override def channelWritabilityChanged(ctx: ChannelHandlerContext): Unit =
+    ResponseWriter.writabilityChanged(ctx)
+    ctx.fireChannelWritabilityChanged()
 
   override def exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable): Unit =
     System.err.println(s"Closing connection ${ctx.channel().remoteAddress()}: $cause")
@@ -78,7 +76,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
     val request = HttpRequest(r.method().name(), rawPath, rawQuery, headers, b)
     Future(handler.handle(request)).flatten
-      .flatMap(response => writeResponse(ctx, request, response))
+      .flatMap(response => ResponseWriter.write(ctx, request, response))
       .onComplete(result => ctx.executor().execute(() => requestDone(ctx, b, result)))
 
   /** Runs on the event loop once the response is written (or failed). */
@@ -96,34 +94,3 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
         body = null
         while !backlog.isEmpty && (body == null || !body.nn.fullyReceived) do dispatch(ctx, backlog.poll())
         if body == null then ctx.read()
-
-  /** Writes the response, pulling its body one buffer at a time and waiting for each write. */
-  private def writeResponse(ctx: ChannelHandlerContext, request: HttpRequest, response: HttpResponse): Future[Unit] =
-    val head = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(response.status))
-    response.headers.entries.foreach((n, v) => head.headers().add(n, v))
-    response.contentLength match
-      case Some(n) =>
-        if !head.headers().contains(HttpHeaderNames.CONTENT_LENGTH) then
-          head.headers().set(HttpHeaderNames.CONTENT_LENGTH, n)
-      case None => HttpUtil.setTransferEncodingChunked(head, true)
-    val respBody = response.body
-    def pump(): Future[Unit] =
-      respBody.read().flatMap:
-        case None => toScala(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))
-        case Some(buf) =>
-          toScala(ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))).flatMap(_ => pump())
-    ctx.write(head)
-    pump().transform: r =>
-      if r.isFailure then respBody.cancel()
-      r
-
-private[netty] object ConnectionHandler:
-
-  /** A Scala view of a Netty `ChannelFuture`. */
-  def toScala(cf: ChannelFuture): Future[Unit] =
-    val p = Promise[Unit]()
-    cf.addListener((f: ChannelFuture) =>
-      if f.isSuccess then p.success(())
-      else if f.isCancelled then p.failure(new StreamAborted("Write cancelled"))
-      else p.failure(f.cause()))
-    p.future
