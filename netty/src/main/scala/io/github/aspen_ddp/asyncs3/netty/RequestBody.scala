@@ -1,0 +1,96 @@
+package io.github.aspen_ddp.asyncs3.netty
+
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
+import io.netty.channel.ChannelHandlerContext
+import io.netty.handler.codec.http.{HttpContent, LastHttpContent}
+import java.nio.ByteBuffer
+import java.util.ArrayDeque
+import java.util.concurrent.RejectedExecutionException
+import scala.concurrent.{Future, Promise}
+
+/** A request body pulled from the channel, which runs with auto-read off.
+  *
+  * Each `HttpContent` is copied into a heap buffer and released at once. Content that arrives before anyone reads
+  * is queued (one `ctx.read()` can decode several pieces); `ctx.read()` is called only while a `read()` is pending
+  * and the queue is empty, so an unread body stops the socket from being read. All state is confined to the
+  * channel's event loop: `read()` and `cancel()` hop onto it, and the `offer`/`fail`/`readComplete` methods are
+  * called by [[ConnectionHandler]] on it.
+  */
+private[netty] final class RequestBody(ctx: ChannelHandlerContext) extends ByteStream:
+
+  private val queue = new ArrayDeque[ByteBuffer]
+  private var lastReceived = false
+  private var failure: Throwable | Null = null
+  private var pending: Promise[Option[ByteBuffer]] | Null = null
+
+  def read(): Future[Option[ByteBuffer]] =
+    val p = Promise[Option[ByteBuffer]]()
+    onLoop(p.tryFailure(new StreamAborted("Connection closed")))(doRead(p))
+    p.future
+
+  def cancel(): Unit = onLoop(())(fail(new StreamAborted("Stream cancelled")))
+
+  /** True once the request's `LastHttpContent` has arrived, whether or not it has been read. Event loop only. */
+  def fullyReceived: Boolean = lastReceived
+
+  /** Accepts a decoded piece of this request's body and releases it. Event loop only. */
+  def offer(content: HttpContent): Unit =
+    try
+      if failure == null then
+        val data = content.content()
+        if data.isReadable then
+          val buf = ByteBuffer.allocate(data.readableBytes())
+          data.readBytes(buf)
+          buf.flip()
+          takePending() match
+            case null => queue.add(buf)
+            case p => p.success(Some(buf))
+      content match
+        case _: LastHttpContent =>
+          lastReceived = true
+          if failure == null then
+            takePending() match
+              case null => ()
+              case p => p.success(None)
+        case _ => ()
+    finally content.release()
+
+  /** Fails the pending read and every later one with `cause`, unless the stream already failed. Event loop only. */
+  def fail(cause: Throwable): Unit =
+    if failure == null then
+      failure = cause
+      queue.clear()
+      takePending() match
+        case null => ()
+        case p => p.failure(cause)
+
+  /** Called at the end of each channel read: asks for more if a read is still waiting. Event loop only. */
+  def readComplete(): Unit = if pending != null then ctx.read()
+
+  private def doRead(p: Promise[Option[ByteBuffer]]): Unit =
+    if pending != null then
+      val e = new IllegalStateException("A read() is already outstanding on this stream")
+      fail(e)
+      p.failure(e)
+    else if failure != null then
+      p.failure(failure.nn)
+    else if !queue.isEmpty then
+      p.success(Some(queue.poll()))
+    else if lastReceived then
+      p.success(None)
+    else
+      pending = p
+      ctx.read()
+
+  private def takePending(): Promise[Option[ByteBuffer]] | Null =
+    val p = pending
+    pending = null
+    p
+
+  private def onLoop(rejected: => Unit)(f: => Unit): Unit =
+    val loop = ctx.executor()
+    if loop.inEventLoop then
+      f
+    else
+      try loop.execute(() => f)
+      catch case _: RejectedExecutionException => rejected
