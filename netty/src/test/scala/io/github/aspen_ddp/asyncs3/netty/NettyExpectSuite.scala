@@ -69,33 +69,22 @@ class NettyExpectSuite extends AnyFunSuite:
         assert(r.header("connection").exists(_.equalsIgnoreCase("close")))
         assert(c.in.read() == -1)
 
-  test("unknown Expect value gets 417"):
-    val called = new AtomicBoolean(false)
-    val handler: HttpHandler = req =>
-      called.set(true)
-      echoLength.handle(req)
-    withServer(handler): server =>
-      TestClient.using(server.port): c =>
-        c.send("PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: something-else\r\n\r\n")
-        val r = c.readResponse()
-        assert(r.status == 417)
-        assert(r.header("connection").exists(_.equalsIgnoreCase("close")))
-        assert(c.in.read() == -1)
-        assert(!called.get)
-
-  test("a comma-joined or empty Expect gets 417"):
-    val called = new AtomicBoolean(false)
-    val handler: HttpHandler = req =>
-      called.set(true)
-      echoLength.handle(req)
-    withServer(handler): server =>
-      for expect <- Seq("100-continue, foo", "") do
+  test("an Expect without 100-continue is ignored: no 100, no 417, the request is served"):
+    withServer(echoLength): server =>
+      for expect <- Seq("something-else", "200", "") do
         TestClient.using(server.port): c =>
-          c.send(s"PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: $expect\r\n\r\n")
+          c.send(s"PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: $expect\r\n\r\nhello")
           val r = c.readResponse()
-          assert(r.status == 417, s"Expect: '$expect'")
-          assert(r.header("connection").exists(_.equalsIgnoreCase("close")))
-      assert(!called.get)
+          assert(r.status == 200, s"Expect: '$expect'")
+          assert(r.bodyString == "5", s"Expect: '$expect'")
+
+  test("100-continue among other expectations still gets its 100"):
+    withServer(echoLength): server =>
+      TestClient.using(server.port): c =>
+        c.send("PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: foo, 100-Continue\r\n\r\n")
+        assert(c.readHead().status == 100)
+        c.send("hello")
+        assert(c.readResponse().status == 200)
 
   test("no 100 for HTTP/1.0"):
     withServer(echoLength): server =>

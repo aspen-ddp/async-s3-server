@@ -130,10 +130,6 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
             case None =>
               ReferenceCountUtil.release(r)
               rejectWith(ctx, HttpResponseStatus.BAD_REQUEST, s"invalid request target ${r.uri()}")
-            case Some(_) if unsupportedExpectation(r) =>
-              val expect = r.headers().getAll(HttpHeaderNames.EXPECT).asScala.mkString(", ")
-              ReferenceCountUtil.release(r)
-              rejectWith(ctx, HttpResponseStatus.EXPECTATION_FAILED, s"unsupported Expect: $expect")
             case Some(target) =>
               startRequest(ctx, r, target)
               r match
@@ -289,18 +285,14 @@ private[netty] object ConnectionHandler:
       else if http10 then h.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE)
       keepAlive
 
-  /** True for an HTTP/1.1 request whose `Expect` headers all say `100-continue` (case-insensitively). HTTP/1.0
+  /** True for an HTTP/1.1 request with `100-continue` (in any case) among its `Expect` members. Other expectations
+    * are ignored rather than answered with `417` (RFC 9110 §10.1.1 allows either; S3 ignores them). HTTP/1.0
     * requests never get a `100` (RFC 9110 §10.1.1).
     */
   private def expectsContinue(r: NettyRequest): Boolean =
-    val values = r.headers().getAll(HttpHeaderNames.EXPECT).asScala
-    r.protocolVersion() != HttpVersion.HTTP_1_0 && values.nonEmpty &&
-      values.forall(_.trim.equalsIgnoreCase(HttpHeaderValues.CONTINUE.toString))
-
-  /** True if the request has an `Expect` header with any value other than `100-continue`: it gets `417`. */
-  private def unsupportedExpectation(r: NettyRequest): Boolean =
-    r.headers().getAll(HttpHeaderNames.EXPECT).asScala
-      .exists(v => !v.trim.equalsIgnoreCase(HttpHeaderValues.CONTINUE.toString))
+    r.protocolVersion() != HttpVersion.HTTP_1_0 &&
+      r.headers().getAll(HttpHeaderNames.EXPECT).asScala.exists: v =>
+        v.split(',').exists(_.trim.equalsIgnoreCase(HttpHeaderValues.CONTINUE.toString))
 
   /** Splits a request target into undecoded path and query. An absolute-form target (`http://host/p?q`, as sent to
     * proxies) loses its scheme and authority, so the path starts with `/` (and is `/` when empty). Any other target

@@ -30,7 +30,7 @@ import scala.concurrent.duration.*
   *    buffer) for this long is abandoned: its body is cancelled and the connection closed.
   *
   * Lingering close: whenever the connection closes after a response (one sent before the body was fully received, a
-  * `400`/`408`/`414`/`417`/`431` rejection, `Connection: close`, or a body ended by the close), request bytes may
+  * `400`/`408`/`414`/`431` rejection, `Connection: close`, or a body ended by the close), request bytes may
   * still be unread (the rest of a body, or pipelined requests), so the output is shut down once the response is
   * flushed and input is read and discarded until EOF (a client that is done closes on the FIN), `lingerBytes`
   * discarded, or `lingerTimeout` elapsed since the response was written, whichever is first; then the connection
@@ -71,10 +71,10 @@ final case class NettyServerConfig(
   *  - A handler whose `Future` fails, or that throws, or that returns a response that cannot be sent (an invalid
   *    header), gets a `500` with an empty body if no response byte was sent yet; otherwise (e.g. its body fails
   *    mid-stream) the connection is closed. Failures are logged to `System.err`.
-  *  - `Expect: 100-continue` on an HTTP/1.1 request is answered with `100 Continue` when the handler first reads
-  *    the body, and only if no response head was written yet: a handler that rejects without reading never invites
-  *    the upload. The `Expect` header reaches the handler. Any other `Expect` value (including
-  *    `100-continue, foo` or an empty one) gets `417` with `Connection: close`, without calling the handler.
+  *  - `Expect: 100-continue` on an HTTP/1.1 request (alone or among comma-separated expectations) is answered with
+  *    `100 Continue` when the handler first reads the body, and only if no response head was written yet: a handler
+  *    that rejects without reading never invites the upload. The `Expect` header reaches the handler. Other
+  *    expectations are ignored (no `417`), as S3 ignores them.
   *  - Responses that never have a body (to HEAD, or 1xx, 204, 205, 304) carry only the handler's own
   *    `Content-Length`, if any (a `205` always gets `Content-Length: 0`); their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
