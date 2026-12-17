@@ -29,24 +29,29 @@ object XmlReader:
     val children = Vector.newBuilder[XmlElement]
     val text = new StringBuilder
 
-  /** The document's root element, or `MalformedXML` if it is not well-formed or has a DTD. */
-  def parse(bytes: Array[Byte]): Either[S3Error.MalformedXML, XmlElement] =
+  /** The document's root element, or `MalformedXML` if it is not well-formed, has a DTD or holds more than
+    * `maxElements` elements (which bounds the tree's memory, many times the body's size).
+    */
+  def parse(bytes: Array[Byte], maxElements: Int = Int.MaxValue): Either[S3Error.MalformedXML, XmlElement] =
     val reader =
       try factory.synchronized(factory.createXMLStreamReader(new ByteArrayInputStream(bytes)))
       catch case NonFatal(_) => return Left(S3Error.MalformedXML())
-    try Right(read(reader))
+    try Right(read(reader, maxElements))
     catch case NonFatal(_) => Left(S3Error.MalformedXML())
     finally
       try reader.close()
       catch case NonFatal(_) => ()
 
-  private def read(reader: XMLStreamReader): XmlElement =
+  private def read(reader: XMLStreamReader, maxElements: Int): XmlElement =
     val stack = mutable.Stack.empty[Building]
+    var elements = 0
     var root: Option[XmlElement] = None
     while reader.hasNext do
       reader.next() match
         case XMLStreamConstants.START_ELEMENT =>
           if root.isDefined then throw IllegalStateException("content after the root element")
+          elements += 1
+          if elements > maxElements then throw IllegalStateException("too many elements")
           stack.push(Building(reader.getLocalName))
         case XMLStreamConstants.END_ELEMENT =>
           val b = stack.pop()

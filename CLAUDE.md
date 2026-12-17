@@ -11,7 +11,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | Module  | Package                             | Purpose                                                            |
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
-| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused) |
+| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
 | `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
@@ -170,7 +170,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `MalformedXML`). The whole body is read and `digests` awaited before parsing, so a wrong `Content-MD5`,
     checksum or payload hash deletes nothing. `Content-MD5`/a checksum is not required (rgw; AWS requires one)
   - Whole-request `MalformedXML` (nothing deleted): root not `Delete` (any namespace), no `Object` or more than
-    1000, an `Object` without a non-empty `Key`, bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an
+    1000, an `Object` without a non-empty `Key`, more than 8000 elements (`MaxElements`, bounding the parse
+    tree's memory), bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an
     `Object` (conditional delete) → `NotImplemented`. `Quiet` is on when its trimmed text is `true` in any case.
     Keys are taken untrimmed; an empty `VersionId` is none
   - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`, a

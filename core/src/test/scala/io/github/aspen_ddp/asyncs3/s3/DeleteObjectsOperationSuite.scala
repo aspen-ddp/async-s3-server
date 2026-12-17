@@ -129,6 +129,14 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     assert(keysOf(result, "Deleted").size == 1000)
     assert(!exists(h, "a"))
 
+  test("a body with more elements than MaxElements is MalformedXML, keeping parse memory bounded"):
+    val h = handler()
+    put(h, "a")
+    val filler = "<x/>" * DeleteObjectsOperation.MaxElements
+    val (r, body) = post(h, s"<Delete><Object><Key>a</Key>$filler</Object></Delete>")
+    assert(r.status == 400 && code(body).contains("MalformedXML"))
+    assert(exists(h, "a"))
+
   /** A body that records reads and cancel(), yielding 64 KiB buffers forever. */
   private class Recorded extends ByteStream:
     val reads = AtomicInteger()

@@ -35,3 +35,7 @@ class XmlReaderSuite extends AnyFunSuite:
         """<!DOCTYPE A [<!ENTITY e SYSTEM "file:///etc/passwd">]><A>&e;</A>""",
         """<!DOCTYPE A SYSTEM "file:///etc/passwd"><A/>""") do
       assert(parse(xml) == Left(S3Error.MalformedXML()), xml)
+
+  test("a document with more elements than maxElements is MalformedXML"):
+    assert(XmlReader.parse("<A><B/><C/></A>".getBytes(UTF_8), maxElements = 3).isRight)
+    assert(XmlReader.parse("<A><B/><C/><D/></A>".getBytes(UTF_8), maxElements = 3) == Left(S3Error.MalformedXML()))

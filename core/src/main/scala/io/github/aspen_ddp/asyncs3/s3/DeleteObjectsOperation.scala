@@ -37,6 +37,8 @@ object DeleteObjectsOperation:
   /** The most DeleteObjects body read: 1000 keys of 1024 bytes, with room for XML escaping. */
   val MaxDeleteBytes: Long = 8L << 20
   val MaxObjects = 1000
+  /** The most elements parsed: room for `Object`, `Key`, `VersionId` and a few more per object. */
+  val MaxElements: Int = 8 * MaxObjects
 
   /** A requested deletion: the key as sent, and its `VersionId` (non-empty) as sent. */
   private final case class Entry(key: String, versionId: Option[String])
@@ -45,7 +47,7 @@ object DeleteObjectsOperation:
 
   /** Quiet mode and the entries, or a failure of the whole request. */
   private def parse(body: Array[Byte]): Either[S3Error, (Boolean, Vector[Entry])] =
-    XmlReader.parse(body).flatMap: root =>
+    XmlReader.parse(body, MaxElements).flatMap: root =>
       val objects = root.childrenNamed("Object")
       if root.name != "Delete" || objects.isEmpty || objects.size > MaxObjects then Left(S3Error.MalformedXML())
       else
