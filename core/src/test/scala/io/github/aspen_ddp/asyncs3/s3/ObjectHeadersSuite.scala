@@ -33,9 +33,33 @@ class ObjectHeadersSuite extends AnyFunSuite:
     assert(ObjectHeaders.metadata(ok).isRight)
     assert(ObjectHeaders.metadata(ok.add("x-amz-meta-x", "")) == Left(S3Error.MetadataTooLarge(2049, 2048)))
 
-  test("a raw UTF-8 value is kept byte for byte and counted in bytes"):
-    val latin1 = new String("Hello World\u00e9".getBytes(UTF_8), ISO_8859_1)
-    assert(ObjectHeaders.metadata(Headers("x-amz-meta-meta1" -> latin1)).map(_.user) == Right(Vector("meta1" -> latin1)))
+  /** A header value as it arrives: one char per octet of `s` in UTF-8. */
+  private def octets(s: String): String = new String(s.getBytes(UTF_8), ISO_8859_1)
+  private def user(value: String) = ObjectHeaders.metadata(Headers("x-amz-meta-m" -> value)).map(_.user)
+
+  test("a value sent as UTF-8 octets is stored as the text they encode"):
+    assert(user(octets("Hello World\u00e9")) == Right(Vector("m" -> "Hello World\u00e9")))
+
+  test("non-ASCII octets that are not UTF-8 are read as ISO-8859-1"):
+    assert(user("caf\u00e9") == Right(Vector("m" -> "caf\u00e9")))
+
+  test("RFC 2047 encoded-words are decoded before storing"):
+    assert(user("=?UTF-8?B?SGVsbG8gV29ybGTDqQ==?=") == Right(Vector("m" -> "Hello World\u00e9")))
+    assert(user("=?utf-8?q?caf=C3=A9_au_lait?=") == Right(Vector("m" -> "caf\u00e9 au lait")))
+    assert(user("=?ISO-8859-1?Q?caf=E9?= =?UTF-8?B?IQ==?= ok") == Right(Vector("m" -> "caf\u00e9! ok")))
+    assert(user("plain =?bogus?B?xx?=") == Right(Vector("m" -> "plain =?bogus?B?xx?=")))
+
+  test("metadata size counts the UTF-8 bytes of the stored text"):
+    assert(ObjectHeaders.metadata(Headers("x-amz-meta-k" -> octets("\u00e9" * 1023))).isRight)
+    assert(ObjectHeaders.metadata(Headers("x-amz-meta-k" -> octets("\u00e9" * 1024))) ==
+      Left(S3Error.MetadataTooLarge(2049, 2048)))
+
+  test("describe sends a non-ASCII value RFC 2047 encoded, an ASCII one as it is"):
+    val info = ObjectInfo("k", 1, "e", Instant.EPOCH, "o",
+      ObjectMetadata(user = Vector("m" -> "Hello World\u00e9", "a" -> "plain =?x?=")))
+    val headers = ObjectHeaders.describe(info, QueryParams.empty, withChecksum = false)
+    assert(headers.get("x-amz-meta-m").contains("=?UTF-8?B?SGVsbG8gV29ybGTDqQ==?="))
+    assert(headers.get("x-amz-meta-a").contains("plain =?x?="))
 
   test("describe renders an object's headers, defaulting Content-Type"):
     val info = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o",

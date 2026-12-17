@@ -12,7 +12,8 @@ object ObjectHeaders:
   private val MetaPrefix = "x-amz-meta-"
 
   /** The content headers as received (byte strings), `aws-chunked` taken out of `Content-Encoding`, and the
-    * `x-amz-meta-*` headers, names lowercased, in first-appearance order, repeats joined with `,`.
+    * `x-amz-meta-*` headers, names lowercased, in first-appearance order, repeats joined with `,`, their values decoded
+    * as [[MetadataText]] says (and sized in UTF-8 bytes).
     */
   def metadata(headers: Headers): Either[S3Error, ObjectMetadata] =
     val user = scala.collection.mutable.LinkedHashMap.empty[String, String]
@@ -20,8 +21,9 @@ object ObjectHeaders:
       val name = n.toLowerCase(Locale.ROOT)
       if name.startsWith(MetaPrefix) then
         val key = name.substring(MetaPrefix.length)
-        user(key) = user.get(key).fold(v)(_ + "," + v)
-    val size = user.iterator.map((k, v) => k.length + v.length).sum
+        val text = MetadataText.decode(v)
+        user(key) = user.get(key).fold(text)(_ + "," + text)
+    val size = user.iterator.map((k, v) => k.length + v.getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum
     if size > MaxUserMetadataBytes then Left(S3Error.MetadataTooLarge(size, MaxUserMetadataBytes))
     else
       Right(ObjectMetadata(
@@ -61,7 +63,7 @@ object ObjectHeaders:
       "ETag" -> s"\"${info.etag}\"",
       "Content-Type" -> m.contentType.getOrElse("binary/octet-stream"))
       ++ content
-      ++ m.user.map((k, v) => (MetaPrefix + k) -> v)
+      ++ m.user.map((k, v) => (MetaPrefix + k) -> MetadataText.encode(v))
       ++ Seq("Accept-Ranges" -> "bytes")
       ++ (if withChecksum then info.checksum.toSeq.flatMap(checksumHeaders(_, info.partsCount)) else Nil)
     Overrides.foldLeft(Headers(base.toVector)): (h, o) =>

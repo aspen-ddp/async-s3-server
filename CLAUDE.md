@@ -134,13 +134,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     (both refused unread, body cancelled). Stored as received (byte strings): `Content-Type`, `Content-Encoding`
     (every `aws-chunked` coding removed; none left → not stored), `Content-Disposition`, `Content-Language`,
     `Cache-Control`, `Expires`; `x-amz-meta-*` names lowercased without the prefix, first-appearance order, repeats
-    (any case) joined with `,`; more than 2048 bytes of names and values → `MetadataTooLarge`. `NotImplemented`:
+    (any case) joined with `,`, values decoded as text (`MetadataText`: RFC 2047 encoded-words decoded, other
+    non-ASCII octets read as UTF-8 when valid, else ISO-8859-1); more than 2048 UTF-8 bytes of names and values →
+    `MetadataTooLarge`. `NotImplemented`:
     `x-amz-server-side-encryption*`, `x-amz-tagging`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
     `If-None-Match` other than `*`; `If-Match`/`If-None-Match: *` go to the backend as a `precondition`, which
     Phase 1 backends refuse. Ignored: ACL headers, `x-amz-storage-class`. Answer `200` with `ETag` and, when the body
     carried one, `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`
   - GetObject/HeadObject: `Last-Modified`, quoted `ETag`, `Content-Type` (default `binary/octet-stream`), the other
-    stored content headers, `x-amz-meta-*`, `Accept-Ranges: bytes`; `response-content-type` etc. override; the
+    stored content headers, `x-amz-meta-*` (a non-ASCII value as one RFC 2047 `=?UTF-8?B?...?=` word, as S3
+    documents), `Accept-Ranges: bytes`; `response-content-type` etc. override; the
     checksum only with `x-amz-checksum-mode: ENABLED` and never on a `206`. HEAD sets its own `Content-Length`
   - Conditions (`Preconditions`, evaluated in the backend's `select`, so on the bytes' snapshot): `If-Match` false →
     `412` (Condition `If-Match`); else, without `If-Match`, `If-Unmodified-Since` false → `412`; then `If-None-Match`

@@ -76,6 +76,19 @@ class NettyS3Suite extends AnyFunSuite:
         c.send(signed("HEAD", "/sock-bucket"))
         assert(c.readHead().status == 404)
 
+  test("non-ASCII user metadata over a socket is stored as text and returned RFC 2047 encoded"):
+    withServer: server =>
+      TestClient.using(server.port): c =>
+        // The value's chars are the bytes on the wire: UTF-8 octets, as SDKs send them.
+        val utf8Octets = new String("Hello World\u00e9".getBytes(UTF_8), ISO_8859_1)
+        c.send(signed("PUT", "/b/meta", headers = Seq("Content-Length" -> "0", "x-amz-meta-m1" -> utf8Octets)))
+        val put = c.readResponse()
+        assert(put.status == 200, put.bodyString)
+        c.send(signed("GET", "/b/meta"))
+        val got = c.readResponse()
+        assert(got.status == 200)
+        assert(got.header("x-amz-meta-m1").contains("=?UTF-8?B?SGVsbG8gV29ybGTDqQ==?="))
+
   test("objects over a socket: an 8 MiB PUT, GET, ranged GET, HEAD and DELETE"):
     val content = new Array[Byte](8 << 20)
     java.util.concurrent.ThreadLocalRandom.current().nextBytes(content)

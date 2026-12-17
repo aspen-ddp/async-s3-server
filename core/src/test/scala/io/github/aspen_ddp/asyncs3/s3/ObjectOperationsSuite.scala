@@ -218,11 +218,11 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     put(h, "k", "x".getBytes(UTF_8), Headers("Content-Encoding" -> "aws-chunked,gzip"))
     assert(get(h, "k")._1.headers.get("Content-Encoding").contains("gzip"))
 
-  test("raw UTF-8 metadata round-trips byte for byte, and the limit counts its bytes"):
+  test("UTF-8 metadata comes back RFC 2047 encoded, and the limit counts its bytes"):
     val h = handler()
     val value = new String("Hello World\u00e9".getBytes(UTF_8), ISO_8859_1)
     put(h, "foo", "bar".getBytes(UTF_8), Headers("x-amz-meta-meta1" -> value))
-    assert(get(h, "foo")._1.headers.get("x-amz-meta-meta1").contains(value))
+    assert(get(h, "foo")._1.headers.get("x-amz-meta-meta1").contains("=?UTF-8?B?SGVsbG8gV29ybGTDqQ==?="))
     val e = new String("\u00e9".getBytes(UTF_8), ISO_8859_1) // 2 bytes
     assert(put(h, "ok", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> (e * 1023 + "v")))._1.status == 200) // 1 + 2047
     assert(put(h, "big", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> e * 1024))._1.status == 400) // 1 + 2048
