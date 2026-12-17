@@ -76,6 +76,32 @@ class NettyS3Suite extends AnyFunSuite:
         c.send(signed("HEAD", "/sock-bucket"))
         assert(c.readHead().status == 404)
 
+  test("objects over a socket: an 8 MiB PUT, GET, ranged GET, HEAD and DELETE"):
+    val content = new Array[Byte](8 << 20)
+    java.util.concurrent.ThreadLocalRandom.current().nextBytes(content)
+    withServer: server =>
+      TestClient.using(server.port): c =>
+        c.send(signed("PUT", "/b/big", headers = Seq("Content-Length" -> content.length.toString)))
+        c.send(content)
+        val put = c.readResponse()
+        assert(put.status == 200, put.bodyString)
+        c.send(signed("GET", "/b/big"))
+        val got = c.readResponse()
+        assert(got.status == 200 && got.header("Content-Length").contains("8388608"))
+        assert(java.util.Arrays.equals(got.body, content))
+        c.send(signed("GET", "/b/big", headers = Seq("Range" -> "bytes=3145728-5242880")))
+        val ranged = c.readResponse()
+        assert(ranged.status == 206)
+        assert(ranged.header("Content-Range").contains("bytes 3145728-5242880/8388608"))
+        assert(java.util.Arrays.equals(ranged.body, content.slice(3145728, 5242881)))
+        c.send(signed("HEAD", "/b/big"))
+        val head = c.readHead()
+        assert(head.status == 200 && head.header("Content-Length").contains("8388608"))
+        c.send(signed("DELETE", "/b/big"))
+        assert(c.readHead().status == 204)
+        c.send(signed("GET", "/b/big"))
+        assert(c.readResponse().status == 404)
+
   test("an unsigned request is 403 AccessDenied over HTTP"):
     withServer: server =>
       TestClient.using(server.port): c =>
@@ -96,7 +122,7 @@ class NettyS3Suite extends AnyFunSuite:
       TestClient.using(server.port): c =>
         c.send(signed("HEAD", "/b/k"))
         val head = c.readHead()
-        assert(head.status == 501)
+        assert(head.status == 404) // NoSuchKey
         assert(head.header("x-amz-request-id").isDefined)
         // Any body bytes from the HEAD response would corrupt the next response's status line.
         c.send(signed("GET", "/b", "location"))

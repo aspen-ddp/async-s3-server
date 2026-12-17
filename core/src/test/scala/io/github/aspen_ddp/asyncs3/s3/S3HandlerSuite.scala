@@ -60,12 +60,12 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     assert(TestXml.child(TestXml.parse(body), "HostId") == r.headers.get("x-amz-id-2"))
 
   test("unimplemented Phase 1 operations are 501 NotImplemented naming the operation"):
-    val (r, body) = run(default, "GET", "/b/k")
+    val (r, body) = run(default, "GET", "/b")
     assert(r.status == 501)
     val doc = TestXml.parse(body)
     assert(TestXml.child(doc, "Code").contains("NotImplemented"))
-    assert(TestXml.child(doc, "Message").exists(_.contains("GetObject")))
-    assert(TestXml.child(doc, "Resource").contains("/b/k"))
+    assert(TestXml.child(doc, "Message").exists(_.contains("ListObjects")))
+    assert(TestXml.child(doc, "Resource").contains("/b"))
     assert(TestXml.child(doc, "RequestId") == r.headers.get("x-amz-request-id"))
 
   test("routing errors are rendered"):
@@ -81,7 +81,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
 
   test("HEAD errors have no body"):
     val (r, body) = run(default, "HEAD", "/b/k")
-    assert(r.status == 501)
+    assert(r.status == 404) // NoSuchKey
     assert(body.isEmpty)
     assert(r.headers.get("x-amz-request-id").isDefined)
 

@@ -12,7 +12,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `InMemoryBackend` |
@@ -98,8 +98,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
   (`precondition`, `versionId`, ...) with `NotImplemented`; a later-phase operation (`copyObject`) has a default
-  that refuses it, so backends need not implement it yet. Bucket `created` is kept to the millisecond. `InMemoryBackend`
-  runs every operation on its `ExecutionContext`, never on the caller's thread. Backends own their `ExecutionContext`, may be called concurrently, are strongly
+  that refuses it, so backends need not implement it yet. Bucket `created` and object `lastModified` are kept to the
+  millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
+  serves read-only views of an object's immutable chunks captured under its lock (an overwrite never alters a GET
+  under way). Backends own their `ExecutionContext`, may be called concurrently, are strongly
   consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`
   (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
   the metadata from the same snapshot as the bytes and picks the range or fails. Listing: keys in UTF-8 byte
@@ -120,6 +122,29 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`)
   - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the access key id, `CreationDate`
     `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; pagination parameters ignored
+- Objects (`ObjectOperations`; owner = the requester's access key id):
+  - PutObject: no `Content-Length` (and not aws-chunked) → `411 MissingContentLength`; over 5 GiB → `EntityTooLarge`
+    (both refused unread, body cancelled). Stored as received (byte strings): `Content-Type`, `Content-Encoding`
+    (every `aws-chunked` coding removed; none left → not stored), `Content-Disposition`, `Content-Language`,
+    `Cache-Control`, `Expires`; `x-amz-meta-*` names lowercased without the prefix, first-appearance order, repeats
+    (any case) joined with `,`; more than 2048 bytes of names and values → `MetadataTooLarge`. `NotImplemented`:
+    `x-amz-server-side-encryption*`, `x-amz-tagging`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
+    `If-None-Match` other than `*`; `If-Match`/`If-None-Match: *` go to the backend as a `precondition`, which
+    Phase 1 backends refuse. Ignored: ACL headers, `x-amz-storage-class`. Answer `200` with `ETag` and, when the body
+    carried one, `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`
+  - GetObject/HeadObject: `Last-Modified`, quoted `ETag`, `Content-Type` (default `binary/octet-stream`), the other
+    stored content headers, `x-amz-meta-*`, `Accept-Ranges: bytes`; `response-content-type` etc. override; the
+    checksum only with `x-amz-checksum-mode: ENABLED` and never on a `206`. HEAD sets its own `Content-Length`
+  - Conditions (`Preconditions`, evaluated in the backend's `select`, so on the bytes' snapshot): `If-Match` false →
+    `412` (Condition `If-Match`); else, without `If-Match`, `If-Unmodified-Since` false → `412`; then `If-None-Match`
+    matching → `304`; else, without `If-None-Match`, `If-Modified-Since` not modified → `304`. ETag lists comma-separated,
+    quoted or not, `*` any; RFC 1123 dates only, an unparsable one ignored; compared at whole seconds. Before the range
+  - `Range` (`RangeRequest`): one `bytes=first-[last]` or `bytes=-n`; anything else (several ranges, `last < first`,
+    overflow) is ignored. `first >= size`, `-0`, or any range of an empty object → `416 InvalidRange`; `last` clipped;
+    `206` with `Content-Range: bytes f-l/size` (HEAD too)
+  - `versionId=null` is the current object, any other → `InvalidArgument` (GET, HEAD, DELETE); `partNumber` on GET/HEAD
+    → `NotImplemented` until L9
+  - DeleteObject `204`, a missing key too; `If-Match` → `NotImplemented`
   - Every other operation → `NotImplemented`
 
 ## Netty adapter behavior

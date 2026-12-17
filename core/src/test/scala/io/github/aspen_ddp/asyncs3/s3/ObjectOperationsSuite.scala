@@ -1,0 +1,171 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.xml.TestXml
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.atomic.AtomicInteger
+import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, Future}
+
+class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
+
+  private val LastModified = "Sun, 06 Dec 2026 08:09:10 GMT"
+
+  /** A handler over an in-memory backend holding bucket `bkt1`. */
+  private def handler(): S3Handler =
+    val backend = InMemoryBackend(clock)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    new S3Handler(S3Config(), provider, backend, clock)
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  private def put(h: S3Handler, key: String, body: Array[Byte], headers: Headers = Headers.empty): (HttpResponse, Array[Byte]) =
+    send(h, signed("PUT", s"/bkt1/$key", payload = SigV4.sha256Hex(body), body = ByteStream(body),
+      headers = headers.add("Content-Length", body.length.toString)))
+
+  private def get(h: S3Handler, key: String, headers: Headers = Headers.empty, query: String = "",
+    method: String = "GET"): (HttpResponse, Array[Byte]) =
+    send(h, signed(method, s"/bkt1/$key", query, headers = headers))
+
+  test("PUT answers 200 with the ETag; GET returns the bytes and the object's headers"):
+    val h = handler()
+    val (p, _) = put(h, "foo", "bar".getBytes(UTF_8), Headers("Content-Type" -> "text/plain", "x-amz-meta-meta1" -> "mymeta"))
+    assert(p.status == 200 && p.headers.get("ETag").contains("\"37b51d194a7513e45b56f6524f2d51f2\""))
+    val (g, body) = get(h, "foo")
+    assert(g.status == 200 && new String(body, UTF_8) == "bar" && g.contentLength.contains(3L))
+    assert(g.headers.get("ETag").contains("\"37b51d194a7513e45b56f6524f2d51f2\""))
+    assert(g.headers.get("Content-Type").contains("text/plain"))
+    assert(g.headers.get("x-amz-meta-meta1").contains("mymeta"))
+    assert(g.headers.get("Last-Modified").contains(LastModified))
+    assert(g.headers.get("Accept-Ranges").contains("bytes"))
+
+  test("HEAD has the headers and Content-Length, and no body"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    val (r, body) = get(h, "foo", method = "HEAD")
+    assert(r.status == 200 && body.isEmpty && r.headers.get("Content-Length").contains("3"))
+    put(h, "empty", Array.emptyByteArray)
+    assert(get(h, "empty", method = "HEAD")._1.headers.get("Content-Length").contains("0"))
+
+  test("a PUT with a checksum answers it; GET returns it only with x-amz-checksum-mode: ENABLED"):
+    val h = handler()
+    val bytes = "bar".getBytes(UTF_8)
+    val crc = ChecksumAlgorithm.CRC32.encode({ val d = ChecksumAlgorithm.CRC32.newDigest(); d.update(ByteBuffer.wrap(bytes)); d.result() })
+    val (p, _) = put(h, "foo", bytes, Headers("x-amz-checksum-crc32" -> crc))
+    assert(p.headers.get("x-amz-checksum-crc32").contains(crc) && p.headers.get("x-amz-checksum-type").contains("FULL_OBJECT"))
+    assert(!get(h, "foo")._1.headers.contains("x-amz-checksum-crc32"))
+    assert(get(h, "foo", Headers("x-amz-checksum-mode" -> "ENABLED"))._1.headers.get("x-amz-checksum-crc32").contains(crc))
+    assert(!get(h, "foo", Headers("x-amz-checksum-mode" -> "ENABLED", "Range" -> "bytes=0-0"))._1.headers
+      .contains("x-amz-checksum-crc32"))
+
+  test("a PUT with a wrong Content-MD5 is BadDigest and the old object stays"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    val wrong = java.util.Base64.getEncoder.encodeToString(new Array[Byte](16))
+    val (r, body) = put(h, "foo", "soup".getBytes(UTF_8), Headers("Content-MD5" -> wrong))
+    assert(r.status == 400 && code(body).contains("BadDigest"))
+    assert(new String(get(h, "foo")._2, UTF_8) == "bar")
+
+  test("a PUT overwrites bytes and metadata"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8), Headers("x-amz-meta-meta1" -> "bar"))
+    put(h, "foo", "soup".getBytes(UTF_8))
+    val (g, body) = get(h, "foo")
+    assert(new String(body, UTF_8) == "soup" && !g.headers.contains("x-amz-meta-meta1"))
+
+  test("Range: 206 with Content-Range; unsatisfiable is 416 InvalidRange; ignored when malformed"):
+    val h = handler()
+    put(h, "obj", "testcontent".getBytes(UTF_8))
+    val (r, body) = get(h, "obj", Headers("Range" -> "bytes=4-"))
+    assert(r.status == 206 && new String(body, UTF_8) == "content")
+    assert(r.headers.get("Content-Range").contains("bytes 4-10/11") && r.contentLength.contains(7L))
+    val (bad, badBody) = get(h, "obj", Headers("Range" -> "bytes=40-50"))
+    assert(bad.status == 416 && code(badBody).contains("InvalidRange"))
+    assert(get(h, "obj", Headers("Range" -> "bytes=0-1,3-4"))._1.status == 200)
+    val (head, _) = get(h, "obj", Headers("Range" -> "bytes=-7"), method = "HEAD")
+    assert(head.status == 206 && head.headers.get("Content-Range").contains("bytes 4-10/11")
+      && head.headers.get("Content-Length").contains("7"))
+
+  test("conditional GET: 412 PreconditionFailed, 304 with ETag and no body, and conditions before range"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    val (pf, pfBody) = get(h, "foo", Headers("If-Match" -> "\"ABCORZ\""))
+    assert(pf.status == 412 && code(pfBody).contains("PreconditionFailed"))
+    val (nm, nmBody) = get(h, "foo", Headers("If-None-Match" -> "\"37b51d194a7513e45b56f6524f2d51f2\""))
+    assert(nm.status == 304 && nmBody.isEmpty && nm.headers.get("ETag").contains("\"37b51d194a7513e45b56f6524f2d51f2\""))
+    assert(get(h, "foo", Headers("If-Modified-Since" -> LastModified))._1.status == 304)
+    assert(get(h, "foo", Headers("If-Unmodified-Since" -> "Sat, 29 Oct 1994 19:43:31 GMT"))._1.status == 412)
+    assert(get(h, "foo", Headers("If-Match" -> "\"x\"", "Range" -> "bytes=40-50"))._1.status == 412)
+    assert(get(h, "foo", Headers("If-None-Match" -> "*"), method = "HEAD")._1.status == 304)
+
+  test("response-content-type overrides Content-Type"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8), Headers("Content-Type" -> "text/plain"))
+    assert(get(h, "foo", query = "response-content-type=application%2Fjson")._1.headers.get("Content-Type")
+      .contains("application/json"))
+
+  test("a missing key is 404 NoSuchKey; a missing bucket is NoSuchBucket"):
+    val h = handler()
+    val (r, body) = get(h, "nope")
+    assert(r.status == 404 && code(body).contains("NoSuchKey"))
+    assert(get(h, "nope", method = "HEAD")._1.status == 404)
+    val (nb, nbBody) = send(h, signed("GET", "/nobucket/k"))
+    assert(nb.status == 404 && code(nbBody).contains("NoSuchBucket"))
+
+  test("DELETE answers 204, for a missing key too"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    assert(get(h, "foo", method = "DELETE")._1.status == 204)
+    assert(get(h, "foo")._1.status == 404)
+    assert(get(h, "foo", method = "DELETE")._1.status == 204)
+
+  test("versionId=null is the current object; any other versionId is InvalidArgument"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    assert(get(h, "foo", query = "versionId=null")._1.status == 200)
+    for m <- Seq("GET", "DELETE") do
+      val (r, body) = get(h, "foo", query = "versionId=abc", method = m)
+      assert(r.status == 400 && code(body).contains("InvalidArgument"), m)
+
+  test("PUT without Content-Length is 411; over 5 GiB is EntityTooLarge; neither reads the body"):
+    val h = handler()
+    val reads = AtomicInteger()
+    def counting = new ByteStream:
+      def read() = { reads.incrementAndGet(); Future.successful(None) }
+      def cancel() = ()
+    val (r1, b1) = send(h, signed("PUT", "/bkt1/k", body = counting))
+    assert(r1.status == 411 && code(b1).contains("MissingContentLength"))
+    val (r2, b2) = send(h, signed("PUT", "/bkt1/k", body = counting,
+      headers = Headers("Content-Length" -> ((5L << 30) + 1).toString)))
+    assert(r2.status == 400 && code(b2).contains("EntityTooLarge"))
+    assert(reads.get == 0)
+
+  test("later-phase PUT and DELETE headers are NotImplemented and store nothing"):
+    val h = handler()
+    for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-tagging" -> "a=b",
+        "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x",
+        "If-None-Match" -> "*", "If-Match" -> "\"abc\"", "If-None-Match" -> "\"abc\"") do
+      val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs))
+      assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
+    assert(get(h, "k")._1.status == 404)
+    assert(get(h, "k", Headers("If-Match" -> "\"abc\""), method = "DELETE")._1.status == 501)
+
+  test("partNumber on GET is NotImplemented until multipart"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    assert(get(h, "foo", query = "partNumber=1")._1.status == 501)
+
+  test("too much user metadata is MetadataTooLarge"):
+    val h = handler()
+    val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> "v" * 2048))
+    assert(r.status == 400 && code(body).contains("MetadataTooLarge"))
+
+  test("aws-chunked is not stored as a Content-Encoding"):
+    val h = handler()
+    put(h, "k", "x".getBytes(UTF_8), Headers("Content-Encoding" -> "aws-chunked,gzip"))
+    assert(get(h, "k")._1.headers.get("Content-Encoding").contains("gzip"))

@@ -34,6 +34,7 @@ class S3Handler(
 
   private val authenticator = SigV4Authenticator(config.region, credentials, clock)
   private val buckets = BucketOperations(config, backend)
+  private val objects = ObjectOperations(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -67,6 +68,10 @@ class S3Handler(
       case Operation.HeadBucket => buckets.headBucket(request, context)
       case Operation.ListBuckets => buckets.listBuckets(request, context)
       case Operation.GetBucketLocation => buckets.getBucketLocation(request, context)
+      case Operation.PutObject => objects.putObject(request, context)
+      case Operation.GetObject => objects.getObject(request, context)
+      case Operation.HeadObject => objects.headObject(request, context)
+      case Operation.DeleteObject => objects.deleteObject(request, context)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
