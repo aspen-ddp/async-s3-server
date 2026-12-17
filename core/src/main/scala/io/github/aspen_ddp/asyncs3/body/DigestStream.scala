@@ -87,7 +87,7 @@ final class DigestStream(
             case None => Left(S3Error.MalformedTrailerError())
             case Some(v) =>
               checksum.flatMap(_.parse(v))
-                .toRight(S3Error.InvalidRequest(s"Value for $header trailing header is invalid."))
+                .toRight(S3Error.BadDigest(s"Value for $header trailing header is invalid."))
                 .map(Some(_))
       _ <- (checksum, computed, sent) match
         case (Some(alg), Some(c), Some(s)) if !same(c, s) =>
@@ -121,15 +121,18 @@ object RequestBody:
       md5 <- headers.get("Content-MD5") match
         case None => Right(None)
         case Some(v) =>
+          // Canonical Base64 only: unused bits in the last character must be zero.
           (try Some(Base64.getDecoder.decode(v)) catch case _: IllegalArgumentException => None)
-            .filter(_.length == 16).map(Some(_)).toRight(InvalidDigest())
+            .filter(d => d.length == 16 && Base64.getEncoder.encodeToString(d) == v)
+            .map(Some(_)).toRight(InvalidDigest())
       _ <- Either.cond(checksumHeaders.size + trailing.size <= 1, (),
         InvalidRequest("Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."))
       fromHeader <- checksumHeaders.headOption match
         case None => Right(None)
         case Some((alg, v)) =>
           alg.parse(v).map(d => Some(alg -> DigestStream.Expected.Header(d)))
-            .toRight(InvalidRequest(s"Value for ${alg.headerName} header is invalid."))
+            // BadDigest, as rgw answers (AWS does not document this case).
+            .toRight(S3Error.BadDigest(s"Value for ${alg.headerName} header is invalid."))
       chosen = fromHeader.orElse(trailing.map(t =>
         t.algorithm -> DigestStream.Expected.Trailer(t.algorithm.headerName, t.value)))
       _ <- sdkAlgorithm match

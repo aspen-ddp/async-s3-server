@@ -97,10 +97,10 @@ class DigestStreamSuite extends AnyFunSuite:
       case _: S3Error.MalformedTrailerError => true
       case _ => false
 
-  test("an invalid trailer value is InvalidRequest"):
+  test("an invalid trailer value is BadDigest (as rgw)"):
     assertFailsAtEnd(DigestStream(ByteStream(b("123456789")), None, Some(CRC32),
       Some(Expected.Trailer("x-amz-checksum-crc32", () => Some("rosUhgp5mIg="))))):
-      case e: S3Error.InvalidRequest => e.getMessage == "Value for x-amz-checksum-crc32 trailing header is invalid."
+      case e: S3Error.BadDigest => e.getMessage == "Value for x-amz-checksum-crc32 trailing header is invalid."
       case _ => false
 
   test("a wrong trailer value is BadDigest"):
@@ -154,14 +154,19 @@ class DigestStreamSuite extends AnyFunSuite:
   test("prepare: a malformed Content-MD5 is InvalidDigest"):
     assert(prepare("Content-MD5" -> "abc")().left.toOption.exists(_.isInstanceOf[S3Error.InvalidDigest]))
     assert(prepare("Content-MD5" -> "y/Q5Jg==")().left.toOption.exists(_.isInstanceOf[S3Error.InvalidDigest]))
+    // The MD5 of "bar" with non-zero unused bits in its last character: the same 16 bytes, not canonical Base64.
+    assert(prepare("Content-MD5" -> "N7UdGUp1E+RbVvZSTy1R8g==")().isRight)
+    assert(prepare("Content-MD5" -> "N7UdGUp1E+RbVvZSTy1R8h==")().left.toOption.exists(_.isInstanceOf[S3Error.InvalidDigest]))
 
   test("prepare: two checksum headers, or a header and a trailer, are InvalidRequest"):
     val msg = "Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."
     invalidRequest(prepare("x-amz-checksum-crc32" -> "y/Q5Jg==", "x-amz-checksum-crc32c" -> "4waSgw==")(), msg)
     invalidRequest(prepare("x-amz-checksum-crc32" -> "y/Q5Jg==")(Some(TrailingChecksum(CRC32C, () => None))), msg)
 
-  test("prepare: an invalid checksum header value is InvalidRequest"):
-    invalidRequest(prepare("X-Amz-Checksum-Sha1" -> "y/Q5Jg==")(), "Value for x-amz-checksum-sha1 header is invalid.")
+  test("prepare: an invalid checksum header value is BadDigest (as rgw)"):
+    prepare("X-Amz-Checksum-Sha1" -> "y/Q5Jg==")() match
+      case Left(e: S3Error.BadDigest) => assert(e.getMessage == "Value for x-amz-checksum-sha1 header is invalid.")
+      case other => fail(s"expected BadDigest, got $other")
 
   test("prepare: an unknown x-amz-sdk-checksum-algorithm is InvalidRequest"):
     invalidRequest(prepare("x-amz-sdk-checksum-algorithm" -> "MD5")(),

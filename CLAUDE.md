@@ -83,11 +83,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   bytes. Not enforced: S3's 8 KiB minimum chunk size. In `AwsChunkedStream` and `DigestStream`, `cancel()` wins
   over a pending inner read, and any exception (even a synchronous throw from the inner `read()`) fails that read
   and every later one
-- Body digests (`RequestBody.prepare`, after authentication and routing): `Content-MD5` not Base64 of 16 bytes
-  → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) or an invalid value → `InvalidRequest`;
+- Body digests (`RequestBody.prepare`, after authentication and routing): `Content-MD5` not canonical Base64 of
+  16 bytes (unused bits must be zero) → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) →
+  `InvalidRequest`; an invalid header value → `BadDigest` (as rgw; AWS does not document it);
   `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.
   `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256) as the body
-  streams and checks them at its end: a mismatch → `BadDigest`, an invalid trailer value → `InvalidRequest`.
+  streams and checks them at its end: a mismatch or an invalid trailer value → `BadDigest`.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
 - `S3Handler.handle`: authenticate, route, `RequestBody.prepare`, then `dispatch(request, RequestContext(requestId,
