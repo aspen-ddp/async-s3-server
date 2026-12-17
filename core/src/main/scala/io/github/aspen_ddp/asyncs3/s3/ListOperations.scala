@@ -27,7 +27,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
 
   private def common(q: QueryParams): Either[S3Error, Common] =
     for
-      maxKeys <- parseMaxKeys(q.get("max-keys"))
+      maxKeys <- parseCount("max-keys", q.get("max-keys"))
       urlEncoded <- parseEncodingType(q.get("encoding-type"))
     yield Common(q.get("prefix").getOrElse(""), q.get("delimiter").filter(_.nonEmpty), maxKeys, urlEncoded)
 
@@ -129,22 +129,25 @@ object ListOperations:
           Left(S3Error.InvalidArgument("The continuation token provided is incorrect",
             Some("continuation-token" -> token)))
 
-  private def parseMaxKeys(value: Option[String]): Either[S3Error, Int] = value.filter(_.nonEmpty) match
+  /** A page size parameter (`max-keys`, `max-parts`, `max-uploads`): absent or empty → 1000; digits fitting an
+    * `Int`, clamped to 1000; else `InvalidArgument` naming it.
+    */
+  private[s3] def parseCount(name: String, value: Option[String]): Either[S3Error, Int] = value.filter(_.nonEmpty) match
     case None => Right(MaxKeys)
     case Some(v) =>
       v.toIntOption.filter(_ => v.forall(c => c >= '0' && c <= '9')) match
         case Some(n) => Right(math.min(n, MaxKeys))
-        case None => Left(S3Error.InvalidArgument("Provided max-keys not an integer or within integer range",
-          Some("max-keys" -> v)))
+        case None => Left(S3Error.InvalidArgument(s"Provided $name not an integer or within integer range",
+          Some(name -> v)))
 
-  private def parseEncodingType(value: Option[String]): Either[S3Error, Boolean] = value match
+  private[s3] def parseEncodingType(value: Option[String]): Either[S3Error, Boolean] = value match
     case None => Right(false)
     case Some(v) if v.toLowerCase(Locale.ROOT) == "url" => Right(true)
     case Some(v) => Left(S3Error.InvalidArgument("Invalid Encoding Method specified in Request",
       Some("encoding-type" -> v)))
 
   /** An `XmlWriter` whose `encoded` fields are percent-encoded (`/` kept) when the listing asked for it. */
-  private final class Writer(urlEncoded: Boolean):
+  private[s3] final class Writer(urlEncoded: Boolean):
     private val w = XmlWriter()
     def open(name: String, attrs: (String, String)*): Writer = { w.open(name, attrs*); this }
     def close(): Writer = { w.close(); this }

@@ -305,3 +305,118 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     val (id, parts) = twoParts(h)
     val (r, body) = complete(h, "k", id, parts, Headers("If-None-Match" -> "*"))
     assert(r.status == 501 && code(body).contains("NotImplemented"))
+
+  // ---- ListParts and ListMultipartUploads ----
+
+  private def elements(doc: Element, name: String): Vector[Element] =
+    val nodes = doc.getChildNodes
+    (0 until nodes.getLength).map(nodes.item).collect { case c: Element if c.getLocalName == name => c }.toVector
+
+  private def nested(e: Element, outer: String, inner: String): Option[String] =
+    elements(e, outer).headOption.flatMap(TestXml.child(_, inner))
+
+  private def listParts(h: S3Handler, key: String, id: String, extra: String = ""): (HttpResponse, Array[Byte]) =
+    send(h, signed("GET", path(key), s"uploadId=$id$extra"))
+
+  private def listUploads(h: S3Handler, query: String = "", bucket: String = "bkt1"): (HttpResponse, Array[Byte]) =
+    send(h, signed("GET", s"/$bucket", if query.isEmpty then "uploads" else s"uploads&$query"))
+
+  test("ListParts lists the parts"):
+    val h = handler()
+    val id = create(h, "k")
+    uploadPart(h, "k", id, 2, "bb".getBytes(UTF_8))
+    uploadPart(h, "k", id, 1, "a".getBytes(UTF_8))
+    val doc = ok(listParts(h, "k", id))
+    assert(doc.getLocalName == "ListPartsResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    for (name, value) <- Seq("Bucket" -> "bkt1", "Key" -> "k", "UploadId" -> id, "PartNumberMarker" -> "0",
+        "NextPartNumberMarker" -> "2", "MaxParts" -> "1000", "IsTruncated" -> "false", "StorageClass" -> "STANDARD") do
+      assert(TestXml.child(doc, name).contains(value), name)
+    assert(nested(doc, "Initiator", "ID").contains(Creds.accessKeyId))
+    assert(nested(doc, "Owner", "ID").contains(Creds.accessKeyId))
+    val parts = elements(doc, "Part")
+    assert(parts.flatMap(TestXml.child(_, "PartNumber")) == Vector("1", "2"))
+    assert(TestXml.child(parts(0), "ETag").contains("\"" + hex(md5("a".getBytes(UTF_8))) + "\""))
+    assert(parts.flatMap(TestXml.child(_, "Size")) == Vector("1", "2"))
+    assert(TestXml.child(parts(0), "LastModified").contains("2026-12-06T08:09:10.000Z"))
+
+  test("ListParts pages"):
+    val h = handler()
+    val id = create(h, "k")
+    (1 to 3).foreach(n => uploadPart(h, "k", id, n, Array(n.toByte)))
+    val first = ok(listParts(h, "k", id, "&max-parts=2"))
+    assert(elements(first, "Part").flatMap(TestXml.child(_, "PartNumber")) == Vector("1", "2"))
+    assert(TestXml.child(first, "IsTruncated").contains("true"))
+    assert(TestXml.child(first, "NextPartNumberMarker").contains("2"))
+    val rest = ok(listParts(h, "k", id, "&part-number-marker=2"))
+    assert(elements(rest, "Part").flatMap(TestXml.child(_, "PartNumber")) == Vector("3"))
+    assert(TestXml.child(rest, "PartNumberMarker").contains("2"))
+
+  test("ListParts parameters are checked"):
+    val h = handler()
+    val id = create(h, "k")
+    for (param, extra) <- Seq("max-parts" -> "&max-parts=x", "part-number-marker" -> "&part-number-marker=x") do
+      val (r, body) = listParts(h, "k", id, extra)
+      assert(r.status == 400 && code(body).contains("InvalidArgument"), param)
+      assert(TestXml.child(TestXml.parse(body), "ArgumentName").contains(param))
+    assert(TestXml.child(ok(listParts(h, "k", id, "&max-parts=5000")), "MaxParts").contains("1000"))
+    val (r, body) = listParts(h, "k", "nosuchupload")
+    assert(r.status == 404 && code(body).contains("NoSuchUpload"))
+
+  test("ListParts shows checksums"):
+    val h = handler()
+    val id = create(h, "k", Headers("x-amz-checksum-algorithm" -> "CRC32"))
+    val bytes = "abc".getBytes(UTF_8)
+    val crc = checksum(ChecksumAlgorithm.CRC32, bytes)
+    uploadPart(h, "k", id, 1, bytes, Headers("x-amz-checksum-crc32" -> crc))
+    val doc = ok(listParts(h, "k", id))
+    assert(TestXml.child(doc, "ChecksumAlgorithm").contains("CRC32"))
+    assert(TestXml.child(doc, "ChecksumType").contains("COMPOSITE"))
+    assert(TestXml.child(elements(doc, "Part").head, "ChecksumCRC32").contains(crc))
+
+  test("ListMultipartUploads lists uploads"):
+    val h = handler()
+    val b1 = create(h, "b")
+    val a = create(h, "a")
+    val b2 = create(h, "b")
+    val doc = ok(listUploads(h))
+    assert(doc.getLocalName == "ListMultipartUploadsResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    for (name, value) <- Seq("Bucket" -> "bkt1", "KeyMarker" -> "", "UploadIdMarker" -> "", "Prefix" -> "",
+        "MaxUploads" -> "1000", "IsTruncated" -> "false") do
+      assert(TestXml.child(doc, name).contains(value), name)
+    val uploads = elements(doc, "Upload")
+    assert(uploads.flatMap(TestXml.child(_, "Key")) == Vector("a", "b", "b"))
+    assert(uploads.flatMap(TestXml.child(_, "UploadId")) == Vector(a, b1, b2))
+    assert(nested(uploads(0), "Initiator", "ID").contains(Creds.accessKeyId))
+    assert(nested(uploads(0), "Owner", "DisplayName").contains(Creds.accessKeyId))
+    assert(TestXml.child(uploads(0), "StorageClass").contains("STANDARD"))
+    assert(TestXml.child(uploads(0), "Initiated").contains("2026-12-06T08:09:10.000Z"))
+
+  test("ListMultipartUploads pages with key-marker and upload-id-marker"):
+    val h = handler()
+    create(h, "a")
+    val b1 = create(h, "b")
+    val b2 = create(h, "b")
+    val first = ok(listUploads(h, "max-uploads=2"))
+    assert(elements(first, "Upload").flatMap(TestXml.child(_, "Key")) == Vector("a", "b"))
+    assert(TestXml.child(first, "IsTruncated").contains("true"))
+    assert(TestXml.child(first, "NextKeyMarker").contains("b"))
+    assert(TestXml.child(first, "NextUploadIdMarker").contains(b1))
+    val next = ok(listUploads(h, s"key-marker=b&upload-id-marker=$b1"))
+    assert(elements(next, "Upload").flatMap(TestXml.child(_, "UploadId")) == Vector(b2))
+    assert(TestXml.child(next, "KeyMarker").contains("b") && TestXml.child(next, "UploadIdMarker").contains(b1))
+    val ignored = ok(listUploads(h, s"upload-id-marker=$b1"))
+    assert(elements(ignored, "Upload").size == 3)
+
+  test("encoding-type=url encodes keys and prefixes"):
+    val h = handler()
+    create(h, "x y/ü")
+    val grouped = ok(listUploads(h, "delimiter=%2F&encoding-type=url"))
+    assert(nested(grouped, "CommonPrefixes", "Prefix").contains("x%20y/"))
+    assert(TestXml.child(grouped, "EncodingType").contains("url"))
+    val listed = ok(listUploads(h, "prefix=x%20y%2F&encoding-type=url"))
+    assert(elements(listed, "Upload").flatMap(TestXml.child(_, "Key")) == Vector("x%20y/%C3%BC"))
+    assert(TestXml.child(listed, "Prefix").contains("x%20y/"))
+
+  test("ListMultipartUploads of a missing bucket is NoSuchBucket"):
+    val (r, body) = listUploads(handler(), bucket = "nobkt")
+    assert(r.status == 404 && code(body).contains("NoSuchBucket"))

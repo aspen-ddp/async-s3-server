@@ -3,7 +3,8 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, Checksum, ChecksumType, CompleteUploadRequest,
-  CompletedPart, CreateUploadRequest, Multipart, StorageBackend, UploadPartRequest}
+  CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart, StorageBackend, UploadInfo,
+  UploadPartRequest}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
@@ -100,6 +101,85 @@ final class MultipartOperations(backend: StorageBackend)(using ExecutionContext)
       w.close()
       S3Handler.xmlResponse(200, w.toBytes)
 
+  def listParts(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val (bucket, key) = objectOf(request)
+    val q = request.query
+    val parsed =
+      for
+        maxParts <- ListOperations.parseCount("max-parts", q.get("max-parts"))
+        marker <- parseMarker(q.get("part-number-marker"))
+      yield (maxParts, marker)
+    parsed match
+      case Left(error) => Future.failed(error)
+      case Right((maxParts, marker)) =>
+        backend.listParts(ListPartsRequest(bucket, key, uploadIdOf(request), marker, maxParts)).map: r =>
+          val w = XmlWriter()
+          w.open("ListPartsResult", "xmlns" -> XmlWriter.S3Namespace)
+          w.leaf("Bucket", bucket).leaf("Key", key).leaf("UploadId", r.upload.uploadId)
+          w.leaf("PartNumberMarker", marker.getOrElse(0).toString)
+          r.parts.lastOption.foreach(p => w.leaf("NextPartNumberMarker", p.partNumber.toString))
+          w.leaf("MaxParts", maxParts.toString).leaf("IsTruncated", r.truncated.toString)
+          people(w, r.upload.owner)
+          w.leaf("StorageClass", "STANDARD")
+          checksumConfig(w, r.upload)
+          for p <- r.parts do
+            w.open("Part")
+            w.leaf("PartNumber", p.partNumber.toString)
+            w.leaf("LastModified", BucketOperations.IsoDate.format(p.lastModified))
+            w.leaf("ETag", "\"" + p.etag + "\"").leaf("Size", p.size.toString)
+            p.checksum.foreach(c => w.leaf("Checksum" + c.algorithm.name, c.base64))
+            w.close()
+          w.close()
+          S3Handler.xmlResponse(200, w.toBytes)
+
+  def listMultipartUploads(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val bucket = request.resource match
+      case Resource.Bucket(name) => name
+      case other => throw IllegalArgumentException(s"not a bucket: $other")
+    val q = request.query
+    val parsed =
+      for
+        maxUploads <- ListOperations.parseCount("max-uploads", q.get("max-uploads"))
+        urlEncoded <- ListOperations.parseEncodingType(q.get("encoding-type"))
+      yield (maxUploads, urlEncoded)
+    parsed match
+      case Left(error) => Future.failed(error)
+      case Right((maxUploads, urlEncoded)) =>
+        val prefix = q.get("prefix").getOrElse("")
+        val delimiter = q.get("delimiter").filter(_.nonEmpty)
+        val keyMarker = q.get("key-marker").filter(_.nonEmpty)
+        // AWS ignores upload-id-marker without key-marker.
+        val uploadIdMarker = keyMarker.flatMap(_ => q.get("upload-id-marker").filter(_.nonEmpty))
+        backend
+          .listMultipartUploads(ListUploadsRequest(bucket, prefix, delimiter, keyMarker, uploadIdMarker, maxUploads))
+          .map: r =>
+            val w = ListOperations.Writer(urlEncoded)
+            w.open("ListMultipartUploadsResult", "xmlns" -> XmlWriter.S3Namespace)
+            w.leaf("Bucket", bucket)
+            w.encoded("KeyMarker", keyMarker.getOrElse(""))
+            w.leaf("UploadIdMarker", uploadIdMarker.getOrElse(""))
+            if r.truncated then
+              r.nextAfterKey.foreach(w.encoded("NextKeyMarker", _))
+              r.nextAfterUploadId.foreach(w.leaf("NextUploadIdMarker", _))
+            delimiter.foreach(w.encoded("Delimiter", _))
+            w.encoded("Prefix", prefix)
+            w.leaf("MaxUploads", maxUploads.toString).leaf("IsTruncated", r.truncated.toString)
+            for u <- r.uploads do
+              w.open("Upload")
+              w.encoded("Key", u.key).leaf("UploadId", u.uploadId)
+              w.open("Initiator").leaf("ID", u.owner).leaf("DisplayName", u.owner).close()
+              w.open("Owner").leaf("ID", u.owner).leaf("DisplayName", u.owner).close()
+              w.leaf("StorageClass", "STANDARD")
+              w.leaf("Initiated", BucketOperations.IsoDate.format(u.initiated))
+              for (alg, kind) <- u.checksumAlgorithm.zip(Multipart.checksumType(u)) do
+                w.leaf("ChecksumAlgorithm", alg.name).leaf("ChecksumType", typeName(kind))
+              w.close()
+            for p <- r.commonPrefixes do
+              w.open("CommonPrefixes").encoded("Prefix", p).close()
+            if urlEncoded then w.leaf("EncodingType", "url")
+            w.close()
+            S3Handler.xmlResponse(200, w.toBytes)
+
   def abortMultipartUpload(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
     backend.abortMultipartUpload(AbortUploadRequest(bucket, key, uploadIdOf(request))).map(_ => HttpResponse(204))
@@ -117,6 +197,22 @@ object MultipartOperations:
       .filter(n => n >= 1 && n <= Multipart.MaxPartNumber)
       .toRight(S3Error.InvalidArgument("Part number must be an integer between 1 and 10000, inclusive",
         Some("partNumber" -> value.getOrElse(""))))
+
+  private def people(w: XmlWriter, owner: String): Unit =
+    w.open("Initiator").leaf("ID", owner).leaf("DisplayName", owner).close()
+    w.open("Owner").leaf("ID", owner).leaf("DisplayName", owner).close()
+
+  private def checksumConfig(w: XmlWriter, upload: UploadInfo): Unit =
+    for (alg, kind) <- upload.checksumAlgorithm.zip(Multipart.checksumType(upload)) do
+      w.leaf("ChecksumAlgorithm", alg.name).leaf("ChecksumType", typeName(kind))
+
+  /** `part-number-marker`: absent or empty → none; digits fitting an `Int`, else `InvalidArgument`. */
+  private def parseMarker(value: Option[String]): Either[S3Error, Option[Int]] = value.filter(_.nonEmpty) match
+    case None => Right(None)
+    case Some(v) =>
+      v.toIntOption.filter(_ => v.forall(c => c >= '0' && c <= '9')).map(Some(_))
+        .toRight(S3Error.InvalidArgument("Provided part-number-marker not an integer or within integer range",
+          Some("part-number-marker" -> v)))
 
   private val CompleteRoots = Set("CompleteMultipartUpload", "CompletedMultipartUpload")
 

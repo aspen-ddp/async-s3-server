@@ -86,8 +86,9 @@ class S3Handler(
       case Operation.CreateMultipartUpload => multipart.createMultipartUpload(request, context)
       case Operation.UploadPart => multipart.uploadPart(request, context)
       case Operation.CompleteMultipartUpload => multipart.completeMultipartUpload(request, context)
+      case Operation.ListParts => multipart.listParts(request, context)
+      case Operation.ListMultipartUploads => multipart.listMultipartUploads(request, context)
       case Operation.AbortMultipartUpload => multipart.abortMultipartUpload(request, context)
-      case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")

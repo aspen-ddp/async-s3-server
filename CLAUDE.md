@@ -218,7 +218,20 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     returned (rgw). `200` `CompleteMultipartUploadResult`: `Location` (`http://<Host><rawPath>`), `Bucket`, `Key`,
     quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
-- Every other operation → `NotImplemented`
+  - ListParts (`GET ?uploadId=`): `max-parts` as `max-keys` (`ListOperations.parseCount`, ArgumentName
+    `max-parts`), `part-number-marker` (digits fitting an `Int`, else `InvalidArgument`). `200` `ListPartsResult`:
+    `Bucket`, `Key`, `UploadId`, `PartNumberMarker` (`0` when absent), `NextPartNumberMarker` (the last part
+    returned, when any), `MaxParts`, `IsTruncated`, `Initiator`/`Owner` (= the upload's owner), `StorageClass`,
+    `ChecksumAlgorithm`/`ChecksumType` when set, `Part`s (`PartNumber`, `LastModified`, quoted `ETag`, `Size`,
+    `Checksum<ALG>`)
+  - ListMultipartUploads (`GET /<bucket>?uploads`): `prefix`, `delimiter`, `encoding-type` as in listing,
+    `max-uploads` as `max-keys`, `key-marker`, `upload-id-marker` (ignored without `key-marker`, as AWS). `200`
+    `ListMultipartUploadsResult`: `Bucket`, `KeyMarker`, `UploadIdMarker` (always), `NextKeyMarker`/
+    `NextUploadIdMarker` when truncated, `Delimiter`, `Prefix`, `MaxUploads`, `IsTruncated`, `Upload`s (`Key`,
+    `UploadId`, `Initiator`, `Owner`, `StorageClass`, `Initiated`, checksum algorithm and type), `CommonPrefixes`,
+    `EncodingType`; with `url`, `Key`, `Prefix`, `Delimiter`, `KeyMarker`, `NextKeyMarker` and common prefixes
+    are percent-encoded
+- Every Phase 1 operation is served; later-phase ones are refused by the router with `NotImplemented`
 
 ## Netty adapter behavior
 
