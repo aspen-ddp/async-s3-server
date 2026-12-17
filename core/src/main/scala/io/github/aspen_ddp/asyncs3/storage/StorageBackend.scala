@@ -78,7 +78,8 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
 /** A PutObject. The backend reads `body` to its end (`length` bytes; the core has already checked the framing),
   * then waits for `digests`, which fails if the body did not verify; only then does it commit, with
   * `etag = digests.md5Hex` and the checksum from `digests`. A failed read or digest commits nothing, and the
-  * previous object (if any) stays. A backend that fails before the end cancels `body`.
+  * previous object (if any) stays. A backend that fails before the end cancels `body`. Digests whose `length`
+  * differs from the request's `length` fail `IncompleteBody` and commit nothing.
   */
 final case class PutObjectRequest(
   bucket: String,
