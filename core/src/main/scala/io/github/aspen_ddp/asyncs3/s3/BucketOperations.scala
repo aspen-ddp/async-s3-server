@@ -25,6 +25,8 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
     def validated: Either[S3Error, Unit] =
       for
         _ <- BucketName.validate(name)
+        // A body declared too long is refused before any of it is read.
+        _ <- Either.cond(!context.contentLength.exists(_ > MaxConfigurationBytes), (), S3Error.MalformedXML())
         _ <- Either.cond(
           !headers.get("x-amz-bucket-object-lock-enabled").exists(_.trim.equalsIgnoreCase("true")), (),
           S3Error.NotImplemented("Object Lock is not implemented"))

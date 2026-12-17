@@ -7,6 +7,8 @@ package io.github.aspen_ddp.asyncs3.s3
 sealed abstract class S3Error(val code: String, val status: Int, message: String)
     extends Exception(message, null, false, false): // no stack trace: S3 errors are expected outcomes
   def extraFields: Seq[(String, String)] = Nil
+  /** Response headers the error carries (a `304`'s `ETag` and `Last-Modified`). */
+  def responseHeaders: Seq[(String, String)] = Nil
 
 /** The Phase 1 errors, with codes, statuses and default messages from AWS's error-code list. */
 object S3Error:
@@ -136,6 +138,14 @@ object S3Error:
       extends S3Error("NoSuchUpload", 404, message):
     override def extraFields = Seq("UploadId" -> uploadId)
 
+  /** A GET or HEAD whose `If-None-Match` or `If-Modified-Since` held: `304` with the object's `ETag` (unquoted
+    * here) and `Last-Modified`, and no body.
+    */
+  final case class NotModified(etag: String, lastModified: java.time.Instant)
+      extends S3Error("NotModified", 304, "Not Modified"):
+    override def responseHeaders =
+      Seq("ETag" -> s"\"$etag\"", "Last-Modified" -> HttpDate.format(lastModified))
+
   final case class NotImplemented(message: String) extends S3Error("NotImplemented", 501, message)
 
   final case class PreconditionFailed(
@@ -174,6 +184,11 @@ object S3Error:
       extends S3Error("XAmzContentSHA256Mismatch", 400, message):
     override def extraFields =
       Seq("ClientComputedContentSHA256" -> clientComputed, "S3ComputedContentSHA256" -> s3Computed)
+
+  /** HTTP's date format (`Date`, `Last-Modified`), in GMT. */
+  private[asyncs3] val HttpDate =
+    java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
+      .withZone(java.time.ZoneOffset.UTC)
 
   /** A byte string's bytes as two-digit lowercase hex separated by spaces, as AWS's `...Bytes` fields. */
   private def spacedHex(s: String): String = s.map(c => f"${c & 0xFF}%02x").mkString(" ")

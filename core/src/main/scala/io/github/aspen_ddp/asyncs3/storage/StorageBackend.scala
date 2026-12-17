@@ -66,7 +66,7 @@ enum WritePrecondition:
   case IfMatch(etag: String)
   case IfNoneMatch // If-None-Match: *
 
-/** The object a write copies from (CopyObject, Phase 2). */
+/** The object a copy reads from. */
 final case class CopySource(bucket: String, key: String, versionId: Option[String] = None)
 
 /** A PutObject. The backend reads `body` to its end (`length` bytes; the core has already checked the framing),
@@ -82,8 +82,21 @@ final case class PutObjectRequest(
   digests: Future[BodyDigests],
   owner: String,
   metadata: ObjectMetadata = ObjectMetadata(),
-  precondition: Option[WritePrecondition] = None,
-  source: Option[CopySource] = None)
+  precondition: Option[WritePrecondition] = None)
+
+/** A CopyObject (Phase 2): no body; the backend copies `source` (ideally without moving data). `metadata` is the
+  * new object's (`x-amz-metadata-directive: REPLACE`), or `None` to keep the source's (`COPY`). `selectSource`
+  * checks the `x-amz-copy-source-if-*` conditions against the source, in the same snapshot as the copy;
+  * `precondition` is on the object replaced. ETag and checksum are the source's.
+  */
+final case class CopyObjectRequest(
+  bucket: String,
+  key: String,
+  source: CopySource,
+  owner: String,
+  metadata: Option[ObjectMetadata] = None,
+  selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
+  precondition: Option[WritePrecondition] = None)
 
 /** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
   * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it.
@@ -132,14 +145,17 @@ final case class UploadInfo(
   initiated: Instant,
   owner: String,
   metadata: ObjectMetadata = ObjectMetadata(),
-  checksumAlgorithm: Option[ChecksumAlgorithm] = None)
+  checksumAlgorithm: Option[ChecksumAlgorithm] = None,
+  checksumType: Option[ChecksumType] = None)
 
+/** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. */
 final case class CreateUploadRequest(
   bucket: String,
   key: String,
   owner: String,
   metadata: ObjectMetadata = ObjectMetadata(),
-  checksumAlgorithm: Option[ChecksumAlgorithm] = None)
+  checksumAlgorithm: Option[ChecksumAlgorithm] = None,
+  checksumType: Option[ChecksumType] = None)
 
 /** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. A part number already uploaded is
   * replaced. `partNumber` is 1 to 10000 (checked by the core).
@@ -162,14 +178,18 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
   * `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`. It then makes the
   * object visible and the upload gone, atomically. Complete is idempotent, since clients retry it after a
   * timeout: if the upload is gone but the key's object is the one these same parts produced (its ETag is theirs),
-  * the backend returns that object rather than `NoSuchUpload` (as rgw does).
+  * the backend returns that object rather than `NoSuchUpload` (as rgw does). `checksum` is the whole object's
+  * checksum the client sent (`x-amz-checksum-*`), to verify against the parts'; `objectSize` is
+  * `x-amz-mp-object-size`, to verify against the parts' total (`InvalidRequest` on a mismatch).
   */
 final case class CompleteUploadRequest(
   bucket: String,
   key: String,
   uploadId: String,
   parts: Vector[CompletedPart],
-  precondition: Option[WritePrecondition] = None)
+  precondition: Option[WritePrecondition] = None,
+  checksum: Option[Checksum] = None,
+  objectSize: Option[Long] = None)
 
 final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)
 
@@ -207,7 +227,7 @@ final case class ListUploadsResult(
 
 /** Where S3 data lives. Every operation takes a request case class, so later phases add fields with defaults
   * without breaking backends; a Phase 1 backend refuses a request that sets a later-phase field with
-  * `NotImplemented`. Every method may be called concurrently from any thread. A backend owns its
+  * `NotImplemented` (or keeps the default of a later-phase operation). Every method may be called concurrently from any thread. A backend owns its
   * `ExecutionContext` and must be strongly consistent: once a call's Future completes, every later call sees its
   * effect. Failures are `S3Error`s (`NoSuchBucket`, `NoSuchKey`, `NoSuchUpload`, ...); any other failure becomes
   * `InternalError`. Names reaching a backend are valid (the core checks bucket names and key lengths).
@@ -222,6 +242,9 @@ trait StorageBackend:
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]]
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
+  /** Phase 2. The default refuses it, so backends need not implement it before then. */
+  def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
+    Future.failed(S3Error.NotImplemented("CopyObject is not implemented"))
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]

@@ -4,9 +4,8 @@ import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.StorageBackend
-import java.time.format.DateTimeFormatter
-import java.time.{Clock, ZoneOffset}
-import java.util.{Base64, Locale}
+import java.time.Clock
+import java.util.Base64
 import java.util.concurrent.ThreadLocalRandom
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
@@ -77,11 +76,10 @@ class S3Handler(
     val headers = response.headers
       .set("x-amz-request-id", requestId)
       .set("x-amz-id-2", hostId)
-      .set("Date", HttpDate.format(clock.instant().atZone(ZoneOffset.UTC)))
+      .set("Date", S3Error.HttpDate.format(clock.instant()))
     response.copy(headers = headers)
 
 object S3Handler:
-  private val HttpDate = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
 
   private def newRequestId(): String =
     f"${ThreadLocalRandom.current().nextLong()}%016X"

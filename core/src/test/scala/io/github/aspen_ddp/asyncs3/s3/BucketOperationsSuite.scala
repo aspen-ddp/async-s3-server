@@ -7,6 +7,7 @@ import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicInteger
+import java.io.{ByteArrayOutputStream, PrintStream}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.Future
 
@@ -14,6 +15,12 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   private def handler(region: String = "us-east-1"): S3Handler =
     new S3Handler(S3Config(region), provider, InMemoryBackend(clock), clock)
+
+  private def quietly[T](f: => T): T =
+    val saved = System.err
+    System.setErr(new PrintStream(new ByteArrayOutputStream()))
+    try f
+    finally System.setErr(saved)
 
   private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
 
@@ -93,6 +100,43 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(reads.get <= 17)
     assert(status(h, "HEAD", "/bkt1") == 404)
 
+  /** A body that records reads and cancel(), yielding `buffers` buffers of 64 KiB (or failing, if `fail`). */
+  private class Recorded(buffers: Int, fail: Boolean = false) extends ByteStream:
+    val reads = AtomicInteger()
+    @volatile var cancelled = false
+    def read(): Future[Option[ByteBuffer]] =
+      val n = reads.incrementAndGet()
+      if cancelled then Future.failed(new io.github.aspen_ddp.asyncs3.http.StreamAborted("cancelled"))
+      else if fail then Future.failed(new io.github.aspen_ddp.asyncs3.http.StreamAborted("Connection closed"))
+      else if n > buffers then Future.successful(None)
+      else Future.successful(Some(ByteBuffer.wrap(new Array[Byte](64 * 1024))))
+    def cancel(): Unit = cancelled = true
+
+  test("CreateBucket declaring a Content-Length over 1 MiB is MalformedXML without reading the body"):
+    val body = Recorded(32)
+    val h = handler()
+    val (r, out) = send(h, signed("PUT", "/bkt1", body = body, headers = Headers("Content-Length" -> "2097152")))
+    assert(r.status == 400)
+    assert(code(out).contains("MalformedXML"))
+    assert(body.reads.get == 0)
+    assert(body.cancelled)
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket with a wrong Content-MD5 is BadDigest and creates nothing"):
+    val h = handler()
+    val sent = configuration("")
+    val (r, out) = send(h, signed("PUT", "/bkt1", payload = SigV4.sha256Hex(sent), body = ByteStream(sent),
+      headers = Headers("Content-MD5" -> "1B2M2Y8AsgTpgAmY7PhCfg==")))
+    assert(r.status == 400)
+    assert(code(out).contains("BadDigest"))
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket whose client goes away mid-body creates nothing"):
+    val h = handler()
+    val (r, _) = quietly(send(h, signed("PUT", "/bkt1", body = Recorded(1, fail = true))))
+    assert(r.status == 500)
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
   test("CreateBucket whose body fails verification creates nothing"):
     val h = handler()
     val sent = configuration("")
@@ -142,6 +186,13 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(r.status == 404)
     assert(code(body).contains("NoSuchBucket"))
     assert(TestXml.child(TestXml.parse(body), "BucketName").contains("bkt1"))
+
+  test("HEAD and GetBucketLocation of an invalid name are NoSuchBucket"):
+    val h = handler()
+    assert(run(h, "HEAD", "/Bad_Name")._1.status == 404)
+    val (loc, body) = run(h, "GET", "/Bad_Name", "location")
+    assert(loc.status == 404)
+    assert(code(body).contains("NoSuchBucket"))
 
   test("HEAD, DELETE and GetBucketLocation of a missing or invalid name are NoSuchBucket"):
     val h = handler()

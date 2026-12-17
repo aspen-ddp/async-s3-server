@@ -71,6 +71,16 @@ class ErrorResponseSuite extends AnyFunSuite:
   test("S3Error does not capture a stack trace"):
     assert(S3Error.NoSuchKey("k").getStackTrace.isEmpty)
 
+  test("NotModified is a 304 with ETag and Last-Modified and no body"):
+    for head <- Seq(false, true) do
+      val r = ErrorResponse(S3Error.NotModified("abc", java.time.Instant.parse("2026-12-06T08:09:10Z")), "/b/k", "X",
+        "H", headRequest = head)
+      assert(r.status == 304)
+      assert(r.headers.get("ETag").contains("\"abc\""))
+      assert(r.headers.get("Last-Modified").contains("Sun, 06 Dec 2026 08:09:10 GMT"))
+      assert(r.headers.get("Content-Type").isEmpty)
+      assert(body(r).isEmpty)
+
   test("a HEAD error has the status but no body"):
     val r = ErrorResponse(S3Error.NoSuchBucket("b"), "/b", "X", "H", headRequest = true)
     assert(r.status == 404)

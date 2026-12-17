@@ -47,7 +47,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path),
   RequestId and HostId (= `x-amz-id-2`). Error documents always parse: characters XML 1.0 forbids become U+FFFD
   in Message, and an extra field or Resource holding one is left out (listings will escape them as `&#xH;`, as
-  S3 does). Errors to `HEAD` keep the status but have no body
+  S3 does). Errors to `HEAD` keep the status but have no body; an error's `responseHeaders` are sent with it, and
+  `NotModified` (`304`, for L6's conditional GET/HEAD) has `ETag` and `Last-Modified` and neither body nor
+  `Content-Type`
 - Authentication (`SigV4Authenticator`, before routing): SigV4 in the `Authorization` header only, service `s3`,
   the handler's region. No `Authorization` → `AccessDenied` (presigned query → `NotImplemented`, SigV2 query →
   `InvalidRequest`); `Authorization` together with presigned or SigV2 query parameters → `InvalidArgument` ("Only
@@ -95,7 +97,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
-  (`precondition`, `source`, `versionId`) with `NotImplemented`. Bucket `created` is kept to the millisecond. Backends own their `ExecutionContext`, may be called concurrently, are strongly
+  (`precondition`, `versionId`, ...) with `NotImplemented`; a later-phase operation (`copyObject`) has a default
+  that refuses it, so backends need not implement it yet. Bucket `created` is kept to the millisecond. `InMemoryBackend`
+  runs every operation on its `ExecutionContext`, never on the caller's thread. Backends own their `ExecutionContext`, may be called concurrently, are strongly
   consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`
   (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
   the metadata from the same snapshot as the bytes and picks the range or fails. Listing: keys in UTF-8 byte
@@ -107,7 +111,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     not an IPv4 form, AWS's reserved prefixes `xn--` `sthree-` `amzn-s3-demo-` and suffixes `-s3alias` `--ol-s3`
     `.mrap` `--x-s3` `--table-s3` → `InvalidBucketName`); `x-amz-bucket-object-lock-enabled: true` →
     `NotImplemented`; ACL headers are ignored. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
-    read and verified before the backend is called: empty, or `CreateBucketConfiguration` (namespace optional)
+    read and verified before the backend is called (a `Content-Length` over the limit is refused unread): empty, or `CreateBucketConfiguration` (namespace optional)
     whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
     roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
     `200` in `us-east-1`, else `409 BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`

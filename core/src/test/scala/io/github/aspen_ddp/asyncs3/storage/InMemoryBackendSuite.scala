@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
-import io.github.aspen_ddp.asyncs3.body.BodyDigests
+import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.nio.ByteBuffer
@@ -34,6 +34,26 @@ class InMemoryBackendSuite extends AnyFunSuite:
     val r = ListUploadsResult(Vector.empty, Vector.empty, truncated = true, nextAfterKey = Some("k"), nextAfterUploadId = Some("u"))
     assert(r.nextAfterKey.contains("k") && r.nextAfterUploadId.contains("u"))
 
+  test("multipart requests carry the checksum type, the whole-object checksum and the object size"):
+    val crc = Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")
+    assert(CreateUploadRequest("b1", "k", "o", checksumType = Some(ChecksumType.FullObject)).checksumType
+      .contains(ChecksumType.FullObject))
+    assert(UploadInfo("k", "u", Instant.EPOCH, "o", checksumType = Some(ChecksumType.Composite)).checksumType
+      .contains(ChecksumType.Composite))
+    val complete = CompleteUploadRequest("b1", "k", "u", Vector.empty, checksum = Some(crc), objectSize = Some(10L))
+    assert(complete.checksum.contains(crc) && complete.objectSize.contains(10L))
+
+  test("operations run on the backend's ExecutionContext, not the caller's thread"):
+    val runs = java.util.concurrent.atomic.AtomicInteger()
+    val counting = new ExecutionContext:
+      def execute(r: Runnable): Unit =
+        runs.incrementAndGet()
+        ExecutionContext.global.execute(r)
+      def reportFailure(t: Throwable): Unit = ExecutionContext.global.reportFailure(t)
+    val backend = InMemoryBackend()(using counting)
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    assert(runs.get > 0)
+
   test("object and multipart operations are NotImplemented until their chunks"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
@@ -51,7 +71,8 @@ class InMemoryBackendSuite extends AnyFunSuite:
       backend.completeMultipartUpload(CompleteUploadRequest("b1", "k", "u", Vector.empty)),
       backend.abortMultipartUpload(AbortUploadRequest("b1", "k", "u")),
       backend.listParts(ListPartsRequest("b1", "k", "u")),
-      backend.listMultipartUploads(ListUploadsRequest("b1")))
+      backend.listMultipartUploads(ListUploadsRequest("b1")),
+      backend.copyObject(CopyObjectRequest("b1", "k", CopySource("b1", "s"), "o")))
     for f <- calls do
       Try(Await.result(f, 5.seconds)) match
         case Failure(_: S3Error.NotImplemented) => ()

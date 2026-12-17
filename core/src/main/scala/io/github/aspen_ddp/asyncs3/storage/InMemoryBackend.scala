@@ -5,10 +5,10 @@ import java.time.Clock
 import java.time.temporal.ChronoUnit
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Future}
-import scala.util.Try
 
 /** A [[StorageBackend]] that keeps everything in memory, for tests and the standalone server. One lock guards all
-  * state, so every operation is atomic and strongly consistent.
+  * state, so every operation is atomic and strongly consistent. Operations run on the given `ExecutionContext`,
+  * never on the caller's thread (which may be a network event loop).
   */
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
@@ -17,7 +17,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   private val buckets = mutable.TreeMap.empty[String, BucketState]
 
-  private def locked[T](f: => T): Future[T] = Future.fromTry(Try(synchronized(f)))
+  private def locked[T](f: => T): Future[T] = Future(synchronized(f))
 
   private def bucket(name: String): BucketState = buckets.getOrElse(name, throw NoSuchBucket(name))
 
