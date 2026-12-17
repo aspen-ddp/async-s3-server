@@ -1,6 +1,11 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
 import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import org.scalatest.funsuite.AsyncFunSuite
+import scala.concurrent.ExecutionContext
 
-class InMemoryBackendConformanceSuite extends StorageBackendConformance:
-  protected val backend = InMemoryBackend()
+/** The conformance suite with one backend, on the global pool, shared by every test: the tests' fresh names keep
+  * them apart.
+  */
+class InMemoryBackendConformanceSuite extends AsyncFunSuite with BucketConformance:
+  protected val backend = InMemoryBackend()(using ExecutionContext.global)

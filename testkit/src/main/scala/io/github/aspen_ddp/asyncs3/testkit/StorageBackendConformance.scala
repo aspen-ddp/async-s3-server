@@ -73,65 +73,6 @@ abstract class StorageBackendConformance extends AnyFunSuite:
   /** All of a read object's bytes. */
   protected def bodyOf(data: ObjectData): Array[Byte] = await(ByteStream.readAll(data.body, Int.MaxValue))
 
-  test("createBucket records the name and owner, and headBucket returns the same record"):
-    val (b, o) = (uniqueBucket(), uniqueOwner())
-    val info = await(backend.createBucket(CreateBucketRequest(b, o)))
-    assert(info.name == b && info.owner == o)
-    assert(await(backend.headBucket(HeadBucketRequest(b))) == info)
-
-  test("creation times are kept to the millisecond"):
-    val info = await(backend.createBucket(CreateBucketRequest(uniqueBucket(), uniqueOwner())))
-    assert(info.created.getNano % 1000000 == 0, info.created)
-
-  test("headBucket of a missing bucket fails NoSuchBucket"):
-    val b = uniqueBucket()
-    assert(failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b))).bucket == b)
-
-  test("creating your own bucket again fails BucketAlreadyOwnedByYou and keeps the record"):
-    val (b, o) = (uniqueBucket(), uniqueOwner())
-    val info = await(backend.createBucket(CreateBucketRequest(b, o)))
-    assert(failure[S3Error.BucketAlreadyOwnedByYou](backend.createBucket(CreateBucketRequest(b, o))).bucket == b)
-    assert(await(backend.headBucket(HeadBucketRequest(b))) == info)
-
-  test("creating another owner's bucket fails BucketAlreadyExists and keeps the record"):
-    val b = uniqueBucket()
-    val info = await(backend.createBucket(CreateBucketRequest(b, uniqueOwner())))
-    assert(failure[S3Error.BucketAlreadyExists](backend.createBucket(CreateBucketRequest(b, uniqueOwner()))).bucket == b)
-    assert(await(backend.headBucket(HeadBucketRequest(b))) == info)
-
-  test("deleteBucket removes the bucket, and the name can be created again by anyone"):
-    val (b, o2) = (uniqueBucket(), uniqueOwner())
-    await(backend.createBucket(CreateBucketRequest(b, uniqueOwner())))
-    await(backend.deleteBucket(DeleteBucketRequest(b)))
-    failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))
-    assert(await(backend.createBucket(CreateBucketRequest(b, o2))).owner == o2)
-    assert(await(backend.headBucket(HeadBucketRequest(b))).owner == o2)
-
-  test("deleteBucket of a missing bucket fails NoSuchBucket"):
-    val b = uniqueBucket()
-    assert(failure[S3Error.NoSuchBucket](backend.deleteBucket(DeleteBucketRequest(b))).bucket == b)
-
-  test("listBuckets returns only the owner's buckets, ordered by name"):
-    val (base, o) = (uniqueBucket(), uniqueOwner())
-    val names = Seq(s"$base-z", s"$base-a", s"$base-m")
-    await(backend.createBucket(CreateBucketRequest(names(0), o)))
-    await(backend.createBucket(CreateBucketRequest(s"$base-b", uniqueOwner())))
-    await(backend.createBucket(CreateBucketRequest(names(1), o)))
-    await(backend.createBucket(CreateBucketRequest(names(2), o)))
-    assert(await(backend.listBuckets(ListBucketsRequest(o))).map(_.name) == names.sorted.toVector)
-    assert(await(backend.listBuckets(ListBucketsRequest(o))).forall(_.owner == o))
-    assert(await(backend.listBuckets(ListBucketsRequest(uniqueOwner()))).isEmpty)
-
-  test("concurrent creates of one name: exactly one owner wins"):
-    val b = uniqueBucket()
-    val owners = Vector.fill(8)(uniqueOwner())
-    val attempts = owners.map(o => Future.delegate(backend.createBucket(CreateBucketRequest(b, o))).transform(Success(_)))
-    val results = await(Future.sequence(attempts))
-    val winners = results.collect { case Success(info) => info.owner }
-    assert(winners.size == 1)
-    assert(results.collect { case Failure(_: S3Error.BucketAlreadyExists) => () }.size == 7)
-    assert(await(backend.headBucket(HeadBucketRequest(b))).owner == winners.head)
-
   test("putObject stores the bytes; headObject and getObject return the same info"):
     val b = newBucket()
     val bytes = "hello, objects".getBytes(UTF_8)
