@@ -218,3 +218,39 @@ class NettyFailureSuite extends AnyFunSuite:
         c.send("PUT /bkt/up HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n")
         val r = c.readResponse()
         assert(r.bodyString == "IllegalStateException")
+
+  /** Sends each request on its own connection and checks it gets `400`, `Connection: close` and EOF, without the
+    * handler being called.
+    */
+  private def assertFramingRejected(requests: Seq[String]): Unit =
+    val called = new AtomicLong
+    val handler: HttpHandler = req =>
+      called.incrementAndGet()
+      drain(req.body).map(n => textResponse(n.toString))
+    withServer(handler): server =>
+      for request <- requests do
+        TestClient.using(server.port): c =>
+          c.send(request)
+          val r = c.readResponse()
+          assert(r.status == 400, request)
+          assert(r.header("connection").exists(_.equalsIgnoreCase("close")), request)
+          assert(c.in.read() == -1, request)
+    assert(called.get == 0)
+
+  test("Transfer-Encoding with Content-Length gets 400"):
+    val chunkedBody = "5\r\nhello\r\n0\r\n\r\n"
+    assertFramingRejected(Seq(
+      s"PUT /bkt/k HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n$chunkedBody",
+      s"PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n$chunkedBody",
+      s"PUT /bkt/k HTTP/1.0\r\nHost: h\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n$chunkedBody"))
+
+  test("two Content-Length values get 400"):
+    assertFramingRejected(Seq(
+      "PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+      "PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!",
+      "PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5, 5\r\n\r\nhello"))
+
+  test("the decoder rejects ambiguous framing whatever Netty's system properties say"):
+    val dc = NettyServer.decoderConfig(NettyServerConfig())
+    assert(dc.isUseRfc9112TransferEncoding)
+    assert(!dc.isAllowDuplicateContentLengths)

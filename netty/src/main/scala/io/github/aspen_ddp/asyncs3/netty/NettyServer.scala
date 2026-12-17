@@ -6,7 +6,7 @@ import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.channel.{Channel, ChannelInitializer, ChannelOption, EventLoopGroup, MultiThreadIoEventLoopGroup}
 import io.netty.channel.nio.NioIoHandler
-import io.netty.handler.codec.http.HttpServerCodec
+import io.netty.handler.codec.http.{HttpDecoderConfig, HttpServerCodec}
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
@@ -43,6 +43,9 @@ final case class NettyServerConfig(
   *    if any; their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
   *    undecodable request `400`, each with `Connection: close`, then the connection is closed.
+  *  - A request with both `Transfer-Encoding` and `Content-Length`, or more than one `Content-Length` value (even
+  *    equal ones), is undecodable: `400` with `Connection: close`, handler not called. The decoder never strips or
+  *    merges framing headers, whatever Netty's system properties say.
   *  - `Connection: close` from the client, or HTTP/1.0 without `Connection: keep-alive`, closes the connection
   *    after the response (which says `Connection: close`). An HTTP/1.0 response of unknown length is sent without
   *    chunked encoding and ended by closing.
@@ -75,7 +78,7 @@ object NettyServer:
         .childHandler(new ChannelInitializer[SocketChannel]:
           override def initChannel(ch: SocketChannel): Unit =
             ch.pipeline()
-              .addLast("http-codec", new HttpServerCodec(config.maxInitialLineBytes, config.maxHeaderBytes, ChunkBytes))
+              .addLast("http-codec", new HttpServerCodec(decoderConfig(config)))
               .addLast("connection", new ConnectionHandler(handler)))
       val channel = bootstrap.bind(config.host, config.port).syncUninterruptibly().channel()
       new NettyServer(channel, groups)
@@ -83,6 +86,18 @@ object NettyServer:
       case e: Throwable =>
         shutdown(groups)
         throw e
+
+  /** Decoder settings. Ambiguous framing is pinned to rejection rather than left to Netty's defaults: with the
+    * system property `io.netty.handler.codec.http.rfc9112TransferEncoding=false` Netty would instead drop
+    * `Content-Length` from a request that also has `Transfer-Encoding`, and pass it on.
+    */
+  private[netty] def decoderConfig(config: NettyServerConfig): HttpDecoderConfig =
+    new HttpDecoderConfig()
+      .setMaxInitialLineLength(config.maxInitialLineBytes)
+      .setMaxHeaderSize(config.maxHeaderBytes)
+      .setMaxChunkSize(ChunkBytes)
+      .setUseRfc9112TransferEncoding(true)
+      .setAllowDuplicateContentLengths(false)
 
   private def shutdown(groups: Seq[EventLoopGroup]): Unit =
     val done = groups.map(_.shutdownGracefully(0, 2, TimeUnit.SECONDS))
