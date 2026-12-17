@@ -7,9 +7,6 @@ Small test and robustness gaps
 Follow-ups from L4 (2026-12-16)
 - S3's 8 KiB minimum size for signed non-final chunks (`InvalidChunkSizeError`) is not enforced, as in rgw
 
-Follow-ups from L5 (2026-12-16)
-- ListBuckets ignores max-buckets, continuation-token, prefix and bucket-region (returns the whole list)
-
 Follow-ups from L6 (2026-12-16)
 - AWS computes a CRC64NVME checksum for objects sent without one; we store none
 - `If-Modified-Since` / `If-Unmodified-Since` accept RFC 1123 dates only (not RFC 850 or asctime)
@@ -27,27 +24,15 @@ Follow-ups from L9 (2026-12-16)
 - `x-amz-checksum-type` on UploadPart is ignored (the upload's type, set at Create, decides)
 - `Location` in CompleteMultipartUploadResult always says `http://` (the server does not know the client's scheme)
 
-Follow-ups from L11 (2026-12-17): Phase 1 causes among the s3-tests failures (not fixed in L11)
-- Non-ASCII user metadata comes back mangled: UTF-8 header bytes are read as ISO-8859-1 and re-sent as UTF-8
-  (test_object_set_get_unicode_metadata)
-- ListObjects V1 with `encoding-type=url` encodes the top-level `Prefix`; botocore (and AWS) leave it unencoded in V1
-  (test_bucket_list_prefix_unreadable)
-- Removing `aws-chunked` from `Content-Encoding` joins the rest with `,` instead of `, `
-  (test_object_content_encoding_aws_chunked)
-- `Content-MD5` with non-zero unused bits in its last base64 character is accepted; s3-tests wants `InvalidDigest`
-  (test_object_create_bad_md5_noncanonical_bits)
-- A key that is not valid UTF-8 once percent-decoded is a 404, not a 400 (test_object_read_unreadable)
-- A malformed `x-amz-checksum-sha256` value is `InvalidRequest`; rgw says `BadDigest` (check AWS)
-  (test_object_checksum_sha256, test_object_checksum_crc64nvme)
-- `Expect` values other than `100-continue` get `417` from the Netty adapter; rgw and AWS ignore them
-  (test_object_create_bad_expect_mismatch, test_bucket_create_bad_expect_empty)
-- A PUT with `Transfer-Encoding: chunked` and no length is `MissingContentLength`; rgw stores it
+Follow-ups from L11 (2026-12-17): s3-tests failures triaged and kept as they are
+- Non-ASCII user metadata: the server follows AWS (RFC 2047 decoded on the way in, `=?UTF-8?B?...?=` on the way
+  out); test_object_set_get_unicode_metadata expects the raw UTF-8 back, which neither AWS nor rgw sends
+- test_object_read_unreadable: its boto3 port sends a key that is valid UTF-8 (U+00AE U+008A), so the 404 is
+  right; a key that is not valid UTF-8 is already 400 InvalidURI
+- A PUT with `Transfer-Encoding: chunked` and no length stays `MissingContentLength` (AWS documents Content-Length
+  as required, and the storage interface takes the length up front); rgw stores it
   (test_object_write_with_chunked_transfer_encoding)
-- DeleteObject ignores `x-amz-if-match-last-modified-time` and `x-amz-if-match-size` instead of refusing them as it
-  refuses `If-Match` (test_delete_object_if_match_last_modified_time, test_delete_object_if_match_size)
-- Newer checksum algorithms (SHA512, MD5, XXHASH3/64/128) in `x-amz-sdk-checksum-algorithm` are `InvalidRequest`
-  (test_object_checksum_sha512, test_object_checksum_xxhash3)
-- GetBucketVersioning is NotImplemented; an empty `VersioningConfiguration` for an unversioned bucket would spare
-  rclone's purge an ERROR line (seen in scripts/smoke/rclone.sh)
-- Already listed above and seen again: ListBuckets pagination (test_list_buckets_paginated), `allow-unordered`
-  (test_bucket_list_unordered)
+- DeleteObject refuses `x-amz-if-match-last-modified-time` and `x-amz-if-match-size` as NotImplemented, like
+  `If-Match`; conditional delete is Phase 2 (test_delete_object_if_match_last_modified_time,
+  test_delete_object_if_match_size)
+- Still open from above: `allow-unordered` (test_bucket_list_unordered)

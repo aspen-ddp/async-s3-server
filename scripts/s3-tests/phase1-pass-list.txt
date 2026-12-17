@@ -1,6 +1,8 @@
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_empty
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_negative
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_none
+s3tests/functional/test_headers.py::test_bucket_create_bad_expect_empty
+s3tests/functional/test_headers.py::test_bucket_create_bad_expect_mismatch
 s3tests/functional/test_headers.py::test_bucket_create_contentlength_none
 s3tests/functional/test_headers.py::test_object_create_amz_date_and_no_date
 s3tests/functional/test_headers.py::test_object_create_bad_contentlength_empty
@@ -8,10 +10,13 @@ s3tests/functional/test_headers.py::test_object_create_bad_contentlength_negativ
 s3tests/functional/test_headers.py::test_object_create_bad_contenttype_empty
 s3tests/functional/test_headers.py::test_object_create_bad_contenttype_invalid
 s3tests/functional/test_headers.py::test_object_create_bad_contenttype_none
+s3tests/functional/test_headers.py::test_object_create_bad_expect_empty
+s3tests/functional/test_headers.py::test_object_create_bad_expect_mismatch
 s3tests/functional/test_headers.py::test_object_create_bad_expect_none
 s3tests/functional/test_headers.py::test_object_create_bad_md5_bad
 s3tests/functional/test_headers.py::test_object_create_bad_md5_empty
 s3tests/functional/test_headers.py::test_object_create_bad_md5_invalid_short
+s3tests/functional/test_headers.py::test_object_create_bad_md5_noncanonical_bits
 s3tests/functional/test_headers.py::test_object_create_bad_md5_none
 s3tests/functional/test_headers.py::test_object_create_bad_md5_trailing_data
 s3tests/functional/test_headers.py::test_object_create_bad_md5_urlsafe_alphabet
@@ -103,6 +108,7 @@ s3tests/functional/test_s3.py::test_bucket_list_prefix_delimiter_prefix_not_exis
 s3tests/functional/test_s3.py::test_bucket_list_prefix_empty
 s3tests/functional/test_s3.py::test_bucket_list_prefix_none
 s3tests/functional/test_s3.py::test_bucket_list_prefix_not_exist
+s3tests/functional/test_s3.py::test_bucket_list_prefix_unreadable
 s3tests/functional/test_s3.py::test_bucket_list_special_prefix
 s3tests/functional/test_s3.py::test_bucket_listv2_both_continuationtoken_startafter
 s3tests/functional/test_s3.py::test_bucket_listv2_continuationtoken
@@ -159,6 +165,7 @@ s3tests/functional/test_s3.py::test_get_object_ifunmodifiedsince_failed
 s3tests/functional/test_s3.py::test_get_object_ifunmodifiedsince_good
 s3tests/functional/test_s3.py::test_list_buckets_bad_auth
 s3tests/functional/test_s3.py::test_list_buckets_invalid_auth
+s3tests/functional/test_s3.py::test_list_buckets_paginated
 s3tests/functional/test_s3.py::test_list_multipart_upload
 s3tests/functional/test_s3.py::test_multi_object_delete
 s3tests/functional/test_s3.py::test_multi_object_delete_key_limit
@@ -182,6 +189,14 @@ s3tests/functional/test_s3.py::test_multipart_upload_size_too_small
 s3tests/functional/test_s3.py::test_multipart_upload_small
 s3tests/functional/test_s3.py::test_non_multipart_get_part
 s3tests/functional/test_s3.py::test_object_anon_put
+s3tests/functional/test_s3.py::test_object_checksum_crc64nvme
+s3tests/functional/test_s3.py::test_object_checksum_md5
+s3tests/functional/test_s3.py::test_object_checksum_sha256
+s3tests/functional/test_s3.py::test_object_checksum_sha512
+s3tests/functional/test_s3.py::test_object_checksum_xxhash128
+s3tests/functional/test_s3.py::test_object_checksum_xxhash3
+s3tests/functional/test_s3.py::test_object_checksum_xxhash64
+s3tests/functional/test_s3.py::test_object_content_encoding_aws_chunked
 s3tests/functional/test_s3.py::test_object_copy_bucket_not_found
 s3tests/functional/test_s3.py::test_object_copy_key_not_found
 s3tests/functional/test_s3.py::test_object_head_zero_bytes
