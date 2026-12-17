@@ -56,15 +56,20 @@ It prints `listening on 127.0.0.1:9000` once ready. `--key ACCESS:SECRET` may be
 (default `us-east-1`) are optional. Requests are path-style and signed with SigV4.
 
 Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing
-operations, and stop the server however they end. Each prints `PASS <client>`; the rclone and restic scripts print
-`SKIP` and exit 77 when the tool is not installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the
-boto3 one runs in a `uv` environment.
+operations, and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its
+client is not installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv`
+environment. `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc). The s3fs and
+mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite
+and delete files but do not rename them (s3fs renames with CopyObject, which is Phase 2; Mountpoint has no rename).
 
 ```
 scripts/smoke/aws-cli.sh
 scripts/smoke/boto3.sh
 scripts/smoke/rclone.sh
 scripts/smoke/restic.sh
+scripts/smoke/mc.sh
+scripts/smoke/s3fs.sh
+scripts/smoke/mountpoint-s3.sh
 ```
 
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from

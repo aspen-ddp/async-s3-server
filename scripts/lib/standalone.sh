@@ -6,7 +6,8 @@
 #
 # On exit, however the script ends, the server is stopped and every directory from standalone_mktemp is removed. The
 # server's output is kept (and its path printed) when the script exits with a non-zero status. A script that sources
-# this library must not set its own EXIT trap: it would replace this one.
+# this library must not set its own EXIT trap, which would replace this one: it registers its own cleanup (an unmount,
+# say) with standalone_on_exit.
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SMOKE_ACCESS_KEY=smoke-access-key
@@ -15,9 +16,11 @@ SMOKE_SECRET_KEY='smoke/secret+key='
 _standalone_pid=""
 _standalone_log=""
 _standalone_dirs=()
+_standalone_hooks=()
 
 _standalone_exit() {
-  local status=$?
+  local status=$? i
+  for (( i = ${#_standalone_hooks[@]} - 1; i >= 0; i-- )); do eval "${_standalone_hooks[i]}" || true; done
   standalone_stop
   if [[ -n "$_standalone_log" && -f "$_standalone_log" ]]; then
     if (( status != 0 )); then echo "standalone.sh: server log kept at $_standalone_log" >&2
@@ -27,6 +30,12 @@ _standalone_exit() {
   for d in "${_standalone_dirs[@]}"; do rm -rf "$d"; done
 }
 trap _standalone_exit EXIT
+
+# Registers a command to run on exit, before the server stops and the temporary directories go; the last registered
+# runs first. A failing command does not stop the others.
+standalone_on_exit() {
+  _standalone_hooks+=("$1")
+}
 
 # Makes a temporary directory, removed on exit, and stores its path in the variable named by $1.
 standalone_mktemp() {

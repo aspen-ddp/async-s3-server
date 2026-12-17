@@ -59,6 +59,18 @@ if ! grep -q '^second=1$' <<<"$out"; then fail $case "second start did not retur
 elif [[ -n "$(jvms)" ]]; then fail $case "a server is still running"
 else pass $case; fi
 
+case=exit-hooks-run-first-in-reverse
+out=$(run 'standalone_mktemp d; standalone_start --key a:b >/dev/null || exit 9
+  standalone_on_exit "echo first; [[ -d \$d ]] && echo dir-there"
+  standalone_on_exit "echo second; kill -0 \$_standalone_pid && echo server-up"
+  exit 4'); status=$?
+expected=$'second\nserver-up\nfirst\ndir-there'
+if (( status != 4 )); then fail $case "exit status $status, not 4"
+elif ! grep -qzF "$expected" <<<"$out"; then fail $case "hooks did not run in reverse before cleanup: $out"
+elif [[ -n "$(jvms)" ]]; then fail $case "a server is still running"
+else pass $case; fi
+rm -f "$repo"/target/standalone-*.log
+
 case=cache-rebuilt-when-a-class-dir-is-missing
 cache="$repo/target/standalone.classpath"
 saved=$(cat "$cache")
