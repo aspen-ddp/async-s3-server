@@ -9,6 +9,8 @@ Follow-ups from the L2 review (2026-12-16)
   do not support (S3: `InvalidArgument` for a `versionId` other than `null` on an unversioned bucket) rather than
   act on the current object or whole object
 
-Follow-ups from L3 (2026-12-16)
-- L4: `SigV4Authenticator` answers every `STREAMING-*` x-amz-content-sha256 with `NotImplemented` after verifying the
-  seed signature; L4 replaces that with aws-chunked decoding
+Follow-ups from L4 (2026-12-16)
+- L6: the stored `Content-Encoding` drops `aws-chunked` (S3 stores none when it was the only coding)
+- L6/L9: PUT handlers read the body to its end before committing, take MD5 and the checksum from
+  `RequestContext.digests`, and return the checksum as an `x-amz-checksum-*` response header
+- S3's 8 KiB minimum size for signed non-final chunks (`InvalidChunkSizeError`) is not enforced, as in rgw

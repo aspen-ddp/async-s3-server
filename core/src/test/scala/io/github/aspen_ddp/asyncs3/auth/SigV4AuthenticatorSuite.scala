@@ -166,8 +166,8 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
     val bad = err(signed(payload = "abc"))
     assert(bad.isInstanceOf[S3Error.InvalidArgument])
     assert(bad.extraFields == Seq("ArgumentName" -> "x-amz-content-sha256", "ArgumentValue" -> "abc"))
-    val streaming = err(signed(payload = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"), beforeLookup = false)
-    assert(streaming.isInstanceOf[S3Error.NotImplemented])
+    val ecdsa = err(signed(payload = "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD"), beforeLookup = false)
+    assert(ecdsa.isInstanceOf[S3Error.NotImplemented])
 
   test("8: host and every x-amz-* header must be signed"):
     val r = signed()
@@ -222,3 +222,84 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
       assert(e.extraFields == Seq("ArgumentName" -> "Authorization",
         "ArgumentValue" -> r.headers.get("Authorization").get), q)
     assert(ok(signed(req(query = "Signature=b"))).accessKeyId == Akid)
+
+  // aws-chunked
+
+  private val Data1 = Array.fill(65536)('a'.toByte)
+  private val Data2 = Array.fill(1024)('a'.toByte)
+  private def readBody(a: Authenticated): Array[Byte] = await(ByteStream.readAll(a.body, 1 << 20))
+
+  test("AWS's aws-chunked example authenticates and decodes"):
+    val seed = "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9"
+    val signing = ChunkSigning(Akid, SigV4.signingKey(Secret, "20130524", "us-east-1", "s3"), S3Date,
+      "20130524/us-east-1/s3/aws4_request", seed, "")
+    val body = TestSigner.awsChunked(Seq(Data1, Data2), Some(signing), None)
+    // The encoder is pinned to AWS's published chunk signatures.
+    val text = new String(body, ISO_8859_1)
+    assert(body.length == 66824)
+    assert(text.startsWith("10000;chunk-signature=ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648\r\n"))
+    assert(text.contains("\r\n400;chunk-signature=0055627c9e194cb4542bae2aa5492e3c1575bbb81b612b7d234b86a503ef5497\r\n"))
+    assert(text.endsWith("\r\n0;chunk-signature=b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9\r\n\r\n"))
+    val r = example("PUT", "/examplebucket/chunkObject.txt", "", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD",
+      "content-encoding;content-length;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-storage-class",
+      seed, Seq("Content-Encoding" -> "aws-chunked", "Content-Length" -> "66824",
+        "x-amz-decoded-content-length" -> "66560", "x-amz-storage-class" -> "REDUCED_REDUNDANCY"), ByteStream(body))
+    // The aws-chunked example is path-style, on s3.amazonaws.com.
+    val a = ok(r.copy(headers = r.headers.set("Host", "s3.amazonaws.com")))
+    assert(a.decodedLength == Some(66560L))
+    assert(a.trailing.isEmpty)
+    assert(readBody(a).sameElements(Data1 ++ Data2))
+
+  private def streaming(payload: String, decoded: Option[String], trailer: Option[String],
+    body: Seq[Array[Byte]] => Option[ChunkSigning] => Array[Byte] = _ => _ => Array.emptyByteArray): HttpRequest =
+    val headers = Headers(decoded.map("x-amz-decoded-content-length" -> _).toSeq ++
+      trailer.map("x-amz-trailer" -> _).toSeq*)
+    val r = signed(req("PUT", "/b/k", headers = headers), payload = payload)
+    val signing = TestSigner.chunkSigning(r, Creds, "us-east-1")
+    r.copy(body = ByteStream(body(Seq(Data1, Data2))(Some(signing))))
+
+  test("a signed aws-chunked body with a trailer authenticates; the trailer is read at the end"):
+    val r = streaming("STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER", Some("66560"), Some("x-amz-checksum-crc32c"),
+      data => signing => TestSigner.awsChunked(data, signing, Some("x-amz-checksum-crc32c" -> "sOO8/Q==")))
+    val a = ok(r)
+    assert(a.decodedLength == Some(66560L))
+    assert(a.trailing.map(_.algorithm) == Some(io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm.CRC32C))
+    assert(a.trailing.get.value().isEmpty)
+    assert(readBody(a).length == 66560)
+    assert(a.trailing.get.value() == Some("sOO8/Q=="))
+
+  test("an unsigned aws-chunked body with a trailer authenticates"):
+    val r = streaming("STREAMING-UNSIGNED-PAYLOAD-TRAILER", Some("66560"), Some(" X-Amz-Checksum-CRC32C "),
+      data => _ => TestSigner.awsChunked(data, None, Some("x-amz-checksum-crc32c" -> "sOO8/Q==")))
+    val a = ok(r)
+    assert(readBody(a).length == 66560)
+    assert(a.trailing.get.value() == Some("sOO8/Q=="))
+
+  test("a tampered signed chunk fails as the body is read"):
+    val r = streaming("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", Some("66560"), None,
+      data => signing =>
+        val b = TestSigner.awsChunked(data, signing, None)
+        b(100) = 'b'
+        b)
+    val e = await(ByteStream.readAll(ok(r).body, 1 << 20).failed)
+    assert(e.isInstanceOf[S3Error.SignatureDoesNotMatch])
+
+  test("x-amz-decoded-content-length is required and must be a non-negative integer"):
+    assert(err(streaming("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", None, None)).isInstanceOf[S3Error.MissingContentLength])
+    assert(err(streaming("STREAMING-UNSIGNED-PAYLOAD-TRAILER", None, Some("x-amz-checksum-crc32"))).isInstanceOf[
+      S3Error.MissingContentLength])
+    for v <- Seq("abc", "-1", "") do
+      val e = err(streaming("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", Some(v), None))
+      assert(e.isInstanceOf[S3Error.InvalidArgument], v)
+      assert(e.extraFields == Seq("ArgumentName" -> "x-amz-decoded-content-length", "ArgumentValue" -> v))
+
+  test("x-amz-trailer must name one checksum header, and only with a trailer payload"):
+    val names = "x-amz-trailer must name one of x-amz-checksum-crc32, x-amz-checksum-crc32c, " +
+      "x-amz-checksum-crc64nvme, x-amz-checksum-sha1, x-amz-checksum-sha256"
+    for t <- Seq(None, Some("x-amz-checksum-md5"), Some("x-amz-checksum-crc32,x-amz-checksum-sha1")) do
+      val e = err(streaming("STREAMING-UNSIGNED-PAYLOAD-TRAILER", Some("1"), t))
+      assert(e == S3Error.InvalidRequest(names), t)
+    val only = "x-amz-trailer is only allowed with a STREAMING-*-TRAILER x-amz-content-sha256"
+    assert(err(streaming(SigV4.UnsignedPayload, None, Some("x-amz-checksum-crc32"))) == S3Error.InvalidRequest(only))
+    assert(err(streaming("STREAMING-AWS4-HMAC-SHA256-PAYLOAD", Some("1"), Some("x-amz-checksum-crc32"))) ==
+      S3Error.InvalidRequest(only))

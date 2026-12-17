@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
+import io.github.aspen_ddp.asyncs3.body.{BodyDigests, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.time.format.DateTimeFormatter
@@ -12,8 +13,15 @@ import scala.util.control.NonFatal
 
 final case class S3Config(region: String = "us-east-1")
 
-/** Who is asking, for an operation: the request id (`x-amz-request-id`) and the authenticated access key id. */
-final case class RequestContext(requestId: String, accessKeyId: String)
+/** Who is asking, for an operation: the request id (`x-amz-request-id`) and the authenticated access key id; and
+  * about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else `Content-Length`) and
+  * its digests (MD5 and the requested checksum, verified), which complete only once the body is read to its end.
+  */
+final case class RequestContext(
+  requestId: String,
+  accessKeyId: String,
+  contentLength: Option[Long],
+  digests: Future[BodyDigests])
 
 /** Serves the S3 protocol: authenticates each request (SigV4), routes it, dispatches it, and renders every failure
   * as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
@@ -29,9 +37,16 @@ class S3Handler(config: S3Config, credentials: CredentialProvider, clock: Clock 
     val hostId = newId2()
     val result = Future.delegate:
       authenticator.authenticate(request).flatMap: auth =>
-        Router.route(request.copy(body = auth.body)) match
+        val routed =
+          for
+            body <- RequestBody.prepare(request.headers, auth.body, auth.trailing)
+            s3Request <- Router.route(request.copy(body = body))
+          yield (body, s3Request)
+        routed match
           case Left(error) => Future.failed(error)
-          case Right(s3Request) => dispatch(s3Request, RequestContext(requestId, auth.accessKeyId))
+          case Right((body, s3Request)) =>
+            val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
+            dispatch(s3Request, RequestContext(requestId, auth.accessKeyId, length, body.digests))
     result
       .recover:
         case error: S3Error => errorResponse(error, request, requestId, hostId)

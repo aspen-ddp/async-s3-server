@@ -1,9 +1,12 @@
 package io.github.aspen_ddp.asyncs3.netty
 
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, TestSigner}
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.s3.{RequestContext, Resource, S3Config, S3Error, S3Handler, S3Request}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.{ExecutionContext, Future}
@@ -87,3 +90,59 @@ class NettyS3Suite extends AnyFunSuite:
         val r = c.readResponse()
         assert(r.status == 404, r.bodyString)
         assert(r.bodyString.contains("<Key>éé</Key>"), r.bodyString)
+
+  /** Reads the body to its end and answers `md5Hex checksum`. */
+  private val digests = new S3Handler(S3Config(), provider):
+    override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
+      for
+        _ <- ByteStream.readAll(request.http.body, 1 << 20)
+        d <- context.digests
+      yield
+        val out = s"${d.md5Hex} ${d.checksumBase64.getOrElse("-")}".getBytes(UTF_8)
+        HttpResponse(200, Headers.empty, ByteStream(out), Some(out.length.toLong))
+
+  private val Data = Array.tabulate(200000)(i => (i % 251).toByte)
+  private val DataCrc32c =
+    val d = ChecksumAlgorithm.CRC32C.newDigest()
+    d.update(ByteBuffer.wrap(Data))
+    ChecksumAlgorithm.CRC32C.encode(d.result())
+
+  /** A signed aws-chunked PUT of `Data` in 64 KiB chunks with a CRC32C trailer: the head and the body. */
+  private def chunkedPut(tamper: Boolean): (String, Array[Byte]) =
+    val headers = Headers("Host" -> "x", "Content-Encoding" -> "aws-chunked",
+      "x-amz-decoded-content-length" -> Data.length.toString, "x-amz-trailer" -> "x-amz-checksum-crc32c")
+    val r = TestSigner.sign(HttpRequest("PUT", "/b/k", "", headers, ByteStream.empty), Creds, "us-east-1",
+      Instant.now(), "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER")
+    val body = TestSigner.awsChunked(Data.grouped(65536).toSeq, Some(TestSigner.chunkSigning(r, Creds, "us-east-1")),
+      Some("x-amz-checksum-crc32c" -> DataCrc32c))
+    if tamper then body(70000) = (body(70000) ^ 1).toByte
+    // Content-Length is not signed here (TestSigner signed the headers above), as SDKs may leave it out.
+    val head = (r.headers.entries :+ ("Content-Length" -> body.length.toString))
+      .map((n, v) => s"$n: $v\r\n").mkString("PUT /b/k HTTP/1.1\r\n", "", "\r\n")
+    (head, body)
+
+  /** Sends `body` in pieces cut inside chunk headers (the first one at byte 10 is inside `10000;chunk-sig...`). */
+  private def sendSplit(c: TestClient, body: Array[Byte]): Unit =
+    val cuts = Seq(0, 10, 50, 65000, 65630, 65640, 140000, 196700, body.length - 30, body.length)
+    cuts.sliding(2).foreach(p => c.send(body.slice(p(0), p(1))))
+
+  test("a signed aws-chunked PUT with a trailing checksum, split inside chunk headers"):
+    withHandler(digests): server =>
+      TestClient.using(server.port): c =>
+        val (head, body) = chunkedPut(tamper = false)
+        c.send(head)
+        sendSplit(c, body)
+        val r = c.readResponse()
+        assert(r.status == 200, r.bodyString)
+        val md5 = MessageDigest.getInstance("MD5").digest(Data).map(b => f"${b & 0xFF}%02x").mkString
+        assert(r.bodyString == s"$md5 $DataCrc32c")
+
+  test("a tampered aws-chunked PUT is 403 SignatureDoesNotMatch"):
+    withHandler(digests): server =>
+      TestClient.using(server.port): c =>
+        val (head, body) = chunkedPut(tamper = true)
+        c.send(head)
+        sendSplit(c, body)
+        val r = c.readResponse()
+        assert(r.status == 403, r.bodyString)
+        assert(r.bodyString.contains("<Code>SignatureDoesNotMatch</Code>"), r.bodyString)

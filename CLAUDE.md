@@ -13,7 +13,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`), no XML library                   |
 | `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`                      |
-| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`        |
+| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
+| `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
@@ -52,10 +53,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
   `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
   `RequestTimeTooSkewed`; `x-amz-content-sha256` missing → `InvalidRequest`, not a hash, `UNSIGNED-PAYLOAD` or a
-  `STREAMING-*` value → `InvalidArgument`; `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
+  `STREAMING-*` value → `InvalidArgument`; the aws-chunked headers (below); `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
   `AccessDenied` with `HeadersNotSigned`; then the key lookup (`InvalidAccessKeyId`) and the constant-time
   signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). Every check before the key lookup runs
-  without asking the `CredentialProvider`; only the lookup, the signature check and the `STREAMING-*` answer
+  without asking the `CredentialProvider`; only the lookup, the signature check and the choice of body decoder
   (below) come after it
 - Canonical request: the path and each query name/value are decoded once and re-encoded (as rgw: `~`/`%7E`,
   `%2F`/`/` sign alike; `+` in the query is a space); header values trimmed, inner whitespace collapsed, repeats
@@ -63,9 +64,26 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   as ISO-8859-1 bytes, i.e. exactly the bytes the client signed
 - Payload: a signed SHA-256 is checked as the body streams (`PayloadSha256Stream`): a mismatch fails the read at
   end of stream with `XAmzContentSHA256Mismatch`, so a handler must read to the end before committing.
-  `UNSIGNED-PAYLOAD` passes the body through; `STREAMING-*` → `NotImplemented` until L4
-- `S3Handler.handle`: authenticate, route, then `dispatch(request, RequestContext(requestId, accessKeyId))`
-  (overridable; a synchronous throw counts as a failure). `S3Error`
+  `UNSIGNED-PAYLOAD` passes the body through. `STREAMING-AWS4-ECDSA-*` (SigV4a) → `NotImplemented`
+- aws-chunked (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD[-TRAILER]`, `STREAMING-UNSIGNED-PAYLOAD-TRAILER`):
+  `x-amz-decoded-content-length` missing → `MissingContentLength`, not a non-negative integer → `InvalidArgument`;
+  a `-TRAILER` payload needs `x-amz-trailer` naming one `x-amz-checksum-*` header, any other payload must not send
+  it (`InvalidRequest`). `AwsChunkedStream` decodes the body without copying, checks each chunk's signature
+  (chained from the seed) before returning the slice with its last byte, then the final chunk's and the trailer's.
+  Errors: EOF too early → `IncompleteBody`; sizes not adding up to the decoded length → `IncompleteBody` (at the
+  chunk header); bad framing, a line over 4096 bytes, a bare LF or bytes after the end → `InvalidRequest`; a bad,
+  missing, repeated or undeclared trailer line, or more than 16 → `MalformedTrailerError`; a bad signature →
+  `SignatureDoesNotMatch` (the chunk's or trailer's string to sign). Tolerated: a missing final empty line,
+  trailer names in any case, spaces around trailer values. Not enforced: S3's 8 KiB minimum chunk size
+- Body digests (`RequestBody.prepare`, after authentication, before routing): `Content-MD5` not Base64 of 16 bytes
+  → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) or an invalid value → `InvalidRequest`;
+  `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.
+  `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256) as the body
+  streams and checks them at its end: a mismatch → `BadDigest`, an invalid trailer value → `InvalidRequest`
+- `S3Handler.handle`: authenticate, `RequestBody.prepare`, route, then `dispatch(request, RequestContext(requestId,
+  accessKeyId, contentLength, digests))` (overridable; a synchronous throw counts as a failure). `contentLength` is
+  `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
+  to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
   failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)

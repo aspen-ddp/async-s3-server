@@ -22,9 +22,9 @@ class S3HandlerSuite extends AnyFunSuite:
   /** A request signed with `Creds`. A path that cannot be decoded is signed as `/` and then put back. */
   private def signed(method: String, path: String, query: String = "", region: String = "us-east-1",
     at: Instant = clock.instant(), payload: String = SigV4.UnsignedPayload,
-    body: ByteStream = ByteStream.empty): HttpRequest =
+    body: ByteStream = ByteStream.empty, headers: Headers = Headers.empty): HttpRequest =
     val canSign = SigV4.canonicalUri(path).isDefined
-    val r = HttpRequest(method, if canSign then path else "/", query, Headers.empty, body)
+    val r = HttpRequest(method, if canSign then path else "/", query, headers, body)
     TestSigner.sign(r, Creds, region, at, payload).copy(rawPath = path)
 
   private def send(handler: S3Handler, request: HttpRequest): (HttpResponse, Array[Byte]) =
@@ -177,3 +177,53 @@ class S3HandlerSuite extends AnyFunSuite:
     val (r, body) = send(default, HttpRequest("OPTIONS", "/b", "", Headers.empty, ByteStream.empty))
     assert(r.status == 403)
     assert(code(body).contains("AccessDenied"))
+
+  /** Reads the body to its end and answers with what `context` says about it. */
+  private class Digests extends S3Handler(S3Config(), provider, clock):
+    override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
+      for
+        bytes <- ByteStream.readAll(request.http.body, 1 << 20)
+        d <- context.digests
+      yield
+        val text = s"${bytes.length} ${d.md5Hex} ${d.checksumBase64.getOrElse("-")} ${context.contentLength.getOrElse(-1)}"
+        val out = text.getBytes(UTF_8)
+        HttpResponse(200, Headers.empty, ByteStream(out), Some(out.length.toLong))
+
+  private def put(body: Array[Byte], payload: String, headers: (String, String)*): (HttpResponse, String) =
+    val (r, out) = send(Digests(), signed("PUT", "/b/k", payload = payload, body = ByteStream(body),
+      headers = Headers(headers*)))
+    (r, new String(out, UTF_8))
+
+  private val Digits = "123456789".getBytes(UTF_8)
+  private val DigitsMd5 = "25f9e794323b453885f5181f1b624d0b"
+
+  test("a header checksum is verified, and dispatch gets the digests and the length"):
+    val (r, out) = put(Digits, SigV4.UnsignedPayload, "Content-Length" -> "9", "x-amz-checksum-crc32" -> "y/Q5Jg==")
+    assert(r.status == 200, out)
+    assert(out == s"9 $DigitsMd5 y/Q5Jg== 9")
+
+  test("a wrong header checksum is 400 BadDigest"):
+    val (r, out) = put(Digits, SigV4.UnsignedPayload, "x-amz-checksum-crc32" -> "AAAAAA==")
+    assert(r.status == 400)
+    assert(code(out.getBytes(UTF_8)).contains("BadDigest"))
+
+  test("a malformed Content-MD5 is 400 InvalidDigest"):
+    val (r, out) = put(Digits, SigV4.UnsignedPayload, "Content-MD5" -> "nope")
+    assert(r.status == 400)
+    assert(code(out.getBytes(UTF_8)).contains("InvalidDigest"))
+
+  private def unsignedTrailer(value: String) =
+    val body = TestSigner.awsChunked(Seq(Digits.take(4), Digits.drop(4)), None, Some("x-amz-checksum-crc64nvme" -> value))
+    put(body, "STREAMING-UNSIGNED-PAYLOAD-TRAILER", "Content-Length" -> body.length.toString,
+      "Content-Encoding" -> "aws-chunked", "x-amz-decoded-content-length" -> "9",
+      "x-amz-trailer" -> "x-amz-checksum-crc64nvme")
+
+  test("an aws-chunked body with a trailing checksum is decoded and verified"):
+    val (r, out) = unsignedTrailer("rosUhgp5mIg=")
+    assert(r.status == 200, out)
+    assert(out == s"9 $DigitsMd5 rosUhgp5mIg= 9")
+
+  test("a wrong trailing checksum is 400 BadDigest"):
+    val (r, out) = unsignedTrailer("AAAAAAAAAAA=")
+    assert(r.status == 400)
+    assert(code(out.getBytes(UTF_8)).contains("BadDigest"))
