@@ -19,17 +19,18 @@ class S3Handler(config: S3Config, clock: Clock = Clock.systemUTC())(using Execut
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
+    val hostId = newId2()
     val result = Router.route(request) match
       case Left(error) => Future.failed(error)
       case Right(s3Request) => Future.delegate(dispatch(s3Request, requestId))
     result
       .recover:
-        case error: S3Error => errorResponse(error, request, requestId)
+        case error: S3Error => errorResponse(error, request, requestId, hostId)
         case NonFatal(e) =>
           System.err.println(s"Request $requestId (${request.method} ${request.rawPath}) failed:")
           e.printStackTrace()
-          errorResponse(S3Error.InternalError(), request, requestId)
-      .map(addCommonHeaders(_, requestId))
+          errorResponse(S3Error.InternalError(), request, requestId, hostId)
+      .map(addCommonHeaders(_, requestId, hostId))
 
   /** Performs a routed operation. Later chunks and tests override it to plug in operations. */
   protected def dispatch(request: S3Request, requestId: String): Future[HttpResponse] =
@@ -45,13 +46,13 @@ class S3Handler(config: S3Config, clock: Clock = Clock.systemUTC())(using Execut
     else w.open("LocationConstraint", ns).text(config.region).close()
     xmlResponse(200, w.toBytes)
 
-  private def errorResponse(error: S3Error, request: HttpRequest, requestId: String): HttpResponse =
-    ErrorResponse(error, request.rawPath, requestId, headRequest = request.method == "HEAD")
+  private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
+    ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")
 
-  private def addCommonHeaders(response: HttpResponse, requestId: String): HttpResponse =
+  private def addCommonHeaders(response: HttpResponse, requestId: String, hostId: String): HttpResponse =
     val headers = response.headers
       .set("x-amz-request-id", requestId)
-      .set("x-amz-id-2", newId2())
+      .set("x-amz-id-2", hostId)
       .set("Date", HttpDate.format(clock.instant().atZone(ZoneOffset.UTC)))
     response.copy(headers = headers)
 

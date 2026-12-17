@@ -50,6 +50,23 @@ object XmlWriter:
 
   def apply(): XmlWriter = new XmlWriter
 
+  /** Whether every code point of `s` is a `Char` of XML 1.0 (tab, LF, CR, U+0020-U+D7FF, U+E000-U+FFFD,
+    * U+10000 and up). [[escape]] writes the others as character references, which XML 1.0 parsers reject.
+    */
+  def isXmlSafe(s: String): Boolean = s.codePoints().allMatch(isXmlChar)
+
+  /** `s` with every code point XML 1.0 forbids replaced by U+FFFD. */
+  def replaceUnsafe(s: String): String =
+    if isXmlSafe(s) then s
+    else
+      val sb = new java.lang.StringBuilder(s.length)
+      s.codePoints().forEach(cp => sb.appendCodePoint(if isXmlChar(cp) then cp else 0xFFFD))
+      sb.toString
+
+  private def isXmlChar(cp: Int): Boolean =
+    cp == 0x9 || cp == 0xA || cp == 0xD || (cp >= 0x20 && cp <= 0xD7FF) || (cp >= 0xE000 && cp <= 0xFFFD) ||
+      cp >= 0x10000
+
   /** Escapes markup characters, and every character below `0x20` as `&#xH;` (as rgw does). */
   def escape(s: String): String =
     val out = new StringBuilder(s.length + 16)

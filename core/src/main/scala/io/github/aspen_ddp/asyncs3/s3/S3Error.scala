@@ -2,8 +2,10 @@ package io.github.aspen_ddp.asyncs3.s3
 
 /** An S3 error: its code, HTTP status and message as S3 sends them. Backends fail Futures with these, and the
   * handler renders them as S3's XML error document. `extraFields` are additional child elements of `<Error>`.
+  * They carry no stack trace, since misses such as `NoSuchKey` are frequent and expected.
   */
-sealed abstract class S3Error(val code: String, val status: Int, message: String) extends Exception(message):
+sealed abstract class S3Error(val code: String, val status: Int, message: String)
+    extends Exception(message, null, false, false): // no stack trace: S3 errors are expected outcomes
   def extraFields: Seq[(String, String)] = Nil
 
 /** The Phase 1 errors, with codes, statuses and default messages from AWS's error-code list. */
@@ -29,11 +31,19 @@ object S3Error:
       extends S3Error("BucketNotEmpty", 409, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
-  final case class EntityTooSmall(message: String = "Your proposed upload is smaller than the minimum allowed object size.")
-      extends S3Error("EntityTooSmall", 400, message)
+  final case class EntityTooSmall(
+    proposedSize: Long,
+    minSizeAllowed: Long,
+    message: String = "Your proposed upload is smaller than the minimum allowed object size.")
+      extends S3Error("EntityTooSmall", 400, message):
+    override def extraFields = Seq("ProposedSize" -> proposedSize.toString, "MinSizeAllowed" -> minSizeAllowed.toString)
 
-  final case class EntityTooLarge(message: String = "Your proposed upload exceeds the maximum allowed object size.")
-      extends S3Error("EntityTooLarge", 400, message)
+  final case class EntityTooLarge(
+    proposedSize: Long,
+    maxSizeAllowed: Long,
+    message: String = "Your proposed upload exceeds the maximum allowed object size.")
+      extends S3Error("EntityTooLarge", 400, message):
+    override def extraFields = Seq("ProposedSize" -> proposedSize.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)
 
   final case class IncompleteBody(message: String = "You did not provide the number of bytes specified by the Content-Length HTTP header.")
       extends S3Error("IncompleteBody", 400, message)
@@ -59,17 +69,21 @@ object S3Error:
   final case class InvalidPartOrder(message: String = "The list of parts was not in ascending order. Parts must be ordered by part number.")
       extends S3Error("InvalidPartOrder", 400, message)
 
-  final case class InvalidRange(actualObjectSize: Long, message: String = "The requested range is not satisfiable")
+  final case class InvalidRange(
+    rangeRequested: String,
+    actualObjectSize: Long,
+    message: String = "The requested range is not satisfiable")
       extends S3Error("InvalidRange", 416, message):
-    override def extraFields = Seq("ActualObjectSize" -> actualObjectSize.toString)
+    override def extraFields = Seq("RangeRequested" -> rangeRequested, "ActualObjectSize" -> actualObjectSize.toString)
 
   final case class InvalidRequest(message: String) extends S3Error("InvalidRequest", 400, message)
 
   final case class InvalidURI(message: String = "Couldn't parse the specified URI.")
       extends S3Error("InvalidURI", 400, message)
 
-  final case class KeyTooLongError(message: String = "Your key is too long")
-      extends S3Error("KeyTooLongError", 400, message)
+  final case class KeyTooLongError(size: Long, maxSizeAllowed: Long = 1024, message: String = "Your key is too long")
+      extends S3Error("KeyTooLongError", 400, message):
+    override def extraFields = Seq("Size" -> size.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)
 
   final case class MalformedXML(message: String = "The XML you provided was not well-formed or did not validate against our published schema.")
       extends S3Error("MalformedXML", 400, message)

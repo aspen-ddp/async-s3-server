@@ -54,6 +54,10 @@ class S3HandlerSuite extends AnyFunSuite:
       id
     assert(ids.distinct.size == 2)
 
+  test("an error document's HostId is the x-amz-id-2 header"):
+    val (r, body) = run(default, "GET", "/b/k")
+    assert(TestXml.child(TestXml.parse(body), "HostId") == r.headers.get("x-amz-id-2"))
+
   test("unimplemented Phase 1 operations are 501 NotImplemented naming the operation"):
     val (r, body) = run(default, "GET", "/b/k")
     assert(r.status == 501)

@@ -19,8 +19,8 @@ object UriCodec:
       s.charAt(i) match
         case '%' =>
           if i + 2 >= s.length then return None
-          val hi = Character.digit(s.charAt(i + 1), 16)
-          val lo = Character.digit(s.charAt(i + 2), 16)
+          val hi = hexDigit(s.charAt(i + 1))
+          val lo = hexDigit(s.charAt(i + 2))
           if hi < 0 || lo < 0 then return None
           out.write(hi * 16 + lo)
           i += 3
@@ -36,3 +36,10 @@ object UriCodec:
       .onUnmappableCharacter(CodingErrorAction.REPORT)
     try Some(decoder.decode(ByteBuffer.wrap(out.toByteArray)).toString)
     catch case _: CharacterCodingException => None
+
+  /** The value of an ASCII hex digit, else -1 (`Character.digit` also accepts non-ASCII digits). */
+  private def hexDigit(c: Char): Int =
+    if c >= '0' && c <= '9' then c - '0'
+    else if c >= 'a' && c <= 'f' then c - 'a' + 10
+    else if c >= 'A' && c <= 'F' then c - 'A' + 10
+    else -1

@@ -82,8 +82,8 @@ class RouterSuite extends AnyFunSuite:
 
   test("a key over 1024 bytes is KeyTooLongError"):
     assert(route("GET", "/b/" + "a" * 1024).isRight)
-    assert(route("GET", "/b/" + "a" * 1025) == Left(S3Error.KeyTooLongError()))
-    assert(route("GET", "/b/" + "%E2%9C%93" * 342) == Left(S3Error.KeyTooLongError()))
+    assert(route("GET", "/b/" + "a" * 1025) == Left(S3Error.KeyTooLongError(1025)))
+    assert(route("GET", "/b/" + "%E2%9C%93" * 342) == Left(S3Error.KeyTooLongError(1026)))
     assert(route("GET", "/b/" + "%E2%9C%93" * 341).isRight)
 
   test("unsupported methods are MethodNotAllowed with the resource type"):

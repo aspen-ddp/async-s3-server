@@ -70,9 +70,10 @@ object Router:
       for
         bucket <- UriCodec.decode(rawBucket, plusIsSpace = false).filter(_.nonEmpty).toRight(InvalidURI())
         key <- UriCodec.decode(rawKey, plusIsSpace = false).toRight(InvalidURI())
+        keyBytes = key.getBytes(UTF_8).length
         resource <-
           if key.isEmpty then Right(Resource.Bucket(bucket))
-          else if key.getBytes(UTF_8).length > MaxKeyBytes then Left(KeyTooLongError())
+          else if keyBytes > MaxKeyBytes then Left(KeyTooLongError(keyBytes, MaxKeyBytes))
           else Right(Resource.Object(bucket, key))
       yield resource
 

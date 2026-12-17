@@ -39,9 +39,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   UploadPartCopy (`x-amz-copy-source`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`
   (even without `partNumber`). Other query parameters (`x-id`,
   `response-*`, `versionId`) do not affect routing
-- `S3Error` is a sealed hierarchy of S3's exact codes and statuses; `ErrorResponse` renders `<Error>` with Code,
-  Message, the error's extra fields, Resource (the raw path) and RequestId. Errors to `HEAD` keep the status but
-  have no body
+- `S3Error` is a sealed hierarchy of S3's exact codes, statuses and extra fields (sizes, keys, ...), with no stack
+  trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path),
+  RequestId and HostId (= `x-amz-id-2`). Error documents always parse: characters XML 1.0 forbids become U+FFFD
+  in Message, and an extra field or Resource holding one is left out (listings will escape them as `&#xH;`, as
+  S3 does). Errors to `HEAD` keep the status but have no body
 - `S3Handler.handle`: route, then `dispatch` (overridable; a synchronous throw counts as a failure). `S3Error`
   failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`

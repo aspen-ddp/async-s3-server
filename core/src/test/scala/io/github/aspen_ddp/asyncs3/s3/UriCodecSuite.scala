@@ -23,5 +23,6 @@ class UriCodecSuite extends AnyFunSuite:
     assert(UriCodec.decode("\u00E9", plusIsSpace = false).isEmpty)
 
   test("bad escapes and invalid UTF-8 are rejected"):
-    for s <- Seq("%", "%4", "%zz", "%C3", "%FF%FE", "a%G0") do
+    // U+0663 is an Arabic-Indic digit three, which Character.digit accepts
+    for s <- Seq("%", "%4", "%zz", "%C3", "%FF%FE", "a%G0", "%\u0663\u0663", "%\uFF13\uFF13") do
       assert(UriCodec.decode(s, plusIsSpace = false).isEmpty, s)
