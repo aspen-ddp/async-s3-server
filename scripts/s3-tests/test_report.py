@@ -89,6 +89,27 @@ class ReportTest(unittest.TestCase):
         self.assertIn("newly passing: 0", out)
         self.assertIn("s3-tests: 2 passed of 3 (66.7%)", out)
 
+    def test_a_partial_run_counts_only_the_pass_listed_tests_it_ran(self):
+        results = {nid("a"): True, nid("b"): False}
+        report = compare(results, {nid("a"), nid("b"), nid("not_run")}, subset=True)
+        self.assertEqual(report.regressions, [nid("b")])
+        self.assertEqual(report.not_run, 1)
+        path = self.write("j.xml", junit(("a", None), ("b", "failure")))
+        plist = self.write("pass.txt", f"{nid('a')}\n{nid('b')}\n{nid('not_run')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--subset")
+        self.assertEqual(status, 1)
+        self.assertIn("regressions: 1", out)
+        self.assertIn("partial run: 1 pass-listed tests not run", out)
+
+    def test_update_adds_passing_tests_and_keeps_regressed_and_unrun_ones(self):
+        path = self.write("j.xml", junit(("a", None), ("b", "failure"), ("c", None)))
+        plist = self.write("pass.txt", f"{nid('a')}\n{nid('b')}\n{nid('not_run')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--update", "--subset")
+        self.assertEqual(status, 1)
+        self.assertIn("regressions: 1", out)
+        with open(plist) as f:
+            self.assertEqual(f.read(), "".join(f"{nid(n)}\n" for n in ("a", "b", "c", "not_run")))
+
     def test_an_empty_run_reports_zero_percent(self):
         self.assertTrue(format_report(Report(0, 0, [], [])).startswith("s3-tests: 0 passed of 0 (0.0%)"))
 

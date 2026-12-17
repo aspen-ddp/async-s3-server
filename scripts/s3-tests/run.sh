@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs ceph/s3-tests (test_s3.py and test_headers.py) against the standalone in-memory server and compares the result
 # with the Phase 1 pass list. Exits 1 if a pass-listed test did not pass; failing tests outside the list are expected.
+# Exits 2 if pytest did not complete a run.
 #
 #   scripts/s3-tests/run.sh                    # the full run (several minutes)
 #   scripts/s3-tests/run.sh -k bucket_list     # extra arguments go to pytest
@@ -95,11 +96,22 @@ email = account2@ceph.com
 CONF
 
 echo "run.sh: running s3-tests against $S3_ENDPOINT (log: $out/pytest.log)"
+rm -f "$out/junit.xml"
+status=0
 (cd "$S3TESTS_DIR" && PYTHONDONTWRITEBYTECODE=1 S3TEST_CONF="$out/s3tests.conf" \
   PYTHONPATH="$REPO_ROOT/scripts/s3-tests" \
   "$venv/bin/pytest" -p no:cacheprovider -p cleanup_shim --timeout=120 -q -rN \
     --junitxml="$out/junit.xml" \
-    s3tests/functional/test_s3.py s3tests/functional/test_headers.py "$@") > "$out/pytest.log" 2>&1 || true
+    s3tests/functional/test_s3.py s3tests/functional/test_headers.py "$@") > "$out/pytest.log" 2>&1 || status=$?
 
-[[ -s "$out/junit.xml" ]] || { echo "run.sh: pytest wrote no JUnit report; see $out/pytest.log" >&2; tail -20 "$out/pytest.log" >&2; exit 2; }
-python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" --pass-list "$S3TESTS_PASS_LIST"
+# pytest exits 0 (all passed) or 1 (some failed) after a complete run; anything else (interrupted, internal error,
+# usage error, nothing collected) means the run itself went wrong, and a JUnit report from it would mislead.
+if (( status > 1 )) || [[ ! -s "$out/junit.xml" ]]; then
+  echo "run.sh: pytest did not complete a run (exit $status); see $out/pytest.log" >&2
+  tail -20 "$out/pytest.log" >&2
+  exit 2
+fi
+# Extra pytest arguments (-k ...) make a partial run: only the pass-listed tests that ran are checked.
+subset=()
+(( $# > 0 )) && subset=(--subset)
+python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" --pass-list "$S3TESTS_PASS_LIST" "${subset[@]}"

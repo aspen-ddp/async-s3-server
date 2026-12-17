@@ -71,7 +71,10 @@ scripts/smoke/restic.sh
 [ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
 (or `S3TESTS_DIR`). It writes `target/s3-tests/junit.xml` and compares it with
 `scripts/s3-tests/phase1-pass-list.txt`: it fails only if a listed test did not pass, and names the tests that pass
-but are not listed yet. Run `scripts/s3-tests/report.py --update` to add them. As of 2026-12-17, 223 of 998
+but are not listed yet. To add them, run
+`python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml --pass-list scripts/s3-tests/phase1-pass-list.txt --update`
+(it only adds; a test is removed from the list by hand). As of 2026-12-17, 223 of 998
 tests pass (22.3%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
 encryption, CopyObject, POST uploads, SigV2, presigned URLs); the Phase 1 causes are listed in `Backlog.txt`.
-Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`.
+Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
+listed tests it ran.
