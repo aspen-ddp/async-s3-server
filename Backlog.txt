@@ -1,30 +1,31 @@
-Follow-ups from the L0-L1 reviews (2026-12-16); items cleared by the L1 backlog plan are removed
+Backlog (2026-12-17). Phase 1 of async-s3-server is closed: no open follow-ups. What remains is either a decision
+recorded below (kept as it is, with the reason) or Phase 2 roadmap, which the design spec puts outside this project.
 
-Small test and robustness gaps
-- The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
-  FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF
+Decided, kept as they are
+- The early-response test relies on Linux returning queued data before reporting a reset (lingering close sends FIN
+  first, but the reset after `lingerBytes` still races the client's read of the response and EOF). Only the test is
+  platform-dependent, and the project builds on Linux
+- `x-amz-optional-object-attributes` (RestoreStatus) is ignored: S3 shows RestoreStatus only for restored archived
+  objects, and there is no archive storage class, so ignoring it is S3's answer
+- Unencoded listings of keys with characters below U+0020 are not well-formed XML 1.0 (`&#xH;`), exactly as S3's;
+  clients that need such keys ask for `encoding-type=url`
+- `x-amz-checksum-type` on UploadPart is ignored (the upload's type, set at Create, decides): it is not an
+  UploadPart header in AWS's API, and rgw ignores it too
+- s3-tests failures triaged in L11:
+  - Non-ASCII user metadata follows AWS (RFC 2047 decoded on the way in, `=?UTF-8?B?...?=` on the way out);
+    test_object_set_get_unicode_metadata expects the raw UTF-8 back, which neither AWS nor rgw sends
+  - test_object_read_unreadable: its boto3 port sends a key that is valid UTF-8 (U+00AE U+008A), so the 404 is
+    right; a key that is not valid UTF-8 is already 400 InvalidURI
+  - A PUT with `Transfer-Encoding: chunked` and no length stays `MissingContentLength` (AWS documents
+    Content-Length as required, and the storage interface takes the length up front); rgw stores it
+    (test_object_write_with_chunked_transfer_encoding)
+- `InvalidChunkSizeError` is answered with status 403 and `Chunk`/`BadChunkSize` elements from memory of AWS's
+  response; the code and message are confirmed by client reports, the status is not (AWS's docs could not be read
+  when it was written)
 
-Follow-ups from L6 (2026-12-16)
-
-Follow-ups from L7 (2026-12-16)
-- Listing ignores `x-amz-optional-object-attributes` (RestoreStatus)
-- Unencoded listings of keys with characters below U+0020 are not well-formed XML 1.0 (`&#xH;`), as in S3
-
-Follow-ups from L8 (2026-12-16)
-- Conditional deletes (`ETag`, `LastModifiedTime`, `Size` in `Object`) are NotImplemented until Phase 2
-
-Follow-ups from L9 (2026-12-16)
-- UploadPartCopy (`x-amz-copy-source` with `uploadId`) is NotImplemented until Phase 2, with CopyObject
-- `x-amz-checksum-type` on UploadPart is ignored (the upload's type, set at Create, decides)
-
-Follow-ups from L11 (2026-12-17): s3-tests failures triaged and kept as they are
-- Non-ASCII user metadata: the server follows AWS (RFC 2047 decoded on the way in, `=?UTF-8?B?...?=` on the way
-  out); test_object_set_get_unicode_metadata expects the raw UTF-8 back, which neither AWS nor rgw sends
-- test_object_read_unreadable: its boto3 port sends a key that is valid UTF-8 (U+00AE U+008A), so the 404 is
-  right; a key that is not valid UTF-8 is already 400 InvalidURI
-- A PUT with `Transfer-Encoding: chunked` and no length stays `MissingContentLength` (AWS documents Content-Length
-  as required, and the storage interface takes the length up front); rgw stores it
-  (test_object_write_with_chunked_transfer_encoding)
-- DeleteObject refuses `x-amz-if-match-last-modified-time` and `x-amz-if-match-size` as NotImplemented, like
-  `If-Match`; conditional delete is Phase 2 (test_delete_object_if_match_last_modified_time,
-  test_delete_object_if_match_size)
+Phase 2 roadmap (outside this project; refused today with NotImplemented)
+- CopyObject, and UploadPartCopy (`x-amz-copy-source` with `uploadId`). s3fs needs CopyObject to rename, chmod or
+  touch a file (scripts/smoke/s3fs.sh avoids those)
+- Conditional deletes: `ETag`, `LastModifiedTime`, `Size` in DeleteObjects' `Object`; `If-Match`,
+  `x-amz-if-match-last-modified-time`, `x-amz-if-match-size` on DeleteObject (test_delete_object_if_match_*)
+- Conditional PUT (`If-Match`, `If-None-Match: *` reach the backend as a precondition, which Phase 1 backends refuse)

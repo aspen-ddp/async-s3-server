@@ -80,6 +80,7 @@ but are not listed yet. To add them, run
 `python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml --pass-list scripts/s3-tests/phase1-pass-list.txt --update`
 (it only adds; a test is removed from the list by hand). As of 2026-12-17, 240 of 998
 tests pass (24.0%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
-encryption, CopyObject, POST uploads, SigV2, presigned URLs); the Phase 1 causes are listed in `Backlog.txt`.
+encryption, CopyObject, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
+for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.
