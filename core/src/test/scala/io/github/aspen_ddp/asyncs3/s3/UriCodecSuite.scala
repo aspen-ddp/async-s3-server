@@ -26,3 +26,12 @@ class UriCodecSuite extends AnyFunSuite:
     // U+0663 is an Arabic-Indic digit three, which Character.digit accepts
     for s <- Seq("%", "%4", "%zz", "%C3", "%FF%FE", "a%G0", "%\u0663\u0663", "%\uFF13\uFF13") do
       assert(UriCodec.decode(s, plusIsSpace = false).isEmpty, s)
+
+  test("decodeBytes keeps raw bytes without a UTF-8 check"):
+    assert(UriCodec.decodeBytes("caf%C3%A9", plusIsSpace = false).map(_.toSeq)
+      .contains(Seq(0x63, 0x61, 0x66, 0xC3, 0xA9).map(_.toByte)))
+    assert(UriCodec.decodeBytes("%FF", plusIsSpace = false).map(_.toSeq).contains(Seq(0xFF.toByte)))
+    assert(UriCodec.decode("%FF", plusIsSpace = false).isEmpty)
+    assert(UriCodec.decodeBytes("a+b", plusIsSpace = true).map(_.toSeq).contains("a b".getBytes.toSeq))
+    assert(UriCodec.decodeBytes("%G1", plusIsSpace = false).isEmpty)
+    assert(UriCodec.decodeBytes("\u0100", plusIsSpace = false).isEmpty)

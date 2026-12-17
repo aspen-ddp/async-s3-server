@@ -13,6 +13,15 @@ object UriCodec:
     * are not valid UTF-8. `+` becomes a space only when `plusIsSpace` (query strings, as rgw decodes them).
     */
   def decode(s: String, plusIsSpace: Boolean): Option[String] =
+    decodeBytes(s, plusIsSpace).flatMap: bytes =>
+      val decoder = UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+      try Some(decoder.decode(ByteBuffer.wrap(bytes)).toString)
+      catch case _: CharacterCodingException => None
+
+  /** Percent-decodes `s` (a byte string) to bytes, with the same rules as [[decode]] but no UTF-8 check. */
+  def decodeBytes(s: String, plusIsSpace: Boolean): Option[Array[Byte]] =
     val out = new ByteArrayOutputStream(s.length)
     var i = 0
     while i < s.length do
@@ -31,11 +40,7 @@ object UriCodec:
           if c > 0xFF then return None
           out.write(c)
           i += 1
-    val decoder = UTF_8.newDecoder()
-      .onMalformedInput(CodingErrorAction.REPORT)
-      .onUnmappableCharacter(CodingErrorAction.REPORT)
-    try Some(decoder.decode(ByteBuffer.wrap(out.toByteArray)).toString)
-    catch case _: CharacterCodingException => None
+    Some(out.toByteArray)
 
   /** The value of an ASCII hex digit, else -1 (`Character.digit` also accepts non-ASCII digits). */
   private def hexDigit(c: Char): Int =
