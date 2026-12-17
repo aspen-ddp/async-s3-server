@@ -35,7 +35,7 @@ object ThroughputBenchmark:
 
   private val handler: HttpHandler = req =>
     if req.method == "PUT" then
-      drain(req.body, 0L).map(n => HttpResponse(200, Headers(), ByteStream.empty, Some(0L)))
+      drain(req.body, 0L).map(_ => HttpResponse(200, Headers(), ByteStream.empty, Some(0L)))
     else
       val n = req.rawQuery.toLong
       Future.successful(HttpResponse(200, Headers(), generated(n), Some(n)))

@@ -183,6 +183,34 @@ class NettyFailureSuite extends AnyFunSuite:
         assert(r.status == 200)
         assert(r.bodyString == "ok")
 
+  test("closing the server with a handler in flight prints no stack trace"):
+    val started = Promise[Unit]()
+    val respond = Promise[HttpResponse]()
+    val cancelled = Promise[Unit]()
+    val body = new ByteStream:
+      def read(): Future[Option[ByteBuffer]] = Future.successful(None)
+      def cancel(): Unit = cancelled.trySuccess(())
+    val handler: HttpHandler = _ =>
+      started.trySuccess(())
+      respond.future
+    val server = NettyServer.start(handler)
+    val captured = new java.io.ByteArrayOutputStream
+    val err = System.err
+    System.setErr(new java.io.PrintStream(captured, true))
+    try
+      val c = new TestClient(server.port)
+      try
+        c.send("GET /pending HTTP/1.1\r\nHost: h\r\n\r\n")
+        Await.result(started.future, 5.seconds)
+        server.close()
+        respond.success(HttpResponse(200, Headers.empty, body, None))
+        Await.result(cancelled.future, 5.seconds)
+        Thread.sleep(500) // lets the rest of the request's callbacks run
+      finally c.close()
+    finally System.setErr(err)
+    val text = captured.toString(UTF_8)
+    assert(!text.contains("RejectedExecutionException"), text)
+
   test("a handler that throws gives 500"):
     val handler: HttpHandler = _ => throw new RuntimeException("thrown (expected by the test)")
     withServer(handler): server =>

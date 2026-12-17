@@ -4,7 +4,9 @@ import io.github.aspen_ddp.asyncs3.http.HttpHandler
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
-import io.netty.channel.{Channel, ChannelInitializer, ChannelOption, EventLoopGroup, MultiThreadIoEventLoopGroup}
+import io.netty.channel.{
+  Channel, ChannelInitializer, ChannelOption, EventLoopGroup, MultiThreadIoEventLoopGroup, WriteBufferWaterMark
+}
 import io.netty.channel.nio.NioIoHandler
 import io.netty.handler.codec.http.{HttpDecoderConfig, HttpServerCodec}
 import java.net.InetSocketAddress
@@ -13,7 +15,9 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
 /** Listener settings. `maxChunkBytes` bounds the size of each buffer a request body delivers to the handler.
-  * `ioThreads = 0` uses Netty's default number of event-loop threads.
+  * `ioThreads = 0` uses Netty's default number of event-loop threads. `writeBufferLowWaterMark` and
+  * `writeBufferHighWaterMark` are each connection's write-buffer water marks: the response body is read only while
+  * the channel is writable, and only once the previous buffer was flushed.
   *
   * Timeouts:
   *  - `idleTimeout`: a connection with no request in progress and no bytes of a new one is closed silently.
@@ -28,7 +32,9 @@ import scala.concurrent.duration.*
   * response sent before the body was fully received, or a `400`/`408`/`414`/`417`/`431` rejection), the output is
   * shut down once the response is flushed and input is read and discarded until EOF, `lingerBytes` discarded, or
   * `lingerTimeout` elapsed since the response was written, whichever is first; then the connection is closed.
-  * `lingerTimeout` also caps how long such a connection lives if the client never reads the response.
+  * `lingerTimeout` also caps how long such a connection lives if the client never reads the response. `lingerBytes`
+  * counts from the shutdown: bytes the decoder skips before a rejection is flushed are bounded only by
+  * `lingerTimeout`.
   */
 final case class NettyServerConfig(
   host: String = "127.0.0.1",
@@ -42,7 +48,9 @@ final case class NettyServerConfig(
   bodyReadTimeout: FiniteDuration = 60.seconds,
   writeTimeout: FiniteDuration = 60.seconds,
   lingerTimeout: FiniteDuration = 2.seconds,
-  lingerBytes: Long = 4L * 1024 * 1024)
+  lingerBytes: Long = 4L * 1024 * 1024,
+  writeBufferLowWaterMark: Int = 32 * 1024,
+  writeBufferHighWaterMark: Int = 64 * 1024)
 
 /** An HTTP/1.1 server running an [[HttpHandler]] on Netty.
   *
@@ -63,10 +71,10 @@ final case class NettyServerConfig(
   *    mid-stream) the connection is closed. Failures are logged to `System.err`.
   *  - `Expect: 100-continue` on an HTTP/1.1 request is answered with `100 Continue` when the handler first reads
   *    the body, and only if no response head was written yet: a handler that rejects without reading never invites
-  *    the upload. The `Expect` header reaches the handler. Any other `Expect` value gets `417` with
-  *    `Connection: close`, without calling the handler.
-  *  - Responses that never have a body (to HEAD, or 1xx, 204, 304) carry only the handler's own `Content-Length`,
-  *    if any; their body is cancelled unread.
+  *    the upload. The `Expect` header reaches the handler. Any other `Expect` value (including
+  *    `100-continue, foo` or an empty one) gets `417` with `Connection: close`, without calling the handler.
+  *  - Responses that never have a body (to HEAD, or 1xx, 204, 205, 304) carry only the handler's own
+  *    `Content-Length`, if any (a `205` always gets `Content-Length: 0`); their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
   *    undecodable request `400`, each with `Connection: close`, then the connection is closed, lingering.
   *  - A request with both `Transfer-Encoding` and `Content-Length`, or more than one `Content-Length` value (even
@@ -101,6 +109,9 @@ object NettyServer:
         .group(boss, workers)
         .channel(classOf[NioServerSocketChannel])
         .childOption(ChannelOption.AUTO_READ, java.lang.Boolean.FALSE)
+        .childOption(
+          ChannelOption.WRITE_BUFFER_WATER_MARK,
+          new WriteBufferWaterMark(config.writeBufferLowWaterMark, config.writeBufferHighWaterMark))
         .childHandler(new ChannelInitializer[SocketChannel]:
           override def initChannel(ch: SocketChannel): Unit =
             ch.pipeline()

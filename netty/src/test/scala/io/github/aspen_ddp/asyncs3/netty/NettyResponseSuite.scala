@@ -14,13 +14,15 @@ class NettyResponseSuite extends AnyFunSuite:
 
   given ExecutionContext = ExecutionContext.global
 
-  private def withServer[T](handler: HttpHandler)(f: NettyServer => T): T =
-    val server = NettyServer.start(handler)
+  private def withServer[T](handler: HttpHandler, config: NettyServerConfig = NettyServerConfig())(
+    f: NettyServer => T): T =
+    val server = NettyServer.start(handler, config)
     try f(server)
     finally server.close()
 
-  /** A response body of `total` pseudo-random bytes in fresh 64 KiB buffers, recording what it hands out. */
-  private final class Generated(total: Long) extends ByteStream:
+  /** A response body of `total` pseudo-random bytes in fresh buffers of `chunk` bytes, recording what it hands out.
+    */
+  private final class Generated(total: Long, chunk: Int = 65536) extends ByteStream:
     private val rnd = new java.util.Random(7)
     private val crc = new CRC32
     val handedOut = new AtomicLong
@@ -34,7 +36,7 @@ class NettyResponseSuite extends AnyFunSuite:
         val left = total - handedOut.get
         if left <= 0 then Future.successful(None)
         else
-          val a = new Array[Byte](math.min(left, 65536L).toInt)
+          val a = new Array[Byte](math.min(left, chunk.toLong).toInt)
           rnd.nextBytes(a)
           crc.update(a)
           handedOut.addAndGet(a.length)
@@ -94,6 +96,28 @@ class NettyResponseSuite extends AnyFunSuite:
         val (n, crc) = readCounted(c, head)
         assert(n == total)
         assert(body.handedOut.get == total)
+        assert(crc == body.crcValue)
+
+  test("writability gate pauses the body pull"):
+    // With one write in flight at a time, write completion bounds the pull as well: this test passes with the
+    // isWritable check removed (Netty completes a write's promise before it updates writability).
+    val total = 64L << 20
+    val body = new Generated(total, 4096)
+    val config = NettyServerConfig(writeBufferLowWaterMark = 8 * 1024, writeBufferHighWaterMark = 16 * 1024)
+    withServer(_ => Future.successful(HttpResponse(200, Headers.empty, body, Some(total))), config): server =>
+      TestClient.using(server.port): c =>
+        c.send("GET /bkt/gated HTTP/1.1\r\nHost: h\r\n\r\n")
+        Thread.sleep(1000)
+        val first = body.reads.get
+        val handedOut = body.handedOut.get
+        assert(handedOut < (8L << 20), s"body handed out $handedOut bytes while the client read nothing")
+        Thread.sleep(500)
+        val second = body.reads.get
+        assert(second == first, s"body reads grew from $first to $second while the client read nothing")
+        val head = c.readHead()
+        assert(head.status == 200)
+        val (n, crc) = readCounted(c, head)
+        assert(n == total)
         assert(crc == body.crcValue)
 
   test("HEAD keeps Content-Length and sends no body; connection stays usable"):
@@ -177,6 +201,25 @@ class NettyResponseSuite extends AnyFunSuite:
         assert(r.bodyString == "got it")
         assert(noContent.reads.get == 0)
         assert(noContent.cancelled.isCompleted)
+
+  test("205 is bodiless"):
+    val reset = new Generated(500)
+    val handler: HttpHandler = req =>
+      if req.rawPath == "/form" then Future.successful(HttpResponse(205, Headers.empty, reset, Some(500)))
+      else Future.successful(HttpResponse(200, Headers.empty, text("got it"), Some(6)))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send("POST /form HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n")
+        val head = c.readHead()
+        assert(head.status == 205)
+        assert(head.header("content-length").contains("0")) // set by Netty's encoder (RFC 7230 §3.3.3)
+        assert(head.header("transfer-encoding").isEmpty)
+        c.send("GET /obj HTTP/1.1\r\nHost: h\r\n\r\n")
+        val r = c.readResponse()
+        assert(r.status == 200)
+        assert(r.bodyString == "got it")
+        assert(reset.reads.get == 0)
+        assert(reset.cancelled.isCompleted)
 
   test("client disconnect during download cancels the response body"):
     val body = new Generated(Long.MaxValue)

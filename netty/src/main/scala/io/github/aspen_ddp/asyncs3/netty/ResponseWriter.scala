@@ -18,7 +18,7 @@ import scala.util.{Failure, Success, Try}
   *
   * The writer owns the framing headers: a handler's `Transfer-Encoding` is always dropped, and `Content-Length`
   * follows `contentLength` (`Some(n)`: `Content-Length: n`; `None`: chunked, no `Content-Length`). A response that
-  * never has a body (to HEAD, or with status 1xx, 204 or 304) is the exception: `contentLength` is ignored, a
+  * never has a body (to HEAD, or with status 1xx, 204, 205 or 304) is the exception: `contentLength` is ignored, a
   * handler-supplied `Content-Length` is kept as given (none is synthesised), no `Transfer-Encoding` is set, the body
   * is cancelled unread, and only the head is sent; the connection stays usable.
   *
@@ -36,7 +36,8 @@ import scala.util.{Failure, Success, Try}
   * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: fewer
   * bytes queued (a whole message flushed), or more of the message at the head of the queue written (a partial
   * flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled and the
-  * connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's `read()` is not timed.
+  * connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's `read()`
+  * is not timed.
   *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
@@ -79,9 +80,9 @@ private[netty] object ResponseWriter:
     try body.cancel()
     catch case NonFatal(_) => ()
 
-  /** Statuses whose responses never carry a body (RFC 9110 §6.4.1). */
+  /** Statuses whose responses never carry a body (RFC 9110 §6.4.1; 205 by §15.3.6). */
   private def neverHasBody(status: Int): Boolean =
-    (status >= 100 && status < 200) || status == 204 || status == 304
+    (status >= 100 && status < 200) || status == 204 || status == 205 || status == 304
 
   /** Builds the response head, applying the framing rules. Throws on an invalid status or header. */
   private def head(bodiless: Boolean, response: HttpResponse): DefaultHttpResponse =

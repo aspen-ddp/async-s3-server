@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.netty
 import io.github.aspen_ddp.asyncs3.http.*
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
 import java.util.zip.CRC32
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.{ExecutionContext, Future, Promise}
@@ -103,6 +103,7 @@ class NettyServerSuite extends AnyFunSuite:
     withServer(handler): server =>
       TestClient.using(server.port): c =>
         val written = new AtomicLong
+        val writerFailure = new AtomicReference[Throwable]
         val writer = new Thread(() =>
           try
             c.send(s"PUT /bkt/slow HTTP/1.1\r\nHost: h\r\nContent-Length: $total\r\n\r\n")
@@ -111,16 +112,18 @@ class NettyServerSuite extends AnyFunSuite:
               c.out.write(block)
               written.addAndGet(block.length)
             c.out.flush()
-          catch case _: Exception => ()
+          catch case e: Exception => writerFailure.set(e)
         )
         writer.setDaemon(true)
         writer.start()
         Thread.sleep(2000)
         val writtenWhilePaused = written.get
-        assert(writtenWhilePaused < (64L << 20), s"client wrote $writtenWhilePaused bytes while the handler waited")
+        assert(
+          writtenWhilePaused < (64L << 20),
+          s"client wrote $writtenWhilePaused bytes while the handler waited; writer failure: ${writerFailure.get}")
         release.success(())
         writer.join(60000)
-        assert(written.get == total)
+        assert(written.get == total, s"writer failure: ${writerFailure.get}")
         val r = c.readResponse()
         assert(r.status == 200)
         assert(r.bodyString == total.toString)

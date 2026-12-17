@@ -1,25 +1,8 @@
-Follow-ups from the L0-L1 reviews (2026-12-16)
-
-L3 (SigV4)
-- Replace Netty's HttpServerExpectContinueHandler: keep `Expect` in HttpRequest.headers and have RequestBody write
-  `100 Continue` on the first read(), if the request expected it and no response head was written. A handler that
-  rejects without reading (auth, 404) then never invites the body. Fixes: the client seeing a reset instead of the
-  403 when the connection closes with unread bytes; SigV4 when a client signs `Expect`; a pipelined Expect request
-  closing the connection mid-response
-- Requests carrying both `Transfer-Encoding: chunked` and `Content-Length` are normalised or rejected by Netty;
-  check this against signatures over Content-Length
-
-Later chunk (not yet scheduled)
-- Idle, header-read and body-read timeouts (slowloris; a stalled upload holds a handler forever)
-- Request body pieces are 8 KiB (HttpServerCodec maxChunkSize): each costs a copy, a Promise and two thread hops.
-  Revisit once throughput is measured
-- Consider a bounded lingering close after an early response, so slow-network clients read the error before a reset
+Follow-ups from the L0-L1 reviews (2026-12-16); items cleared by the L1 backlog plan are removed
 
 Small test and robustness gaps
-- No test distinguishes ResponseWriter's wait-for-writability from wait-for-write-completion (a small
-  WRITE_BUFFER_WATER_MARK would)
-- RejectedExecutionException handling after NettyServer.close() is untested
-- The backpressure test's writer thread swallows exceptions (diagnostics only)
-- The early-response test relies on Linux returning queued data before reporting a reset
-- 205 Reset Content is not treated as bodiless
-- ConnectionHandler.requestDone's Failure branch fails the body even when fully received (harmless)
+- No test distinguishes ResponseWriter's wait-for-writability from wait-for-write-completion. Kept: with one write in
+  flight, Netty completes the write's promise before it updates writability, so the isWritable check is unobservable
+  (the "writability gate" test passes with it removed); decide whether to drop the check or pull on writability alone
+- The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
+  FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF

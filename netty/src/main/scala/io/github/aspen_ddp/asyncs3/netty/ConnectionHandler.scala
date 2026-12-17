@@ -240,7 +240,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
       case Failure(e) =>
         // Includes a write timeout: the client is not reading, so there is no point lingering.
         log(s"Response failed, closing connection ${ctx.channel().remoteAddress()}: ${Option(e.getCause).getOrElse(e)}")
-        b.fail(new StreamAborted("Request failed", e))
+        if !b.fullyReceived then b.fail(new StreamAborted("Request failed", e))
         closeNow(ctx)
       case Success(false) =>
         // The client asked to close, or the rest of the body is still on the wire so the next request cannot be
