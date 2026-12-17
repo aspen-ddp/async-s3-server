@@ -31,7 +31,7 @@ class ObjectHeadersSuite extends AnyFunSuite:
   test("user metadata of 2048 bytes is accepted, 2049 is MetadataTooLarge"):
     val ok = Headers("x-amz-meta-k" -> "v" * 2047)
     assert(ObjectHeaders.metadata(ok).isRight)
-    assert(ObjectHeaders.metadata(ok.add("x-amz-meta-x", "")) == Left(S3Error.MetadataTooLarge(2049)))
+    assert(ObjectHeaders.metadata(ok.add("x-amz-meta-x", "")) == Left(S3Error.MetadataTooLarge(2049, 2048)))
 
   test("a raw UTF-8 value is kept byte for byte and counted in bytes"):
     val latin1 = new String("Hello World\u00e9".getBytes(UTF_8), ISO_8859_1)

@@ -92,7 +92,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   accessKeyId, contentLength, digests))` (overridable; a synchronous throw counts as a failure). `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
-  failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
+  failures are rendered as themselves, and any failed request's body is cancelled (whoever refused it); any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
@@ -104,7 +104,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   under way). Backends own their `ExecutionContext`, may be called concurrently, are strongly
   consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`
   (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
-  the metadata from the same snapshot as the bytes and picks the range or fails. Listing: keys in UTF-8 byte
+  the metadata from the same snapshot as the bytes and picks the range or fails; a range outside the object is
+  `InvalidRange`. Listing: keys in UTF-8 byte
   order, `after` exclusive, and an `after` containing the delimiter past the prefix skips its whole group (rgw).
   Multipart uploads list by key, then `uploadId` (ids should sort by creation). CompleteMultipartUpload is
   idempotent: a retry after the upload is gone returns the object those parts produced (rgw)

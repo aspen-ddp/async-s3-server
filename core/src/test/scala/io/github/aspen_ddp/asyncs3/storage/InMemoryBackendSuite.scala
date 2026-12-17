@@ -117,3 +117,14 @@ class InMemoryBackendSuite extends AnyFunSuite:
     val info = await(backend.putObject(PutObjectRequest("b1", "k", 0, ByteStream.empty,
       Future.successful(BodyDigests(0, md5, None)), "o")))
     assert(info.lastModified == Instant.parse("2026-12-06T08:09:10.123Z"))
+
+  test("a range select picks outside the object is InvalidRange, not a short body"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val bytes = "abc".getBytes
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+    await(backend.putObject(PutObjectRequest("b1", "k", 3, ByteStream(bytes), Future.successful(BodyDigests(3, md5, None)), "o")))
+    for range <- Seq(ByteRange(1, 3), ByteRange(2, 1), ByteRange(-1, 1)) do
+      Try(await(backend.getObject(GetObjectRequest("b1", "k", _ => Right(Some(range)))))) match
+        case Failure(e: S3Error.InvalidRange) => assert(e.actualObjectSize == 3, range)
+        case other => fail(s"$range: expected InvalidRange, got $other")

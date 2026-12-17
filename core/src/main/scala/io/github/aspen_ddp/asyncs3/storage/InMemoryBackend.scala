@@ -102,6 +102,8 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val obj = stored(request.bucket, request.key)
     request.select(obj.info) match
       case Left(error) => throw error
+      case Right(Some(r)) if r.first < 0 || r.first > r.last || r.last >= obj.info.size =>
+        throw InvalidRange(s"bytes=${r.first}-${r.last}", obj.info.size)
       case Right(range) =>
         val (first, last) = range.fold((0L, obj.info.size - 1))(r => (r.first, r.last))
         ObjectData(obj.info, range, ChunkStream(obj.chunks, first, last))

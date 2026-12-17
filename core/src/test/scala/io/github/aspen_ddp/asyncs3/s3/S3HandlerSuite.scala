@@ -211,3 +211,20 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     val (r, out) = unsignedTrailer("AAAAAAAAAAA=")
     assert(r.status == 400)
     assert(code(out.getBytes(UTF_8)).contains("BadDigest"))
+
+  /** A body that records whether it was cancelled. */
+  private class Recording extends ByteStream:
+    @volatile var cancelled = false
+    def read(): Future[Option[java.nio.ByteBuffer]] = Future.successful(None)
+    def cancel(): Unit = cancelled = true
+
+  test("a request refused before or by dispatch has its body cancelled"):
+    val unsigned = Recording()
+    assert(send(default, HttpRequest("PUT", "/b/k", "", Headers("Host" -> "x"), unsigned))._1.status == 403)
+    val badDigest = Recording()
+    assert(send(default, signed("PUT", "/b/k", body = badDigest, headers = Headers("Content-MD5" -> "bad")))._1.status == 400)
+    val badKey = Recording()
+    assert(send(default, signed("PUT", "/b/" + "k" * 1025, body = badKey))._1.status == 400)
+    val unimplemented = Recording()
+    assert(send(default, signed("POST", "/b/k", "uploads", body = unimplemented))._1.status == 501)
+    assert(Seq(unsigned, badDigest, badKey, unimplemented).forall(_.cancelled))

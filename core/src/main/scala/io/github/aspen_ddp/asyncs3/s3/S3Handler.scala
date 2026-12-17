@@ -52,6 +52,9 @@ class S3Handler(
             val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
             dispatch(s3Request, RequestContext(requestId, auth.accessKeyId, length, body.digests))
     result
+      // A refused request's body is not wanted any more, whoever refused it (cancel is idempotent and harmless
+      // after the end of the body).
+      .andThen { case scala.util.Failure(_) => request.body.cancel() }
       .recover:
         case error: S3Error => errorResponse(error, request, requestId, hostId)
         case NonFatal(e) =>

@@ -22,7 +22,7 @@ object ObjectHeaders:
         val key = name.substring(MetaPrefix.length)
         user(key) = user.get(key).fold(v)(_ + "," + v)
     val size = user.iterator.map((k, v) => k.length + v.length).sum
-    if size > MaxUserMetadataBytes then Left(S3Error.MetadataTooLarge(size))
+    if size > MaxUserMetadataBytes then Left(S3Error.MetadataTooLarge(size, MaxUserMetadataBytes))
     else
       Right(ObjectMetadata(
         contentType = headers.get("Content-Type"),

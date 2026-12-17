@@ -116,7 +116,7 @@ object S3Error:
 
   final case class MetadataTooLarge(
     size: Long,
-    maxSizeAllowed: Long = 2048,
+    maxSizeAllowed: Long,
     message: String = "Your metadata headers exceed the maximum allowed metadata size.")
       extends S3Error("MetadataTooLarge", 400, message):
     override def extraFields = Seq("Size" -> size.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)

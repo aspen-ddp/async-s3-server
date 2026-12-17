@@ -100,7 +100,8 @@ final case class CopyObjectRequest(
   precondition: Option[WritePrecondition] = None)
 
 /** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
-  * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it.
+  * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it. A
+  * range not within the object (`0 <= first <= last < size`) fails `InvalidRange` rather than serving a short body.
   */
 final case class GetObjectRequest(
   bucket: String,

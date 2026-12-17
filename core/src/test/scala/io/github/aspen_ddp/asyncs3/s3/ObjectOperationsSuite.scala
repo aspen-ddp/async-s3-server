@@ -1,12 +1,12 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.auth.{SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
-import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
@@ -24,9 +24,18 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
 
-  private def put(h: S3Handler, key: String, body: Array[Byte], headers: Headers = Headers.empty): (HttpResponse, Array[Byte]) =
-    send(h, signed("PUT", s"/bkt1/$key", payload = SigV4.sha256Hex(body), body = ByteStream(body),
+  private def put(h: S3Handler, key: String, body: Array[Byte], headers: Headers = Headers.empty,
+    stream: Option[ByteStream] = None): (HttpResponse, Array[Byte]) =
+    send(h, signed("PUT", s"/bkt1/$key", payload = SigV4.sha256Hex(body), body = stream.getOrElse(ByteStream(body)),
       headers = headers.add("Content-Length", body.length.toString)))
+
+  /** A body yielding `bytes` that records whether it was cancelled. */
+  private class Recording(bytes: Array[Byte] = Array.emptyByteArray) extends ByteStream:
+    private val inner = ByteStream(bytes)
+    val reads = AtomicInteger()
+    @volatile var cancelled = false
+    def read() = { reads.incrementAndGet(); inner.read() }
+    def cancel() = { cancelled = true; inner.cancel() }
 
   private def get(h: S3Handler, key: String, headers: Headers = Headers.empty, query: String = "",
     method: String = "GET"): (HttpResponse, Array[Byte]) =
@@ -134,24 +143,23 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   test("PUT without Content-Length is 411; over 5 GiB is EntityTooLarge; neither reads the body"):
     val h = handler()
-    val reads = AtomicInteger()
-    def counting = new ByteStream:
-      def read() = { reads.incrementAndGet(); Future.successful(None) }
-      def cancel() = ()
-    val (r1, b1) = send(h, signed("PUT", "/bkt1/k", body = counting))
+    val (s1, s2) = (Recording(), Recording())
+    val (r1, b1) = send(h, signed("PUT", "/bkt1/k", body = s1))
     assert(r1.status == 411 && code(b1).contains("MissingContentLength"))
-    val (r2, b2) = send(h, signed("PUT", "/bkt1/k", body = counting,
+    val (r2, b2) = send(h, signed("PUT", "/bkt1/k", body = s2,
       headers = Headers("Content-Length" -> ((5L << 30) + 1).toString)))
     assert(r2.status == 400 && code(b2).contains("EntityTooLarge"))
-    assert(reads.get == 0)
+    assert(Seq(s1, s2).forall(s => s.reads.get == 0 && s.cancelled))
 
   test("later-phase PUT and DELETE headers are NotImplemented and store nothing"):
     val h = handler()
     for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-tagging" -> "a=b",
         "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x",
         "If-None-Match" -> "*", "If-Match" -> "\"abc\"", "If-None-Match" -> "\"abc\"") do
-      val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs))
+      val stream = Recording("x".getBytes(UTF_8))
+      val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs), Some(stream))
       assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
+      assert(stream.cancelled, hs)
     assert(get(h, "k")._1.status == 404)
     assert(get(h, "k", Headers("If-Match" -> "\"abc\""), method = "DELETE")._1.status == 501)
 
@@ -162,10 +170,39 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   test("too much user metadata is MetadataTooLarge"):
     val h = handler()
-    val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> "v" * 2048))
+    val stream = Recording("x".getBytes(UTF_8))
+    val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> "v" * 2048), Some(stream))
     assert(r.status == 400 && code(body).contains("MetadataTooLarge"))
+    assert(stream.cancelled)
 
   test("aws-chunked is not stored as a Content-Encoding"):
     val h = handler()
     put(h, "k", "x".getBytes(UTF_8), Headers("Content-Encoding" -> "aws-chunked,gzip"))
     assert(get(h, "k")._1.headers.get("Content-Encoding").contains("gzip"))
+
+  test("raw UTF-8 metadata round-trips byte for byte, and the limit counts its bytes"):
+    val h = handler()
+    val value = new String("Hello World\u00e9".getBytes(UTF_8), ISO_8859_1)
+    put(h, "foo", "bar".getBytes(UTF_8), Headers("x-amz-meta-meta1" -> value))
+    assert(get(h, "foo")._1.headers.get("x-amz-meta-meta1").contains(value))
+    val e = new String("\u00e9".getBytes(UTF_8), ISO_8859_1) // 2 bytes
+    assert(put(h, "ok", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> (e * 1023 + "v")))._1.status == 200) // 1 + 2047
+    assert(put(h, "big", "x".getBytes(UTF_8), Headers("x-amz-meta-k" -> e * 1024))._1.status == 400) // 1 + 2048
+
+  test("a signed aws-chunked PUT with a trailing checksum: decoded length, no stored aws-chunked, checksum answered"):
+    val h = handler()
+    val data = Array.tabulate(200000)(i => (i % 251).toByte)
+    val crc = ChecksumAlgorithm.CRC32C.encode({ val d = ChecksumAlgorithm.CRC32C.newDigest(); d.update(ByteBuffer.wrap(data)); d.result() })
+    val headers = Headers("Host" -> "x", "Content-Encoding" -> "aws-chunked",
+      "x-amz-decoded-content-length" -> data.length.toString, "x-amz-trailer" -> "x-amz-checksum-crc32c")
+    val r = TestSigner.sign(HttpRequest("PUT", "/bkt1/chunked", "", headers, ByteStream.empty), Creds, "us-east-1",
+      clock.instant(), "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER")
+    val body = TestSigner.awsChunked(data.grouped(65536).toSeq, Some(TestSigner.chunkSigning(r, Creds, "us-east-1")),
+      Some("x-amz-checksum-crc32c" -> crc))
+    val (p, pBody) = send(h, r.copy(headers = r.headers.add("Content-Length", body.length.toString), body = ByteStream(body)))
+    assert(p.status == 200, new String(pBody, UTF_8))
+    assert(p.headers.get("x-amz-checksum-crc32c").contains(crc))
+    val (g, got) = get(h, "chunked", Headers("x-amz-checksum-mode" -> "ENABLED"))
+    assert(got.sameElements(data) && g.contentLength.contains(data.length.toLong))
+    assert(!g.headers.contains("Content-Encoding"))
+    assert(g.headers.get("x-amz-checksum-crc32c").contains(crc))
