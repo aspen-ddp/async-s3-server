@@ -1,0 +1,97 @@
+"""Tests for report.py: python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'"""
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+
+from report import Report, compare, format_report, main, node_id, parse_junit
+
+MOD = "s3tests.functional.test_s3"
+
+
+def junit(*cases):
+    """A JUnit file body; each case is (name, child) with child None, 'failure', 'error' or 'skipped'."""
+    body = "".join(
+        f'<testcase classname="{MOD}" name="{name}" time="0.1">'
+        + (f'<{child} message="m">trace</{child}>' if child else "")
+        + "</testcase>"
+        for name, child in cases)
+    return f'<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest">{body}</testsuite></testsuites>'
+
+
+def nid(name):
+    return f"s3tests/functional/test_s3.py::{name}"
+
+
+class ReportTest(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def write(self, name, text):
+        path = os.path.join(self.dir.name, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = main(list(argv))
+        return status, out.getvalue()
+
+    def test_node_id(self):
+        self.assertEqual(node_id(MOD, "test_x"), "s3tests/functional/test_s3.py::test_x")
+        self.assertEqual(node_id(MOD, "test_x[a]"), "s3tests/functional/test_s3.py::test_x[a]")
+
+    def test_only_a_case_without_failure_error_or_skipped_passes(self):
+        path = self.write("j.xml", junit(("ok", None), ("f", "failure"), ("e", "error"), ("s", "skipped")))
+        self.assertEqual(parse_junit(path), {nid("ok"): True, nid("f"): False, nid("e"): False, nid("s"): False})
+
+    def test_a_teardown_error_entry_makes_the_test_not_passed(self):
+        for cases in ([("t", None), ("t", "error")], [("t", "error"), ("t", None)]):
+            path = self.write("j.xml", junit(*cases))
+            self.assertEqual(parse_junit(path), {nid("t"): False}, cases)
+
+    def test_a_failing_or_missing_pass_listed_test_is_a_regression(self):
+        results = {nid("a"): True, nid("b"): False}
+        report = compare(results, {nid("a"), nid("b"), nid("gone")})
+        self.assertEqual(report, Report(passed=1, total=2, regressions=[nid("b"), nid("gone")], newly_passing=[]))
+        path = self.write("j.xml", junit(("a", None), ("b", "failure")))
+        plist = self.write("pass.txt", f"{nid('a')}\n{nid('b')}\n{nid('gone')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist)
+        self.assertEqual(status, 1)
+        self.assertIn("regressions: 2", out)
+        self.assertIn(nid("gone"), out)
+
+    def test_a_passing_test_not_in_the_pass_list_is_newly_passing(self):
+        path = self.write("j.xml", junit(("a", None), ("b", None)))
+        plist = self.write("pass.txt", f"{nid('a')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist)
+        self.assertEqual(status, 0)
+        self.assertIn("regressions: 0", out)
+        self.assertIn("newly passing: 1", out)
+        self.assertIn(nid("b"), out)
+        self.assertIn("run with --update to add them to the pass list", out)
+
+    def test_update_writes_the_sorted_passed_ids(self):
+        path = self.write("j.xml", junit(("z", None), ("a", None), ("f", "failure")))
+        plist = self.write("pass.txt", "")
+        status, _ = self.run_main("--junit", path, "--pass-list", plist, "--update")
+        self.assertEqual(status, 0)
+        with open(plist) as f:
+            self.assertEqual(f.read(), f"{nid('a')}\n{nid('z')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist)
+        self.assertEqual(status, 0)
+        self.assertIn("regressions: 0", out)
+        self.assertIn("newly passing: 0", out)
+        self.assertIn("s3-tests: 2 passed of 3 (66.7%)", out)
+
+    def test_an_empty_run_reports_zero_percent(self):
+        self.assertTrue(format_report(Report(0, 0, [], [])).startswith("s3-tests: 0 passed of 0 (0.0%)"))
+
+
+if __name__ == "__main__":
+    unittest.main()
