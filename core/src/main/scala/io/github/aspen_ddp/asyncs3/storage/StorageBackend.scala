@@ -251,7 +251,10 @@ trait StorageBackend:
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
-  /** One result per identifier, in order. A missing bucket fails the whole call with `NoSuchBucket`. */
+  /** One result per identifier, in order; a repeated identifier gets one result per mention. A missing bucket
+    * fails the whole call with `NoSuchBucket`. A Phase 1 backend refuses any identifier with a `versionId` by
+    * failing the whole call with `NotImplemented`, before deleting anything.
+    */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]
 

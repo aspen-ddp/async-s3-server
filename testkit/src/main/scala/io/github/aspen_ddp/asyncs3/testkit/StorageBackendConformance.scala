@@ -224,6 +224,28 @@ abstract class StorageBackendConformance extends AnyFunSuite:
     failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
     assert(await(backend.deleteObject(DeleteObjectRequest(b, "k"))) == DeleteResult())
 
+  test("deleteObjects removes the listed keys and answers one result per identifier, in order"):
+    val b = newBucket()
+    keys(b, "a", "b", "c")
+    val ids = Vector(ObjectIdentifier("c"), ObjectIdentifier("missing"), ObjectIdentifier("a"))
+    val results = await(backend.deleteObjects(DeleteObjectsRequest(b, ids)))
+    assert(results == ids.map(_ -> Right(DeleteResult())))
+    assert(names(list(b)) == Vector("b"))
+
+  test("deleteObjects answers a repeated key once per mention"):
+    val b = newBucket()
+    keys(b, "a")
+    val ids = Vector(ObjectIdentifier("a"), ObjectIdentifier("a"))
+    assert(await(backend.deleteObjects(DeleteObjectsRequest(b, ids))) == ids.map(_ -> Right(DeleteResult())))
+    assert(names(list(b)).isEmpty)
+
+  test("deleteObjects of no identifiers answers nothing; of a missing bucket fails NoSuchBucket"):
+    val b = newBucket()
+    assert(await(backend.deleteObjects(DeleteObjectsRequest(b, Vector.empty))).isEmpty)
+    failure[S3Error.NoSuchBucket](backend.deleteObjects(DeleteObjectsRequest(uniqueBucket(), Vector.empty)))
+    failure[S3Error.NoSuchBucket](
+      backend.deleteObjects(DeleteObjectsRequest(uniqueBucket(), Vector(ObjectIdentifier("a")))))
+
   test("deleteBucket of a bucket holding an object fails BucketNotEmpty"):
     val b = newBucket()
     putBytes(b, "k", "x".getBytes(UTF_8))

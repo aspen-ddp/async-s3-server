@@ -54,13 +54,12 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     assert(runs.get > 0)
 
-  test("batch delete and multipart operations are NotImplemented until their chunks"):
+  test("multipart operations are NotImplemented until their chunk"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     val digests = Future.never: Future[BodyDigests]
     val partBody = Recording()
     val calls: Seq[Future[?]] = Seq(
-      backend.deleteObjects(DeleteObjectsRequest("b1", Vector(ObjectIdentifier("k")))),
       backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")),
       backend.uploadPart(UploadPartRequest("b1", "k", "u", 1, 0, partBody, digests)),
       backend.completeMultipartUpload(CompleteUploadRequest("b1", "k", "u", Vector.empty)),
@@ -88,6 +87,18 @@ class InMemoryBackendSuite extends AnyFunSuite:
         case Failure(_: S3Error.NotImplemented) => ()
         case other => fail(s"expected NotImplemented, got $other")
     assert(body.cancelled)
+
+  test("deleteObjects with a versionId is NotImplemented and deletes nothing"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(Array.emptyByteArray)
+    await(backend.putObject(PutObjectRequest("b1", "a", 0, ByteStream.empty,
+      Future.successful(BodyDigests(0, md5, None)), "o")))
+    val ids = Vector(ObjectIdentifier("a"), ObjectIdentifier("a", Some("v1")))
+    Try(await(backend.deleteObjects(DeleteObjectsRequest("b1", ids)))) match
+      case Failure(_: S3Error.NotImplemented) => ()
+      case other => fail(s"expected NotImplemented, got $other")
+    assert(await(backend.headObject(HeadObjectRequest("b1", "a"))).key == "a")
 
   test("a PUT whose digests disagree with its length is IncompleteBody"):
     val backend = InMemoryBackend()

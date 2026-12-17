@@ -118,7 +118,12 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     DeleteResult()
 
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
-    notImplemented("DeleteObjects")
+    locked:
+      val objects = bucket(request.bucket).objects
+      request.objects.foreach(id => refuseVersion(id.versionId))
+      request.objects.map: id =>
+        objects.remove(id.key)
+        id -> Right(DeleteResult())
 
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
     val ListObjectsRequest(name, prefix, delimiter, after, maxKeys) = request
