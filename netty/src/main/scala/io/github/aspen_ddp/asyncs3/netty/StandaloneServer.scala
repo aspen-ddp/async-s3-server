@@ -1,0 +1,74 @@
+package io.github.aspen_ddp.asyncs3.netty
+
+import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials}
+import io.github.aspen_ddp.asyncs3.s3.{S3Config, S3Handler}
+import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import java.io.PrintStream
+import java.util.concurrent.CountDownLatch
+import scala.annotation.tailrec
+import scala.concurrent.ExecutionContext
+
+/** The standalone server's settings: where to listen, the region it signs for, and the accepted keys. */
+final case class StandaloneConfig(
+  host: String = "127.0.0.1",
+  port: Int = 9000,
+  region: String = "us-east-1",
+  credentials: Seq[Credentials])
+
+/** An S3 server over [[InMemoryBackend]], for tests and smoke scripts: the data lives in memory and is lost on exit.
+  *
+  * {{{
+  * StandaloneServer [--host H] [--port N] [--region R] --key ACCESS:SECRET [--key ACCESS:SECRET ...]
+  * }}}
+  *
+  * Once listening it prints `listening on <host>:<port>` (the bound port, so `--port 0` picks a free one) and serves
+  * until the JVM exits. Secrets given with `--key` are visible in the process list.
+  */
+object StandaloneServer:
+
+  val Usage: String =
+    "usage: StandaloneServer [--host H] [--port N] [--region R] --key ACCESS:SECRET [--key ACCESS:SECRET ...]"
+
+  def parseArgs(args: Seq[String]): Either[String, StandaloneConfig] =
+    @tailrec
+    def loop(rest: List[String], config: StandaloneConfig): Either[String, StandaloneConfig] =
+      rest match
+        case Nil =>
+          if config.credentials.isEmpty then Left("at least one --key ACCESS:SECRET is required") else Right(config)
+        case flag :: Nil if flag.startsWith("--") => Left(s"$flag needs a value")
+        case "--host" :: host :: tail => loop(tail, config.copy(host = host))
+        case "--region" :: region :: tail => loop(tail, config.copy(region = region))
+        case "--port" :: port :: tail =>
+          port.toIntOption match
+            case Some(p) if p >= 0 && p <= 65535 => loop(tail, config.copy(port = p))
+            case Some(_) => Left(s"--port $port is out of range 0..65535")
+            case None => Left(s"--port needs a number, not '$port'")
+        case "--key" :: key :: tail =>
+          key.indexOf(':') match
+            case -1 => Left(s"--key $key is not ACCESS:SECRET")
+            case 0 => Left("--key has an empty access key id")
+            case i =>
+              loop(tail, config.copy(credentials = config.credentials :+ Credentials(key.take(i), key.drop(i + 1))))
+        case other :: _ => Left(s"unknown argument $other")
+    loop(args.toList, StandaloneConfig(credentials = Nil))
+
+  /** Parses `args` and starts serving; on success prints the `listening on` line to `out`. */
+  def launch(args: Seq[String], out: PrintStream)(using ExecutionContext): Either[String, NettyServer] =
+    parseArgs(args).map: config =>
+      val handler = S3Handler(S3Config(config.region), CredentialProvider.static(config.credentials*), InMemoryBackend())
+      val server = NettyServer.start(handler, NettyServerConfig(host = config.host, port = config.port))
+      out.println(s"listening on ${config.host}:${server.port}")
+      out.flush()
+      server
+
+  def main(args: Array[String]): Unit =
+    given ExecutionContext = ExecutionContext.global
+    launch(args.toSeq, System.out) match
+      case Left(error) =>
+        System.err.println(error)
+        System.err.println(Usage)
+        sys.exit(2)
+      case Right(server) =>
+        val stopped = CountDownLatch(1)
+        Runtime.getRuntime.addShutdownHook(Thread(() => server.close()))
+        stopped.await() // serve until the JVM exits

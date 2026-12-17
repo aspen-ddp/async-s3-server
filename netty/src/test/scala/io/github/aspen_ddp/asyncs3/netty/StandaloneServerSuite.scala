@@ -1,0 +1,89 @@
+package io.github.aspen_ddp.asyncs3.netty
+
+import io.github.aspen_ddp.asyncs3.auth.{Credentials, TestSigner}
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest}
+import java.io.{ByteArrayOutputStream, PrintStream}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.time.Instant
+import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.ExecutionContext
+
+class StandaloneServerSuite extends AnyFunSuite:
+
+  given ExecutionContext = ExecutionContext.global
+
+  import StandaloneServer.parseArgs
+
+  test("defaults with one key"):
+    assert(parseArgs(Seq("--key", "a:b")) ==
+      Right(StandaloneConfig("127.0.0.1", 9000, "us-east-1", Seq(Credentials("a", "b")))))
+
+  test("every flag, two keys in order, a secret holding / + = and :"):
+    val args = Seq("--host", "0.0.0.0", "--port", "8000", "--region", "eu-west-1",
+      "--key", "testid:h7Gh/xu+BL=Q:x", "--key", "alt:s2")
+    assert(parseArgs(args) == Right(StandaloneConfig("0.0.0.0", 8000, "eu-west-1",
+      Seq(Credentials("testid", "h7Gh/xu+BL=Q:x"), Credentials("alt", "s2")))))
+
+  private def refused(args: Seq[String], mentions: String): Unit =
+    parseArgs(args) match
+      case Left(message) => assert(message.contains(mentions), message)
+      case Right(config) => fail(s"$args parsed as $config")
+
+  test("no key is refused"):
+    refused(Seq("--port", "1"), "--key")
+
+  test("a key without a colon is refused"):
+    refused(Seq("--key", "nocolon"), "nocolon")
+
+  test("a key with an empty access key id is refused"):
+    refused(Seq("--key", ":secret"), "access key")
+
+  test("a port out of range is refused"):
+    refused(Seq("--key", "a:b", "--port", "70000"), "70000")
+
+  test("a port that is not a number is refused"):
+    refused(Seq("--key", "a:b", "--port", "x"), "--port")
+
+  test("a flag missing its value is refused"):
+    refused(Seq("--key", "a:b", "--port"), "--port")
+
+  test("an unknown flag is refused"):
+    refused(Seq("--key", "a:b", "--bogus"), "--bogus")
+
+  private def signed(method: String, path: String, creds: Credentials, body: String = ""): String =
+    val headers = if method == "PUT" then Seq("Content-Length" -> body.length.toString) else Nil
+    val r = TestSigner.sign(HttpRequest(method, path, "", Headers(("Host" -> "x") +: headers*), ByteStream.empty),
+      creds, "us-east-1", Instant.now())
+    r.headers.entries.map((n, v) => s"$n: $v\r\n").mkString(s"$method $path HTTP/1.1\r\n", "", "\r\n") + body
+
+  test("launch serves S3 with the given key and prints the bound port"):
+    val out = ByteArrayOutputStream()
+    val server = StandaloneServer.launch(Seq("--port", "0", "--key", "AK:SK"), PrintStream(out, true, UTF_8)) match
+      case Right(s) => s
+      case Left(e) => fail(e)
+    try
+      val printed = out.toString(UTF_8)
+      val Line = """listening on 127\.0\.0\.1:(\d+)\n""".r
+      printed match
+        case Line(port) => assert(port.toInt == server.port)
+        case other => fail(s"printed: $other")
+      val creds = Credentials("AK", "SK")
+      TestClient.using(server.port): c =>
+        c.send(signed("PUT", "/bkt", creds))
+        val created = c.readResponse()
+        assert(created.status == 200, created.bodyString)
+        c.send(signed("PUT", "/bkt/k", creds, "hello"))
+        val put = c.readResponse()
+        assert(put.status == 200, put.bodyString)
+        c.send(signed("GET", "/bkt/k", creds))
+        val got = c.readResponse()
+        assert(got.status == 200 && got.bodyString == "hello")
+        c.send(signed("GET", "/bkt/k", Credentials("XX", "SK")))
+        val denied = c.readResponse()
+        assert(denied.status == 403 && denied.bodyString.contains("<Code>InvalidAccessKeyId</Code>"), denied.bodyString)
+    finally server.close()
+
+  test("launch with bad arguments prints nothing and starts nothing"):
+    val out = ByteArrayOutputStream()
+    assert(StandaloneServer.launch(Seq("--bogus"), PrintStream(out, true, UTF_8)).isLeft)
+    assert(out.size == 0)
