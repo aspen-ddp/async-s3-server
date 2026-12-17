@@ -9,7 +9,6 @@ Follow-ups from L4 (2026-12-16)
 
 Follow-ups from L6 (2026-12-16)
 - AWS computes a CRC64NVME checksum for objects sent without one; we store none
-- `If-Modified-Since` / `If-Unmodified-Since` accept RFC 1123 dates only (not RFC 850 or asctime)
 
 Follow-ups from L7 (2026-12-16)
 - Listing ignores `x-amz-optional-object-attributes` (RestoreStatus)

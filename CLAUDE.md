@@ -150,7 +150,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - Conditions (`Preconditions`, evaluated in the backend's `select`, so on the bytes' snapshot): `If-Match` false →
     `412` (Condition `If-Match`); else, without `If-Match`, `If-Unmodified-Since` false → `412`; then `If-None-Match`
     matching → `304`; else, without `If-None-Match`, `If-Modified-Since` not modified → `304`. ETag lists comma-separated,
-    quoted or not, `*` any; RFC 1123 dates only, an unparsable one ignored; compared at whole seconds. Before the range
+    quoted or not, `*` any; dates in any of RFC 9110's three forms (RFC 850 two-digit years within 50 years ahead), an
+    unparsable one ignored; compared at whole seconds. Before the range
   - `Range` (`RangeRequest`): one `bytes=first-[last]` or `bytes=-n`; anything else (several ranges, `last < first`,
     overflow) is ignored. `first >= size`, `-0`, or any range of an empty object → `416 InvalidRange`; `last` clipped;
     `206` with `Content-Range: bytes f-l/size` (HEAD too)

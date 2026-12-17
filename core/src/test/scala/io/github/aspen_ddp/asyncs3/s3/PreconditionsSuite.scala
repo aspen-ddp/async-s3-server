@@ -42,6 +42,22 @@ class PreconditionsSuite extends AnyFunSuite:
   test("412 wins over 304"):
     assert(check("If-Match" -> "\"x\"", "If-None-Match" -> "\"abc\"") == Left(S3Error.PreconditionFailed("If-Match")))
 
+  test("dates in RFC 9110's obsolete RFC 850 and asctime forms are read as the IMF-fixdate form is"):
+    for (at, before) <- Seq(
+        ("Sunday, 06-Dec-26 08:09:10 GMT", "Sunday, 06-Dec-26 08:09:09 GMT"),
+        ("Sun Dec  6 08:09:10 2026", "Sun Dec  6 08:09:09 2026"),
+        ("Sun Dec 06 08:09:10 2026", "Sun Dec 06 08:09:09 2026")) do
+      assert(check("If-Modified-Since" -> at) == Left(NotModified), at)
+      assert(check("If-Modified-Since" -> before) == Right(()), before)
+      assert(check("If-Unmodified-Since" -> before) == Left(S3Error.PreconditionFailed("If-Unmodified-Since")), before)
+
+  test("an RFC 850 two-digit year more than 50 years ahead is the last such year in the past"):
+    assert(Preconditions.parseDate("Sunday, 06-Dec-26 08:09:10 GMT", 2026) == Some(Instant.parse("2026-12-06T08:09:10Z")))
+    assert(Preconditions.parseDate("Thursday, 06-Dec-76 08:09:10 GMT", 2026) == Some(Instant.parse("2076-12-06T08:09:10Z")))
+    assert(Preconditions.parseDate("Monday, 06-Dec-77 08:09:10 GMT", 2026) == Some(Instant.parse("1977-12-06T08:09:10Z")))
+
   test("an unparsable date ignores that condition"):
     assert(check("If-Modified-Since" -> "yesterday") == Right(()))
     assert(check("If-Unmodified-Since" -> "1994-10-29") == Right(()))
+    assert(check("If-Modified-Since" -> "Sunday, 06-Dec-26 08:09:10 PST") == Right(()))
+    assert(check("If-Modified-Since" -> "Sun Dec  6 08:09:10 2026 GMT") == Right(()))
