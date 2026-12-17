@@ -22,14 +22,22 @@ import scala.concurrent.{Future, Promise}
   * `100 Continue` ahead of the `ctx.read()` that asks for the body, unless the response head was already written
   * ([[responseStarted]]) or the client has already started sending the body (RFC 9110 §10.1.1 lets the server omit
   * it then). A handler that answers without reading never invites the upload.
+  *
+  * While a `read()` is pending on the socket, the `bodyRead` timer runs, restarted by every channel read that does
+  * not satisfy it. When it expires the read, and every later one, fails with `StreamAborted("body read timed out")`;
+  * the connection is then closed once the response is done (the body was not fully received, so the response says
+  * `Connection: close`), or at once if the response head was already written. A handler that is slow to call
+  * `read()` is not timed.
   */
-private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinue: Boolean) extends ByteStream:
+private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinue: Boolean, timers: ConnectionTimers)
+    extends ByteStream:
 
   private val queue = new ArrayDeque[ByteBuffer]
   private var lastReceived = false
   private var failure: Throwable | Null = null
   private var pending: Promise[Option[ByteBuffer]] | Null = null
   private var continuePending = expectContinue
+  private var headWritten = false
 
   def read(): Future[Option[ByteBuffer]] =
     val p = Promise[Option[ByteBuffer]]()
@@ -42,7 +50,9 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinu
   def fullyReceived: Boolean = lastReceived
 
   /** Called just before the response head is written: from then on no `100 Continue` may be sent. Event loop only. */
-  def responseStarted(): Unit = continuePending = false
+  def responseStarted(): Unit =
+    continuePending = false
+    headWritten = true
 
   /** Accepts a decoded piece of this request's body and releases it. Event loop only. */
   def offer(content: HttpContent): Unit =
@@ -76,7 +86,10 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinu
         case p => p.failure(cause)
 
   /** Called at the end of each channel read: asks for more if a read is still waiting. Event loop only. */
-  def readComplete(): Unit = if pending != null then ctx.read()
+  def readComplete(): Unit =
+    if pending != null then
+      timers.bodyRead.start(timedOut())
+      ctx.read()
 
   private def doRead(p: Promise[Option[ByteBuffer]]): Unit =
     val firstRead = continuePending
@@ -93,6 +106,7 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinu
       p.success(None)
     else
       pending = p
+      timers.bodyRead.start(timedOut())
       if firstRead then sendContinue()
       ctx.read()
 
@@ -104,8 +118,14 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinu
 
   private def takePending(): Promise[Option[ByteBuffer]] | Null =
     val p = pending
+    if p != null then timers.bodyRead.cancel()
     pending = null
     p
+
+  private def timedOut(): Unit =
+    System.err.println(s"Request body read timed out, closing connection ${ctx.channel().remoteAddress()}")
+    fail(new StreamAborted("body read timed out"))
+    if headWritten then ctx.close()
 
   private def onLoop(rejected: => Unit)(f: => Unit): Unit =
     val loop = ctx.executor()

@@ -11,6 +11,7 @@ import io.netty.handler.codec.http.{
 import io.netty.util.ReferenceCountUtil
 import java.util.ArrayDeque
 import java.util.concurrent.RejectedExecutionException
+import scala.compiletime.uninitialized
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
@@ -22,10 +23,17 @@ import scala.util.{Failure, Success, Try}
   * pipelined requests that arrive early wait in a backlog. All state here is confined to the channel's event loop.
   *
   * Failure handling and connection management follow the rules listed on [[NettyServer]].
+  *
+  * Timeouts ([[ConnectionTimers]], owned here): `idle` runs while no request is in progress and no byte of a new
+  * one has arrived, and closes the connection silently; `header` runs from the first byte of a request until its
+  * head is decoded, and answers `408`. The request body and the response writer run the `bodyRead` and `write`
+  * timers. All timers stop for good once the connection starts closing.
   */
-private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: ExecutionContext)
-    extends ChannelInboundHandlerAdapter:
+private[netty] final class ConnectionHandler(handler: HttpHandler, config: NettyServerConfig)(using
+  ec: ExecutionContext) extends ChannelInboundHandlerAdapter:
   import ConnectionHandler.*
+
+  private var timers: ConnectionTimers = uninitialized
 
   /** Body of the request in flight; null when idle. */
   private var body: RequestBody | Null = null
@@ -36,8 +44,12 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
   /** Set once the connection is being closed: no further request is started. */
   private var closing = false
 
+  override def handlerAdded(ctx: ChannelHandlerContext): Unit =
+    timers = new ConnectionTimers(ctx, config)
+
   override def channelActive(ctx: ChannelHandlerContext): Unit =
     ctx.read()
+    awaitRequest(ctx)
     ctx.fireChannelActive()
 
   override def channelRead(ctx: ChannelHandlerContext, msg: Any): Unit = msg match
@@ -46,11 +58,15 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
 
   // While idle every message starts a request or closes the connection, and a read that yields only part of a
   // request head makes the codec (a ByteToMessageDecoder with auto-read off) ask for more itself.
+  // A read that leaves the connection idle brought part of a request head: the header phase starts.
   override def channelReadComplete(ctx: ChannelHandlerContext): Unit =
     if body != null then body.nn.readComplete()
+    else if !closing && !timers.header.active then
+      timers.idle.cancel()
+      timers.header.start(headerTimedOut(ctx))
 
   override def channelInactive(ctx: ChannelHandlerContext): Unit =
-    closing = true
+    beginClose()
     if body != null then body.nn.fail(new StreamAborted("Connection closed"))
     releaseBacklog()
     ctx.fireChannelInactive()
@@ -61,7 +77,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
 
   override def exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable): Unit =
     log(s"Closing connection ${ctx.channel().remoteAddress()}: $cause")
-    closing = true
+    beginClose()
     if body != null then body.nn.fail(new StreamAborted("Connection failed", cause))
     ctx.close()
 
@@ -75,7 +91,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
           val cause = c.decoderResult().cause()
           ReferenceCountUtil.release(c)
           log(s"Malformed request body, closing connection ${ctx.channel().remoteAddress()}: $cause")
-          closing = true
+          beginClose()
           current.fail(new StreamAborted("Malformed request body", cause))
           ctx.close()
         case c: HttpContent => current.offer(c)
@@ -115,14 +131,35 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
   /** Answers `status` with `Connection: close` and closes, skipping whatever else arrives. Only called while idle. */
   private def rejectWith(ctx: ChannelHandlerContext, status: HttpResponseStatus, reason: String): Unit =
     log(s"Rejecting request from ${ctx.channel().remoteAddress()} with $status: $reason")
-    closing = true
+    beginClose()
     releaseBacklog()
     val response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status)
     response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0).set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
     ctx.writeAndFlush(response).addListener((_: ChannelFuture) => closeGracefully(ctx))
 
+  /** Marks the connection as closing: no further request is started and no timer runs again. */
+  private def beginClose(): Unit =
+    closing = true
+    timers.stopAll()
+
+  /** Idle: waits for the first byte of the next request. */
+  private def awaitRequest(ctx: ChannelHandlerContext): Unit =
+    timers.header.cancel()
+    timers.idle.start(idleTimedOut(ctx))
+
+  private def idleTimedOut(ctx: ChannelHandlerContext): Unit =
+    if body == null && !closing then
+      beginClose()
+      ctx.close()
+
+  private def headerTimedOut(ctx: ChannelHandlerContext): Unit =
+    if body == null && !closing then
+      rejectWith(ctx, HttpResponseStatus.REQUEST_TIMEOUT, s"request head not received within ${config.headerTimeout}")
+
   private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest, target: (String, String)): Unit =
-    val b = new RequestBody(ctx, expectsContinue(r))
+    timers.idle.cancel()
+    timers.header.cancel()
+    val b = new RequestBody(ctx, expectsContinue(r), timers)
     body = b
     val (rawPath, rawQuery) = target
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
@@ -134,11 +171,11 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
         case NonFatal(e) =>
           log(s"Handler failed for ${request.method} ${request.rawPath} from $remote, replying 500: $e")
           HttpResponse(500)
-      .flatMap(response => ResponseWriter.write(ctx, request, response, prepare))
+      .flatMap(response => ResponseWriter.write(ctx, request, response, timers, prepare))
       .recoverWith:
         case f: ResponseWriter.WriteFailed if !f.committed =>
           log(s"Invalid response to ${request.method} ${request.rawPath} from $remote, replying 500: ${f.getCause}")
-          ResponseWriter.write(ctx, request, HttpResponse(500), prepare)
+          ResponseWriter.write(ctx, request, HttpResponse(500), timers, prepare)
       .onComplete: result =>
         try ctx.executor().execute(() => requestDone(ctx, b, result))
         catch case _: RejectedExecutionException => () // the event loop has shut down, taking the channel with it
@@ -148,20 +185,22 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     result match
       case Failure(e) =>
         log(s"Response failed, closing connection ${ctx.channel().remoteAddress()}: ${Option(e.getCause).getOrElse(e)}")
-        closing = true
+        beginClose()
         b.fail(new StreamAborted("Request failed", e))
         ctx.close()
       case Success(false) =>
         // The client asked to close, or the rest of the body is still on the wire so the next request cannot be
         // found. The body is not drained.
-        closing = true
+        beginClose()
         if !b.fullyReceived then b.fail(new StreamAborted("Response sent before the request body was read"))
         releaseBacklog()
         closeGracefully(ctx)
       case Success(true) =>
         body = null
         while !backlog.isEmpty && (body == null || !body.nn.fullyReceived) do dispatch(ctx, backlog.poll())
-        if body == null && !closing then ctx.read()
+        if body == null && !closing then
+          ctx.read()
+          awaitRequest(ctx)
 
   private def releaseBacklog(): Unit =
     while !backlog.isEmpty do ReferenceCountUtil.release(backlog.poll())

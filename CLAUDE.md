@@ -43,6 +43,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, other decode failures `400`; all with `Connection: close`
 - Ambiguous framing (`Transfer-Encoding` with `Content-Length`, or more than one `Content-Length` value, even equal ones) is a decode failure: `400`, `Connection: close`, handler not called. `decoderConfig` pins `useRfc9112TransferEncoding = true` and `allowDuplicateContentLengths = false`, so the system property `io.netty.handler.codec.http.rfc9112TransferEncoding=false` cannot make Netty strip `Content-Length` and pass the request on
 - `Connection: close` from the client, or HTTP/1.0 without keep-alive: close after the response; HTTP/1.0 unknown-length bodies are sent unchunked and ended by close
+- Timeouts (`NettyServerConfig`, defaults 60 s / 30 s / 60 s / 60 s), all in `ConnectionTimers`, owned by `ConnectionHandler`, scheduled on the event loop; each arming has a generation, so a timer firing for an ended phase is ignored, and `stopAll()` cancels them all for good once the connection starts closing:
+  - `idleTimeout`: no request in progress and no byte of a new one → close silently (no response). Bytes left in the codec from a pipelined partial head still count as idle
+  - `headerTimeout`: a deadline from the read that brought a request's first byte until its head is decoded (not extended by more header bytes) → `408`, `Connection: close`
+  - `bodyReadTimeout`: a body `read()` pending on the socket, restarted by each channel read that does not satisfy it → that read and all later ones fail with `StreamAborted("body read timed out")`; the connection closes after the response (which says `Connection: close`), or at once if the response head was already written
+  - `writeTimeout`: armed while a response write is incomplete or the channel unwritable; on expiry, if the outbound buffer's pending bytes have not dropped since it was armed → the write fails, the body is cancelled, the connection closes; otherwise re-armed
+  - A handler slow to respond, or slow to call `read()` on the request body or to yield response body bytes, is never timed
 - Logging is `System.err` for now; a logging library is chosen in a later chunk
 
 ## Build and test

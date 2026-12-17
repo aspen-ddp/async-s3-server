@@ -32,6 +32,11 @@ import scala.util.{Failure, Success, Try}
   * decision. A failed write fails with [[ResponseWriter.WriteFailed]], which tells whether the head had already been
   * handed to the channel.
   *
+  * While response bytes are queued and waiting to be flushed (a write not yet complete, or the channel unwritable),
+  * the connection's `write` timer runs. Each time it expires the bytes still queued are compared with those queued
+  * when it was armed: if fewer, the flush made progress and it is re-armed; if not, the write fails, the body is
+  * cancelled and the connection closed. Time spent waiting for the body's `read()` is not timed.
+  *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
   */
@@ -51,6 +56,7 @@ private[netty] object ResponseWriter:
     ctx: ChannelHandlerContext,
     request: HttpRequest,
     response: HttpResponse,
+    timers: ConnectionTimers,
     prepare: NettyResponse => Boolean)(using ExecutionContext): Future[Boolean] =
     val bodiless = request.method == "HEAD" || neverHasBody(response.status)
     Try(head(bodiless, response)) match
@@ -58,7 +64,7 @@ private[netty] object ResponseWriter:
         cancelQuietly(response.body)
         Future.failed(new WriteFailed(false, e))
       case Success(h) =>
-        val w = new Writer(ctx, bodiless, h, response, prepare)
+        val w = new Writer(ctx, bodiless, h, response, timers, prepare)
         try ctx.executor().execute(() => w.start())
         catch case e: RejectedExecutionException => w.abort(new StreamAborted("Connection closed", e))
         w.result
@@ -95,6 +101,7 @@ private[netty] object ResponseWriter:
     bodiless: Boolean,
     head: DefaultHttpResponse,
     response: HttpResponse,
+    timers: ConnectionTimers,
     prepare: NettyResponse => Boolean)(using ExecutionContext):
     private val promise = Promise[Boolean]()
     private val body = response.body
@@ -125,6 +132,7 @@ private[netty] object ResponseWriter:
     def writabilityChanged(): Unit = guarded:
       if waitingForWritable && !done && ctx.channel().isWritable then
         waitingForWritable = false
+        timers.write.cancel()
         pull()
 
     /** Safe from any thread; used when the event loop can no longer run tasks. */
@@ -157,15 +165,37 @@ private[netty] object ResponseWriter:
             case _ =>
               whenWritten(ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))):
                 if ctx.channel().isWritable then pull()
-                else waitingForWritable = true
+                else
+                  waitingForWritable = true
+                  armWriteTimer()
 
     /** Runs `next` on the event loop once `f` succeeds; fails the write if it does not. */
     private def whenWritten(f: ChannelFuture)(next: => Unit): Unit =
+      armWriteTimer() // before adding the listener, which runs at once if the write already completed
       f.addListener((f: ChannelFuture) =>
+        timers.write.cancel()
         if done then ()
         else if f.isSuccess then guarded(next)
         else if f.isCancelled then finish(Failure(new StreamAborted("Write cancelled")))
         else finish(Failure(f.cause())))
+
+    /** Arms the write timer, remembering how many bytes are queued now. */
+    private def armWriteTimer(): Unit =
+      val queued = queuedBytes
+      timers.write.start(writeTimerExpired(queued))
+
+    private def writeTimerExpired(queuedWhenArmed: Long): Unit =
+      if !done then
+        val queued = queuedBytes
+        if queued < queuedWhenArmed then timers.write.start(writeTimerExpired(queued))
+        else
+          System.err.println(s"Response write timed out, closing connection ${ctx.channel().remoteAddress()}")
+          finish(Failure(new StreamAborted("response write timed out")))
+          ctx.close()
+
+    private def queuedBytes: Long =
+      val b = ctx.channel().unsafe().outboundBuffer()
+      if b == null then 0L else b.totalPendingWriteBytes()
 
     /** Runs `f` on the event loop, failing the write if it throws, since Netty would only log the exception. */
     private def guarded(f: => Unit): Unit =
@@ -176,6 +206,7 @@ private[netty] object ResponseWriter:
       if !done then
         done = true
         waitingForWritable = false
+        timers.write.cancel()
         ctx.channel().closeFuture().removeListener(onClose)
         if ctx.channel().attr(Active).get() eq this then ctx.channel().attr(Active).set(null)
         r match

@@ -10,14 +10,29 @@ import io.netty.handler.codec.http.{HttpDecoderConfig, HttpServerCodec}
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
+import scala.concurrent.duration.*
 
-/** Listener settings. `ioThreads = 0` uses Netty's default number of event-loop threads. */
+/** Listener settings. `ioThreads = 0` uses Netty's default number of event-loop threads.
+  *
+  * Timeouts:
+  *  - `idleTimeout`: a connection with no request in progress and no bytes of a new one is closed silently.
+  *  - `headerTimeout`: a request's head must be complete this long after its first byte arrived, else `408` with
+  *    `Connection: close`.
+  *  - `bodyReadTimeout`: a request-body `read()` that sees no bytes arrive for this long fails with
+  *    `StreamAborted("body read timed out")`, and the connection is closed.
+  *  - `writeTimeout`: a response whose queued bytes make no flush progress for this long is abandoned: its body is
+  *    cancelled and the connection closed.
+  */
 final case class NettyServerConfig(
   host: String = "127.0.0.1",
   port: Int = 0,
   maxInitialLineBytes: Int = 8192,
   maxHeaderBytes: Int = 16384,
-  ioThreads: Int = 0)
+  ioThreads: Int = 0,
+  idleTimeout: FiniteDuration = 60.seconds,
+  headerTimeout: FiniteDuration = 30.seconds,
+  bodyReadTimeout: FiniteDuration = 60.seconds,
+  writeTimeout: FiniteDuration = 60.seconds)
 
 /** An HTTP/1.1 server running an [[HttpHandler]] on Netty.
   *
@@ -49,6 +64,8 @@ final case class NettyServerConfig(
   *  - `Connection: close` from the client, or HTTP/1.0 without `Connection: keep-alive`, closes the connection
   *    after the response (which says `Connection: close`). An HTTP/1.0 response of unknown length is sent without
   *    chunked encoding and ended by closing.
+  *  - Idle connections, slow request heads, stalled uploads and stalled downloads time out as described on
+  *    [[NettyServerConfig]]; a slow handler is never timed.
   */
 final class NettyServer private (channel: Channel, groups: Seq[EventLoopGroup]):
 
@@ -79,7 +96,7 @@ object NettyServer:
           override def initChannel(ch: SocketChannel): Unit =
             ch.pipeline()
               .addLast("http-codec", new HttpServerCodec(decoderConfig(config)))
-              .addLast("connection", new ConnectionHandler(handler)))
+              .addLast("connection", new ConnectionHandler(handler, config)))
       val channel = bootstrap.bind(config.host, config.port).syncUninterruptibly().channel()
       new NettyServer(channel, groups)
     catch
