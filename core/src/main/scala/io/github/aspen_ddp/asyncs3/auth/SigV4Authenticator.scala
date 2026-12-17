@@ -49,6 +49,7 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
     val headers = request.headers
     for
       auth <- headers.get("Authorization").toRight(unauthenticated(request))
+      _ <- queryMechanism(request).map(_ => InvalidArgument(OneMechanism, Some("Authorization" -> auth))).toLeft(())
       parts <- if auth.startsWith(Prefix) then components(auth.substring(Prefix.length))
                else Left(InvalidRequest(UnsupportedMechanism))
       (credential, signedList, signature) = parts
@@ -75,11 +76,17 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
     yield Checked(akid, date, amzDate, signed, signature, payloadHash, uri, query)
 
   private def unauthenticated(request: HttpRequest): S3Error =
+    queryMechanism(request) match
+      case Some(QueryAuth.Presigned) => NotImplemented("Presigned URLs are not implemented")
+      case Some(QueryAuth.SigV2) => InvalidRequest(UnsupportedMechanism)
+      case None => AccessDenied()
+
+  /** The query-string authentication the request carries, if any: presigned SigV4, or SigV2. */
+  private def queryMechanism(request: HttpRequest): Option[QueryAuth] =
     val q = QueryParams.parse(request.rawQuery).getOrElse(QueryParams.empty)
-    if Seq("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature").exists(q.contains) then
-      NotImplemented("Presigned URLs are not implemented")
-    else if q.contains("AWSAccessKeyId") && q.contains("Signature") then InvalidRequest(UnsupportedMechanism)
-    else AccessDenied()
+    if Seq("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature").exists(q.contains) then Some(QueryAuth.Presigned)
+    else if q.contains("AWSAccessKeyId") && q.contains("Signature") then Some(QueryAuth.SigV2)
+    else None
 
   /** `Credential`, `SignedHeaders` and `Signature`, each exactly once, in any order. */
   private def components(rest: String): Either[S3Error, (String, String, String)] =
@@ -148,6 +155,8 @@ object SigV4Authenticator:
 
   private val UnsupportedMechanism =
     "The authorization mechanism you have provided is not supported. Please use AWS4-HMAC-SHA256."
+  private val OneMechanism = "Only one auth mechanism allowed; only the X-Amz-Algorithm query parameter, " +
+    "Signature query string parameter or the Authorization header should be specified"
   private val ThreeComponents =
     "the authorization header requires three components: Credential, SignedHeaders, and Signature."
   private val MalformedCredential =
@@ -157,6 +166,9 @@ object SigV4Authenticator:
     "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER",
     "STREAMING-UNSIGNED-PAYLOAD-TRAILER", "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD",
     "STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER")
+
+  private enum QueryAuth:
+    case Presigned, SigV2
 
   private def isSha256Hex(v: String): Boolean =
     v.length == 64 && v.forall(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))

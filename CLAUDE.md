@@ -47,14 +47,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   S3 does). Errors to `HEAD` keep the status but have no body
 - Authentication (`SigV4Authenticator`, before routing): SigV4 in the `Authorization` header only, service `s3`,
   the handler's region. No `Authorization` → `AccessDenied` (presigned query → `NotImplemented`, SigV2 query →
-  `InvalidRequest`); another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential scope,
+  `InvalidRequest`); `Authorization` together with presigned or SigV2 query parameters → `InvalidArgument` ("Only
+  one auth mechanism allowed", `ArgumentName` `Authorization`); another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential scope,
   wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
   `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
   `RequestTimeTooSkewed`; `x-amz-content-sha256` missing → `InvalidRequest`, not a hash, `UNSIGNED-PAYLOAD` or a
   `STREAMING-*` value → `InvalidArgument`; `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
   `AccessDenied` with `HeadersNotSigned`; then the key lookup (`InvalidAccessKeyId`) and the constant-time
-  signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). All checks but the last two come before
-  the `CredentialProvider` is asked
+  signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). Every check before the key lookup runs
+  without asking the `CredentialProvider`; only the lookup, the signature check and the `STREAMING-*` answer
+  (below) come after it
 - Canonical request: the path and each query name/value are decoded once and re-encoded (as rgw: `~`/`%7E`,
   `%2F`/`/` sign alike; `+` in the query is a space); header values trimmed, inner whitespace collapsed, repeats
   joined by `,`. Header values, like `rawPath`/`rawQuery`, are byte strings, and the canonical request is hashed

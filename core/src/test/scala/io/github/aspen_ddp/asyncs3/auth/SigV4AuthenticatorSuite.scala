@@ -211,3 +211,14 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
       val r = signed(req(headers = Headers("X-Amz-Meta-Id" -> "1")))
       assert(ok(r).accessKeyId == Akid)
     finally java.util.Locale.setDefault(saved)
+
+  test("an Authorization header with presigned or SigV2 query parameters is InvalidArgument"):
+    for q <- Seq("X-Amz-Signature=abc", "X-Amz-Algorithm=AWS4-HMAC-SHA256", "X-Amz-Credential=a",
+      "AWSAccessKeyId=a&Signature=b") do
+      val r = signed(req(query = q))
+      val e = err(r)
+      assert(e.isInstanceOf[S3Error.InvalidArgument], q)
+      assert(e.getMessage.startsWith("Only one auth mechanism allowed"), q)
+      assert(e.extraFields == Seq("ArgumentName" -> "Authorization",
+        "ArgumentValue" -> r.headers.get("Authorization").get), q)
+    assert(ok(signed(req(query = "Signature=b"))).accessKeyId == Akid)
