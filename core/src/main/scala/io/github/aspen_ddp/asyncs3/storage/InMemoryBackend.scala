@@ -57,9 +57,6 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]] = locked:
     buckets.valuesIterator.map(_.info).filter(_.owner == request.owner).toVector
 
-  private def notImplemented(operation: String): Future[Nothing] =
-    Future.failed(NotImplemented(s"$operation is not implemented"))
-
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")
 
@@ -199,10 +196,29 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     bucket(request.bucket).uploads.remove(request.uploadId)
     ()
 
-  def listParts(request: ListPartsRequest): Future[ListPartsResult] = notImplemented("ListParts")
+  def listParts(request: ListPartsRequest): Future[ListPartsResult] = locked:
+    val up = upload(request.bucket, request.key, request.uploadId)
+    val after = request.afterPart.getOrElse(0)
+    val candidates = up.parts.valuesIterator.map(_._1).filter(_.partNumber > after).toVector
+    val page = candidates.take(request.maxParts)
+    ListPartsResult(up.info, page, truncated = request.maxParts > 0 && candidates.size > page.size)
 
-  def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult] =
-    notImplemented("ListMultipartUploads")
+  private val UploadOrder: Ordering[UploadInfo] =
+    Ordering.Tuple2(using Listing.Utf8Order, Ordering.String).on(u => (u.key, u.uploadId))
+
+  def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult] = locked:
+    val ListUploadsRequest(name, prefix, delimiter, afterKey, afterUploadId, maxUploads) = request
+    val sorted = bucket(name).uploads.valuesIterator.map(_.info).toVector.sorted(using UploadOrder)
+    // Past (afterKey, afterUploadId) when both are given; else past every upload of afterKey (Listing's `after`).
+    val (entries, after) = (afterKey, afterUploadId) match
+      case (Some(k), Some(id)) =>
+        val marker = UploadInfo(k, id, java.time.Instant.EPOCH, "")
+        (sorted.filter(u => UploadOrder.gt(u, marker)), None)
+      case _ => (sorted, afterKey)
+    val page = Listing.page(entries.iterator.map(u => u.key -> u), prefix, delimiter, after, maxUploads)
+    val lastId = if !page.truncated then None
+      else page.items.lastOption.collect { case Listed.Entry(_, u) => u.uploadId }
+    ListUploadsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter, lastId)
 
 /** Bytes `first` to `last` (inclusive; `last < first` for none) of `chunks`, as read-only views, one per chunk. */
 private final class ChunkStream(chunks: Vector[Array[Byte]], first: Long, last: Long) extends ByteStream:

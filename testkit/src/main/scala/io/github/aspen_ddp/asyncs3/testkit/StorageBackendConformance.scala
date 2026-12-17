@@ -552,3 +552,85 @@ abstract class StorageBackendConformance extends AnyFunSuite:
     upload(b, "k")
     await(backend.deleteBucket(DeleteBucketRequest(b)))
     failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))
+
+  private def parts(bucket: String, key: String, uploadId: String, afterPart: Option[Int] = None,
+    maxParts: Int = 1000): ListPartsResult =
+    await(backend.listParts(ListPartsRequest(bucket, key, uploadId, afterPart, maxParts)))
+
+  private def uploads(bucket: String, prefix: String = "", delimiter: Option[String] = None,
+    afterKey: Option[String] = None, afterUploadId: Option[String] = None, max: Int = 1000): ListUploadsResult =
+    await(backend.listMultipartUploads(ListUploadsRequest(bucket, prefix, delimiter, afterKey, afterUploadId, max)))
+
+  test("listParts lists parts in number order with their info"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val p3 = part(b, "k", u.uploadId, 3, "c".getBytes(UTF_8))
+    val p1 = part(b, "k", u.uploadId, 1, "a".getBytes(UTF_8))
+    val p2 = part(b, "k", u.uploadId, 2, "b".getBytes(UTF_8))
+    val r = parts(b, "k", u.uploadId)
+    assert(r.parts == Vector(p1, p2, p3) && !r.truncated && r.upload == u)
+
+  test("listParts pages with afterPart and maxParts"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val ps = (1 to 3).map(n => part(b, "k", u.uploadId, n, Array(n.toByte)))
+    val first = parts(b, "k", u.uploadId, maxParts = 2)
+    assert(first.parts == ps.take(2) && first.truncated)
+    val rest = parts(b, "k", u.uploadId, afterPart = Some(2))
+    assert(rest.parts == ps.drop(2) && !rest.truncated)
+    val none = parts(b, "k", u.uploadId, maxParts = 0)
+    assert(none.parts.isEmpty && !none.truncated)
+
+  test("listParts of a missing upload is NoSuchUpload"):
+    val b = newBucket()
+    failure[S3Error.NoSuchUpload](backend.listParts(ListPartsRequest(b, "k", s"missing-${randomHex()}")))
+    failure[S3Error.NoSuchBucket](backend.listParts(ListPartsRequest(uniqueBucket(), "k", "u")))
+
+  test("listMultipartUploads lists by key, then by creation"):
+    val b = newBucket()
+    val b1 = upload(b, "b")
+    val a = upload(b, "a")
+    val b2 = upload(b, "b")
+    val cd = upload(b, "c/d")
+    val done = upload(b, "done")
+    complete(b, "done", done.uploadId, part(b, "done", done.uploadId, 1, "x".getBytes(UTF_8)))
+    val aborted = upload(b, "gone")
+    await(backend.abortMultipartUpload(AbortUploadRequest(b, "gone", aborted.uploadId)))
+    val r = uploads(b)
+    assert(r.uploads == Vector(a, b1, b2, cd) && r.commonPrefixes.isEmpty && !r.truncated)
+    failure[S3Error.NoSuchBucket](backend.listMultipartUploads(ListUploadsRequest(uniqueBucket())))
+
+  test("prefix and delimiter group uploads like keys"):
+    val b = newBucket()
+    val cd = upload(b, "c/d")
+    upload(b, "c/e/f")
+    upload(b, "c/e/g")
+    upload(b, "z")
+    val r = uploads(b, prefix = "c/", delimiter = Some("/"))
+    assert(r.uploads == Vector(cd) && r.commonPrefixes == Vector("c/e/"))
+
+  test("paging with the markers returns every upload once"):
+    val b = newBucket()
+    val all = Seq("a", "b", "b", "c", "c").map(upload(b, _)).sortBy(u => (u.key, u.uploadId))
+    val seen = Vector.newBuilder[UploadInfo]
+    var afterKey: Option[String] = None
+    var afterId: Option[String] = None
+    var more = true
+    var pages = 0
+    while more do
+      val r = uploads(b, afterKey = afterKey, afterUploadId = afterId, max = 2)
+      seen ++= r.uploads
+      more = r.truncated
+      afterKey = r.nextAfterKey
+      afterId = r.nextAfterUploadId
+      pages += 1
+      assert(pages < 10)
+    assert(seen.result() == all.toVector && pages == 3)
+
+  test("an afterKey without afterUploadId skips all of that key's uploads"):
+    val b = newBucket()
+    upload(b, "a")
+    upload(b, "b")
+    upload(b, "b")
+    val c = upload(b, "c")
+    assert(uploads(b, afterKey = Some("b")).uploads == Vector(c))

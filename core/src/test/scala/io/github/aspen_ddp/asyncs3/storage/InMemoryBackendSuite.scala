@@ -54,17 +54,12 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     assert(runs.get > 0)
 
-  test("multipart operations are NotImplemented until their chunk"):
+  test("copyObject is NotImplemented until Phase 2"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
-    val calls: Seq[Future[?]] = Seq(
-      backend.listParts(ListPartsRequest("b1", "k", "u")),
-      backend.listMultipartUploads(ListUploadsRequest("b1")),
-      backend.copyObject(CopyObjectRequest("b1", "k", CopySource("b1", "s"), "o")))
-    for f <- calls do
-      Try(Await.result(f, 5.seconds)) match
-        case Failure(_: S3Error.NotImplemented) => ()
-        case other => fail(s"expected NotImplemented, got $other")
+    Try(Await.result(backend.copyObject(CopyObjectRequest("b1", "k", CopySource("b1", "s"), "o")), 5.seconds)) match
+      case Failure(_: S3Error.NotImplemented) => ()
+      case other => fail(s"expected NotImplemented, got $other")
 
   test("a completion with a precondition is NotImplemented"):
     val backend = InMemoryBackend()
