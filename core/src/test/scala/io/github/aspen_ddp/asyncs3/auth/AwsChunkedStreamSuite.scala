@@ -153,13 +153,41 @@ class AwsChunkedStreamSuite extends AnyFunSuite:
   test("swapped chunks fail"):
     def sig(prev: String, data: String) =
       SigV4.signature(Key, SigV4.chunkStringToSign(AmzDate, Scope, prev, SigV4.sha256Hex(b(data))))
-    val s1 = sig(Seed, "abcd")
-    val s2 = sig(s1, "efgh")
+    val (d1, d2) = ("a" * 8192, "b" * 8192)
+    val s1 = sig(Seed, d1)
+    val s2 = sig(s1, d2)
     val fin = SigV4.signature(Key, SigV4.chunkStringToSign(AmzDate, Scope, s2, SigV4.EmptySha256))
-    val good = b(s"4;chunk-signature=$s1\r\nabcd\r\n4;chunk-signature=$s2\r\nefgh\r\n0;chunk-signature=$fin\r\n\r\n")
-    assertOk(decode(good, decoded = 8), b("abcdefgh"))
-    val swapped = b(s"4;chunk-signature=$s2\r\nefgh\r\n4;chunk-signature=$s1\r\nabcd\r\n0;chunk-signature=$fin\r\n\r\n")
-    assertFails(decode(swapped, decoded = 8))(BadSignature)
+    val good = b(s"2000;chunk-signature=$s1\r\n$d1\r\n2000;chunk-signature=$s2\r\n$d2\r\n0;chunk-signature=$fin\r\n\r\n")
+    assertOk(decode(good, decoded = 16384), b(d1 + d2))
+    val swapped = b(s"2000;chunk-signature=$s2\r\n$d2\r\n2000;chunk-signature=$s1\r\n$d1\r\n0;chunk-signature=$fin\r\n\r\n")
+    assertFails(decode(swapped, decoded = 16384))(BadSignature)
+
+  /** A validly signed body of `data` chunks, then the final chunk. */
+  private def signedChunks(data: Seq[Array[Byte]]): Array[Byte] =
+    val out = new ByteArrayOutputStream()
+    var prev = Seed
+    for d <- data :+ Array.emptyByteArray do
+      prev = SigV4.signature(Key, SigV4.chunkStringToSign(AmzDate, Scope, prev, SigV4.sha256Hex(d)))
+      out.write(b(s"${d.length.toHexString};chunk-signature=$prev\r\n")); out.write(d); out.write(b("\r\n"))
+    out.toByteArray
+
+  test("a signed chunk under 8 KiB that is not the last is InvalidChunkSizeError, at the next chunk's header"):
+    val small = signedChunks(Seq(b("abcd"), Array.fill(9000)('x'.toByte)))
+    val o = decode(small, decoded = 9004)
+    assert(o.data.sameElements(b("abcd")))
+    assertFails(o):
+      case e: S3Error.InvalidChunkSizeError =>
+        e.status == 403 && e.getMessage == "Only the last chunk is allowed to have a size less than 8192 bytes" &&
+          e.extraFields == Seq("Chunk" -> "1", "BadChunkSize" -> "4")
+    val third = signedChunks(Seq(Array.fill(8192)('x'.toByte), b("ab"), b("cd")))
+    assertFails(decode(third, decoded = 8196)):
+      case e: S3Error.InvalidChunkSizeError => e.extraFields == Seq("Chunk" -> "2", "BadChunkSize" -> "2")
+
+  test("signed chunks of 8 KiB and a smaller last one pass; unsigned chunks have no minimum"):
+    val ok = Array.fill(8192)('x'.toByte) ++ b("tail")
+    assertOk(decode(signedChunks(Seq(ok.take(8192), b("tail"))), decoded = ok.length), ok)
+    assertOk(decode(signedChunks(Seq(b("only"))), decoded = 4), b("only"))
+    assertOk(decode(b("2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"), signing = None, decoded = 4), b("abcd"))
 
   test("a wrong final chunk signature"):
     val bad = b(new String(AwsExample, ISO_8859_1).replace(s"0;chunk-signature=$SigFinal", "0;chunk-signature=" + "0" * 64))

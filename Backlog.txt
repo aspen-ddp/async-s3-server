@@ -4,9 +4,6 @@ Small test and robustness gaps
 - The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
   FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF
 
-Follow-ups from L4 (2026-12-16)
-- S3's 8 KiB minimum size for signed non-final chunks (`InvalidChunkSizeError`) is not enforced, as in rgw
-
 Follow-ups from L6 (2026-12-16)
 - AWS computes a CRC64NVME checksum for objects sent without one; we store none
 

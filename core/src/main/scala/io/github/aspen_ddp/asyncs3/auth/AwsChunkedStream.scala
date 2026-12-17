@@ -30,7 +30,9 @@ final case class ChunkSigning(
   * Data is returned as slices of the inner buffers (each limited to its own bytes), never copied. Each chunk's signature is checked when its last
   * byte is consumed, before the slice holding that byte is returned; the final chunk's, and the trailer's, at the
   * end. Earlier slices of a bad chunk have been returned by then, so a handler must read to the end before
-  * committing. Lines are capped at 4096 bytes, the trailer section at 16 lines. The sizes must add up to
+  * committing. Signed data chunks other than the last are at least 8 KiB (`InvalidChunkSizeError`, at the next
+  * chunk's header, as AWS); unsigned ones have no minimum. Lines are capped at 4096 bytes, the trailer section at
+  * 16 lines. The sizes must add up to
   * `decodedLength` (`x-amz-decoded-content-length`). Any failure fails that read and every later one.
   */
 final class AwsChunkedStream(
@@ -47,6 +49,8 @@ final class AwsChunkedStream(
   @volatile private var failure: Option[Throwable] = None
   @volatile private var remaining = 0L // data bytes left in the current chunk
   @volatile private var total = 0L // sum of the chunk sizes so far
+  @volatile private var chunks = 0 // data chunks so far
+  @volatile private var lastSize = 0L // the size of the latest data chunk
   @volatile private var previous = signing.map(_.seedSignature).getOrElse("")
   @volatile private var chunkSignature = ""
   @volatile private var sawCr = false
@@ -154,7 +158,12 @@ final class AwsChunkedStream(
       verifyChunk(SigV4.EmptySha256)
       state = State.Trailer
     else
+      // A signed chunk may be under 8 KiB only if it is the last: known once another data chunk follows it.
+      if signing.isDefined && chunks > 0 && lastSize < MinSignedChunk then
+        throw S3Error.InvalidChunkSizeError(chunks, lastSize)
       if java.lang.Long.compareUnsigned(size, decodedLength - total) > 0 then throw wrongLength
+      chunks += 1
+      lastSize = size
       total += size
       remaining = size
       state = State.Data
@@ -204,6 +213,8 @@ object AwsChunkedStream:
   private val TrailerSignature = "x-amz-trailer-signature"
   private val SignedHeader = "([0-9a-fA-F]{1,16});chunk-signature=([0-9a-fA-F]{64})".r
   private val UnsignedHeader = "([0-9a-fA-F]{1,16})".r
+  /** The least size of a signed chunk other than the last data chunk (AWS's `InvalidChunkSizeError`). */
+  val MinSignedChunk = 8192L
 
   /** A trailer line: its name lowercased and trimmed, and its name and value exactly as sent. */
   private final case class Trailer(name: String, sentName: String, sentValue: String):

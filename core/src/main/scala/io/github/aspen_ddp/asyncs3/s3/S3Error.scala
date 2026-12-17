@@ -83,6 +83,12 @@ object S3Error:
       extends S3Error("InvalidBucketName", 400, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
+  /** A signed `aws-chunked` chunk under 8 KiB that is not the last (`chunk` counts from 1). */
+  final case class InvalidChunkSizeError(chunk: Int, badChunkSize: Long,
+    message: String = "Only the last chunk is allowed to have a size less than 8192 bytes")
+      extends S3Error("InvalidChunkSizeError", 403, message):
+    override def extraFields = Seq("Chunk" -> chunk.toString, "BadChunkSize" -> badChunkSize.toString)
+
   final case class InvalidDigest(message: String = "The Content-MD5 you specified is not valid.")
       extends S3Error("InvalidDigest", 400, message)
 

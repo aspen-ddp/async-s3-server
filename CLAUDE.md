@@ -80,7 +80,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `SignatureDoesNotMatch` (the chunk's or trailer's string to sign). Tolerated: a missing final empty line,
   trailer names in any case, spaces around trailer values. The trailer signature verifies over AWS's canonical
   form (lowercase name, trimmed value) or the lines exactly as sent (as rgw signs them), hashed as ISO-8859-1
-  bytes. Not enforced: S3's 8 KiB minimum chunk size. In `AwsChunkedStream` and `DigestStream`, `cancel()` wins
+  bytes. A signed data chunk under 8 KiB followed by another data chunk → `InvalidChunkSizeError` (403, with
+  `Chunk` and `BadChunkSize`; status from memory of AWS's answer, code and message from client reports; rgw does
+  not check); unsigned chunks have no minimum. In `AwsChunkedStream` and `DigestStream`, `cancel()` wins
   over a pending inner read, and any exception (even a synchronous throw from the inner `read()`) fails that read
   and every later one
 - Body digests (`RequestBody.prepare`, after authentication and routing): `Content-MD5` not canonical Base64 of
