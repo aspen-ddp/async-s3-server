@@ -182,10 +182,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     or V2's `StartAfter`; tokens are already URL-safe.
     Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
 - DeleteObjects (`DeleteObjectsOperation`, `POST /<bucket>?delete`):
-  - The bucket is checked first (`headBucket`, as rgw): a missing one is `NoSuchBucket` whatever the body
+  - The bucket is checked first (`headBucket`, as rgw): a missing one is `NoSuchBucket` whatever the body. Then
+    `Content-MD5`, an `x-amz-checksum-*` header or an `x-amz-trailer` is required, as on AWS (rgw does not):
+    `InvalidRequest` "Missing required header for this request: Content-MD5 OR x-amz-checksum-*"
   - Body at most 8 MiB (`MaxDeleteBytes`; a larger `Content-Length` is refused unread, a longer stream too:
     `MalformedXML`). The whole body is read and `digests` awaited before parsing, so a wrong `Content-MD5`,
-    checksum or payload hash deletes nothing. `Content-MD5`/a checksum is not required (rgw; AWS requires one)
+    checksum or payload hash deletes nothing
   - Whole-request `MalformedXML` (nothing deleted): root not `Delete` (any namespace), no `Object` or more than
     1000, an `Object` without a non-empty `Key`, a `Key` or `VersionId` given twice or holding elements, more than 8000 elements (`MaxElements`, bounding the parse
     tree's memory), bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an

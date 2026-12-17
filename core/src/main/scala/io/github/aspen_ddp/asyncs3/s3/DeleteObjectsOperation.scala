@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{DeleteObjectsRequest, DeleteResult, HeadBucketRequest, ObjectIdentifier,
   StorageBackend}
@@ -20,6 +21,7 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
     for
       // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
       _ <- backend.headBucket(HeadBucketRequest(bucket))
+      _ <- if hasIntegrityHeader(request) then Future.unit else Future.failed(MissingDigest)
       // A body declared too long is refused before any of it is read.
       _ <- if context.contentLength.exists(_ > MaxDeleteBytes) then Future.failed(S3Error.MalformedXML())
         else Future.unit
@@ -42,6 +44,17 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
       S3Handler.xmlResponse(200, render(quiet, entries.zip(outcomes)))
 
 object DeleteObjectsOperation:
+  /** AWS requires `Content-MD5` or a checksum (header, or trailer named by `x-amz-trailer`) on DeleteObjects; rgw
+    * does not.
+    */
+  private def hasIntegrityHeader(request: S3Request): Boolean =
+    val hs = request.http.headers
+    hs.contains("Content-MD5") || hs.contains("x-amz-trailer") ||
+      hs.entries.exists((n, _) => ChecksumAlgorithm.fromHeader(n).isDefined)
+
+  private def MissingDigest = S3Error.InvalidRequest(
+    "Missing required header for this request: Content-MD5 OR x-amz-checksum-*")
+
   /** The most DeleteObjects body read: 1000 keys of 1024 bytes, with room for XML escaping. */
   val MaxDeleteBytes: Long = 8L << 20
   val MaxObjects = 1000

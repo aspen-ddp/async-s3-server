@@ -32,10 +32,21 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
 
   private def exists(h: S3Handler, key: String): Boolean = run(h, "HEAD", path(key))._1.status == 200
 
+  /** Posts a DeleteObjects body with its `Content-MD5`, unless `headers` carry a digest or `digest` is false. */
   private def postBytes(h: S3Handler, bytes: Array[Byte], headers: Headers = Headers.empty,
-    bucket: String = "bkt1", payload: Option[String] = None): (HttpResponse, Array[Byte]) =
+    bucket: String = "bkt1", payload: Option[String] = None, digest: Boolean = true): (HttpResponse, Array[Byte]) =
+    val hasDigest = headers.contains("Content-MD5") || headers.entries.exists((n, _) => n.toLowerCase.startsWith("x-amz-checksum-"))
+    val withDigest = if digest && !hasDigest then headers.add("Content-MD5", md5Of(bytes)) else headers
     send(h, signed("POST", s"/$bucket", "delete", payload = payload.getOrElse(SigV4.sha256Hex(bytes)),
-      body = ByteStream(bytes), headers = headers.add("Content-Length", bytes.length.toString)))
+      body = ByteStream(bytes), headers = withDigest.add("Content-Length", bytes.length.toString)))
+
+  private def crc32Of(xml: String): String =
+    val c = java.util.zip.CRC32()
+    c.update(xml.getBytes(UTF_8))
+    Base64.getEncoder.encodeToString(ByteBuffer.allocate(4).putInt(c.getValue.toInt).array())
+
+  private def md5Of(bytes: Array[Byte]): String =
+    Base64.getEncoder.encodeToString(MessageDigest.getInstance("MD5").digest(bytes))
 
   private def post(h: S3Handler, xml: String, headers: Headers = Headers.empty,
     bucket: String = "bkt1"): (HttpResponse, Array[Byte]) =
@@ -153,7 +164,8 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     put(h, "a")
     val stream = Recorded()
     val (r1, b1) = send(h, signed("POST", "/bkt1", "delete", body = stream,
-      headers = Headers("Content-Length" -> (DeleteObjectsOperation.MaxDeleteBytes + 1).toString)))
+      headers = Headers("Content-Length" -> (DeleteObjectsOperation.MaxDeleteBytes + 1).toString,
+        "Content-MD5" -> "1B2M2Y8AsgTpgAmY7PhCfg==")))
     assert(r1.status == 400 && code(b1).contains("MalformedXML"))
     assert(stream.cancelled && stream.reads.get == 0)
     assert(exists(h, "a"))
@@ -189,6 +201,17 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     val result = ok(postBytes(h, bytes, Headers("Content-MD5" -> md5)))
     assert(keysOf(result, "Deleted") == Vector("a"))
     assert(!exists(h, "a"))
+
+  test("a request with neither Content-MD5 nor a checksum is InvalidRequest and deletes nothing, as on AWS"):
+    val h = handler()
+    put(h, "a")
+    val (r, body) = postBytes(h, doc("a").getBytes(UTF_8), digest = false)
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+    assert(TestXml.child(TestXml.parse(body), "Message")
+      .contains("Missing required header for this request: Content-MD5 OR x-amz-checksum-*"))
+    assert(exists(h, "a"))
+    val crc = ok(postBytes(h, doc("a").getBytes(UTF_8), Headers("x-amz-checksum-crc32" -> crc32Of(doc("a")))))
+    assert(keysOf(crc, "Deleted") == Vector("a"))
 
   test("a missing bucket is NoSuchBucket"):
     val h = handler()
