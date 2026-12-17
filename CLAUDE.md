@@ -27,7 +27,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 ## Netty adapter behavior
 
-- Pipeline: `HttpServerCodec(maxInitialLineBytes, maxHeaderBytes, 8192)`, `HttpServerExpectContinueHandler`, `ConnectionHandler`; no `HttpObjectAggregator`
+- Pipeline: `HttpServerCodec(maxInitialLineBytes, maxHeaderBytes, 8192)`, `ConnectionHandler`; no `HttpObjectAggregator`
 - Child channels run with `AUTO_READ` off; all channel state is touched only on the channel's event loop
 - One request at a time per connection; pipelined requests wait in a backlog until the response before them completes
 - Request bodies are pulled: each `HttpContent` is copied to a heap `ByteBuffer` and released at once; `ctx.read()` only while a body `read()` is pending and nothing is queued
@@ -39,7 +39,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Client disconnect (close or socket error) fails a pending request-body `read()` with `StreamAborted`, and every later read
 - Response sent before the request body was fully received: `Connection: close`, then close; the rest of the body is not drained
 - Handler `Future` fails, handler throws, or its response cannot be sent: `500` with empty body if nothing was sent yet, else close; logged to `System.err`
-- `Expect: 100-continue` is answered with `100` as soon as the request head arrives (deferring it until auth is a later chunk). This is Netty's `HttpServerExpectContinueHandler`: it removes the `Expect` header before the handler sees the request, and a pipelined `Expect` request decoded while a previous response is still streaming makes it write the `100` mid-response, which fails and closes the connection (affects pipelining clients only). To be replaced by our own handling in L3
+- `Expect: 100-continue` on an HTTP/1.1 request: `RequestBody` writes `100 Continue` on the handler's first body `read()`, once, ahead of the `ctx.read()` for the body, and only if no response head was written for the request (nor any body byte received yet). A handler that responds without reading never causes a `100`; its response carries `Connection: close`. The `Expect` header stays in `HttpRequest.headers`. HTTP/1.0 never gets a `100`. Any other `Expect` value gets `417` with `Connection: close`, handler not called
 - Request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, other decode failures `400`; all with `Connection: close`
 - `Connection: close` from the client, or HTTP/1.0 without keep-alive: close after the response; HTTP/1.0 unknown-length bodies are sent unchunked and ended by close
 - Logging is `System.err` for now; a logging library is chosen in a later chunk

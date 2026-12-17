@@ -1,8 +1,10 @@
 package io.github.aspen_ddp.asyncs3.netty
 
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
-import io.netty.channel.ChannelHandlerContext
-import io.netty.handler.codec.http.{HttpContent, LastHttpContent}
+import io.netty.channel.{ChannelFuture, ChannelHandlerContext}
+import io.netty.handler.codec.http.{
+  DefaultFullHttpResponse, HttpContent, HttpResponseStatus, HttpVersion, LastHttpContent
+}
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
 import java.util.concurrent.RejectedExecutionException
@@ -15,13 +17,19 @@ import scala.concurrent.{Future, Promise}
   * and the queue is empty, so an unread body stops the socket from being read. All state is confined to the
   * channel's event loop: `read()` and `cancel()` hop onto it, and the `offer`/`fail`/`readComplete` methods are
   * called by [[ConnectionHandler]] on it.
+  *
+  * With `expectContinue` set (an HTTP/1.1 request with `Expect: 100-continue`), the first `read()` writes
+  * `100 Continue` ahead of the `ctx.read()` that asks for the body, unless the response head was already written
+  * ([[responseStarted]]) or the client has already started sending the body (RFC 9110 §10.1.1 lets the server omit
+  * it then). A handler that answers without reading never invites the upload.
   */
-private[netty] final class RequestBody(ctx: ChannelHandlerContext) extends ByteStream:
+private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinue: Boolean) extends ByteStream:
 
   private val queue = new ArrayDeque[ByteBuffer]
   private var lastReceived = false
   private var failure: Throwable | Null = null
   private var pending: Promise[Option[ByteBuffer]] | Null = null
+  private var continuePending = expectContinue
 
   def read(): Future[Option[ByteBuffer]] =
     val p = Promise[Option[ByteBuffer]]()
@@ -32,6 +40,9 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext) extends ByteS
 
   /** True once the request's `LastHttpContent` has arrived, whether or not it has been read. Event loop only. */
   def fullyReceived: Boolean = lastReceived
+
+  /** Called just before the response head is written: from then on no `100 Continue` may be sent. Event loop only. */
+  def responseStarted(): Unit = continuePending = false
 
   /** Accepts a decoded piece of this request's body and releases it. Event loop only. */
   def offer(content: HttpContent): Unit =
@@ -68,6 +79,8 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext) extends ByteS
   def readComplete(): Unit = if pending != null then ctx.read()
 
   private def doRead(p: Promise[Option[ByteBuffer]]): Unit =
+    val firstRead = continuePending
+    continuePending = false
     if pending != null then
       val e = new IllegalStateException("A read() is already outstanding on this stream")
       fail(e)
@@ -80,7 +93,14 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext) extends ByteS
       p.success(None)
     else
       pending = p
+      if firstRead then sendContinue()
       ctx.read()
+
+  /** Writes `100 Continue`; a failed write closes the connection, which fails the pending read. */
+  private def sendContinue(): Unit =
+    ctx
+      .writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.CONTINUE))
+      .addListener((f: ChannelFuture) => if !f.isSuccess then ctx.close())
 
   private def takePending(): Promise[Option[ByteBuffer]] | Null =
     val p = pending

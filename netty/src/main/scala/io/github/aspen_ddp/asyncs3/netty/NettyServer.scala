@@ -6,7 +6,7 @@ import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 import io.netty.channel.{Channel, ChannelInitializer, ChannelOption, EventLoopGroup, MultiThreadIoEventLoopGroup}
 import io.netty.channel.nio.NioIoHandler
-import io.netty.handler.codec.http.{HttpServerCodec, HttpServerExpectContinueHandler}
+import io.netty.handler.codec.http.HttpServerCodec
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
@@ -35,8 +35,10 @@ final case class NettyServerConfig(
   *  - A handler whose `Future` fails, or that throws, or that returns a response that cannot be sent (an invalid
   *    header), gets a `500` with an empty body if no response byte was sent yet; otherwise (e.g. its body fails
   *    mid-stream) the connection is closed. Failures are logged to `System.err`.
-  *  - `Expect: 100-continue` is answered with `100 Continue` as soon as the request head arrives, by Netty's
-  *    `HttpServerExpectContinueHandler`, which removes the `Expect` header before the handler sees the request.
+  *  - `Expect: 100-continue` on an HTTP/1.1 request is answered with `100 Continue` when the handler first reads
+  *    the body, and only if no response head was written yet: a handler that rejects without reading never invites
+  *    the upload. The `Expect` header reaches the handler. Any other `Expect` value gets `417` with
+  *    `Connection: close`, without calling the handler.
   *  - Responses that never have a body (to HEAD, or 1xx, 204, 304) carry only the handler's own `Content-Length`,
   *    if any; their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
@@ -74,7 +76,6 @@ object NettyServer:
           override def initChannel(ch: SocketChannel): Unit =
             ch.pipeline()
               .addLast("http-codec", new HttpServerCodec(config.maxInitialLineBytes, config.maxHeaderBytes, ChunkBytes))
-              .addLast("expect-continue", new HttpServerExpectContinueHandler())
               .addLast("connection", new ConnectionHandler(handler)))
       val channel = bootstrap.bind(config.host, config.port).syncUninterruptibly().channel()
       new NettyServer(channel, groups)

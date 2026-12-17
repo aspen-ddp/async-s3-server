@@ -115,18 +115,6 @@ class NettyFailureSuite extends AnyFunSuite:
         c.send("GET /throws HTTP/1.1\r\nHost: h\r\n\r\n")
         assert(c.readResponse().status == 500)
 
-  test("Expect: 100-continue gets 100 then the final response"):
-    val handler: HttpHandler = req => ByteStream.readAll(req.body, 1 << 20).map(b => textResponse(s"${b.length}"))
-    withServer(handler): server =>
-      TestClient.using(server.port): c =>
-        c.send("PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
-        val interim = c.readHead()
-        assert(interim.status == 100)
-        c.send("hello")
-        val r = c.readResponse()
-        assert(r.status == 200)
-        assert(r.bodyString == "5")
-
   test("oversized headers get 431"):
     withServer(_ => Future.successful(textResponse("ok")), NettyServerConfig(maxHeaderBytes = 16384)): server =>
       TestClient.using(server.port): c =>

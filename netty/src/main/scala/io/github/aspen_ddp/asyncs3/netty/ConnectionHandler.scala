@@ -44,11 +44,10 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     case o: HttpObject => dispatch(ctx, o)
     case other => ReferenceCountUtil.release(other)
 
+  // While idle every message starts a request or closes the connection, and a read that yields only part of a
+  // request head makes the codec (a ByteToMessageDecoder with auto-read off) ask for more itself.
   override def channelReadComplete(ctx: ChannelHandlerContext): Unit =
     if body != null then body.nn.readComplete()
-    // Idle, yet the read produced no request (HttpServerExpectContinueHandler answered one with 417 and dropped
-    // it): keep reading, or the connection would stall.
-    else if !closing then ctx.read()
 
   override def channelInactive(ctx: ChannelHandlerContext): Unit =
     closing = true
@@ -92,6 +91,10 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
             case None =>
               ReferenceCountUtil.release(r)
               rejectWith(ctx, HttpResponseStatus.BAD_REQUEST, s"invalid request target ${r.uri()}")
+            case Some(_) if unsupportedExpectation(r) =>
+              val expect = r.headers().getAll(HttpHeaderNames.EXPECT).asScala.mkString(", ")
+              ReferenceCountUtil.release(r)
+              rejectWith(ctx, HttpResponseStatus.EXPECTATION_FAILED, s"unsupported Expect: $expect")
             case Some(target) =>
               startRequest(ctx, r, target)
               r match
@@ -119,7 +122,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler)(using ec: Exe
     ctx.writeAndFlush(response).addListener((_: ChannelFuture) => closeGracefully(ctx))
 
   private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest, target: (String, String)): Unit =
-    val b = new RequestBody(ctx)
+    val b = new RequestBody(ctx, expectsContinue(r))
     body = b
     val (rawPath, rawQuery) = target
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
@@ -173,6 +176,7 @@ private[netty] object ConnectionHandler:
     */
   private def connectionPolicy(b: RequestBody, clientKeepAlive: Boolean, http10: Boolean): NettyResponse => Boolean =
     head =>
+      b.responseStarted()
       val h = head.headers()
       // HTTP/1.0 has no chunked encoding: send the body raw and end it by closing.
       val unframed = http10 && HttpUtil.isTransferEncodingChunked(head)
@@ -181,6 +185,19 @@ private[netty] object ConnectionHandler:
       if !keepAlive then h.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
       else if http10 then h.set(HttpHeaderNames.CONNECTION, HttpHeaderValues.KEEP_ALIVE)
       keepAlive
+
+  /** True for an HTTP/1.1 request whose `Expect` headers all say `100-continue` (case-insensitively). HTTP/1.0
+    * requests never get a `100` (RFC 9110 §10.1.1).
+    */
+  private def expectsContinue(r: NettyRequest): Boolean =
+    val values = r.headers().getAll(HttpHeaderNames.EXPECT).asScala
+    r.protocolVersion() != HttpVersion.HTTP_1_0 && values.nonEmpty &&
+      values.forall(_.trim.equalsIgnoreCase(HttpHeaderValues.CONTINUE.toString))
+
+  /** True if the request has an `Expect` header with any value other than `100-continue`: it gets `417`. */
+  private def unsupportedExpectation(r: NettyRequest): Boolean =
+    r.headers().getAll(HttpHeaderNames.EXPECT).asScala
+      .exists(v => !v.trim.equalsIgnoreCase(HttpHeaderValues.CONTINUE.toString))
 
   /** Sends FIN after what was written, then closes. Unread request bytes turn the close into a reset, but the FIN is
     * already ahead of it, so the client reads the response and then EOF rather than an error.
