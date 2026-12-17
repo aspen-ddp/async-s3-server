@@ -40,10 +40,13 @@ class ChecksumAlgorithmSuite extends AnyFunSuite:
   test("names and header names"):
     assert(CRC64NVME.headerName == "x-amz-checksum-crc64nvme")
     assert(fromHeader("X-Amz-Checksum-CRC64NVME") == Some(CRC64NVME))
-    assert(fromHeader("x-amz-checksum-md5") == None)
+    assert(fromHeader("x-amz-checksum-md5") == Some(MD5))
+    assert(fromHeader("x-amz-checksum-sha384") == None)
+    assert(fromName("xxhash128") == Some(XXHASH128))
+    assert(fromName("SHA384") == None)
     assert(fromName("crc32c") == Some(CRC32C))
     assert(fromName("SHA256") == Some(SHA256))
-    assert(fromName("MD5") == None)
+    assert(fromName("MD5") == Some(MD5))
 
   test("parse accepts only Base64 of the digest's length"):
     assert(CRC32.parse("y/Q5Jg==").map(_.toSeq) == Some(Seq(0xcb, 0xf4, 0x39, 0x26).map(_.toByte)))

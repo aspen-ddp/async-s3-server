@@ -87,7 +87,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   16 bytes (unused bits must be zero) → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) →
   `InvalidRequest`; an invalid header value → `BadDigest` (as rgw; AWS does not document it);
   `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.
-  `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256) as the body
+  `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512, MD5, XXHASH64, XXHASH3,
+  XXHASH128; the xxHash ones in `body/XxHash.scala`, no dependency) as the body
   streams and checks them at its end: a mismatch or an invalid trailer value → `BadDigest`.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)

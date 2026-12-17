@@ -87,17 +87,19 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
       (r.headers.get("x-amz-checksum-algorithm"), r.headers.get("x-amz-checksum-type"))
     assert(resolved("x-amz-checksum-algorithm" -> "crc32") == (Some("CRC32"), Some("COMPOSITE")))
     assert(resolved("x-amz-checksum-algorithm" -> "CRC64NVME") == (Some("CRC64NVME"), Some("FULL_OBJECT")))
+    assert(resolved("x-amz-checksum-algorithm" -> "xxhash3") == (Some("XXHASH3"), Some("COMPOSITE")))
     assert(resolved("x-amz-checksum-algorithm" -> "CRC32C", "x-amz-checksum-type" -> "full_object") ==
       (Some("CRC32C"), Some("FULL_OBJECT")))
 
   test("bad checksum headers are InvalidRequest"):
     val h = handler()
     for headers <- Seq(
-        Headers("x-amz-checksum-algorithm" -> "MD5"),
+        Headers("x-amz-checksum-algorithm" -> "SHA384"),
         Headers("x-amz-checksum-algorithm" -> "CRC32", "x-amz-checksum-type" -> "PARTIAL"),
         Headers("x-amz-checksum-type" -> "COMPOSITE"),
         Headers("x-amz-checksum-algorithm" -> "CRC64NVME", "x-amz-checksum-type" -> "COMPOSITE"),
-        Headers("x-amz-checksum-algorithm" -> "SHA256", "x-amz-checksum-type" -> "FULL_OBJECT")) do
+        Headers("x-amz-checksum-algorithm" -> "SHA256", "x-amz-checksum-type" -> "FULL_OBJECT"),
+        Headers("x-amz-checksum-algorithm" -> "MD5", "x-amz-checksum-type" -> "FULL_OBJECT")) do
       val (r, body) = createResponse(h, "k", headers)
       assert(r.status == 400 && code(body).contains("InvalidRequest"), headers)
 

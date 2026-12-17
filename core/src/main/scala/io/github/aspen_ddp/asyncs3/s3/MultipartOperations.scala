@@ -274,7 +274,7 @@ object MultipartOperations:
         case None => Right(None)
         case Some(a) => ChecksumAlgorithm.fromName(a).map(Some(_)).toRight(S3Error.InvalidRequest(
           "Checksum algorithm provided is unsupported. Please try again with any of the valid types: " +
-            "[CRC32, CRC32C, CRC64NVME, SHA1, SHA256]"))
+            ChecksumAlgorithm.values.map(_.name).mkString("[", ", ", "]")))
       parsedKind <- parseChecksumType(headers)
       result <- (alg, parsedKind) match
         case (None, None) => Right(None)

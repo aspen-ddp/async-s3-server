@@ -169,7 +169,7 @@ class DigestStreamSuite extends AnyFunSuite:
       case other => fail(s"expected BadDigest, got $other")
 
   test("prepare: an unknown x-amz-sdk-checksum-algorithm is InvalidRequest"):
-    invalidRequest(prepare("x-amz-sdk-checksum-algorithm" -> "MD5")(),
+    invalidRequest(prepare("x-amz-sdk-checksum-algorithm" -> "SHA384")(),
       "Value for x-amz-sdk-checksum-algorithm header is invalid.")
 
   test("prepare: x-amz-sdk-checksum-algorithm without or unlike the checksum is InvalidRequest"):

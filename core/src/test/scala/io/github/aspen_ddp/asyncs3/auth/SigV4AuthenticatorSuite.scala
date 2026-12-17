@@ -295,8 +295,9 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
 
   test("x-amz-trailer must name one checksum header, and only with a trailer payload"):
     val names = "x-amz-trailer must name one of x-amz-checksum-crc32, x-amz-checksum-crc32c, " +
-      "x-amz-checksum-crc64nvme, x-amz-checksum-sha1, x-amz-checksum-sha256"
-    for t <- Seq(None, Some("x-amz-checksum-md5"), Some("x-amz-checksum-crc32,x-amz-checksum-sha1")) do
+      "x-amz-checksum-crc64nvme, x-amz-checksum-sha1, x-amz-checksum-sha256, x-amz-checksum-sha512, " +
+      "x-amz-checksum-md5, x-amz-checksum-xxhash64, x-amz-checksum-xxhash3, x-amz-checksum-xxhash128"
+    for t <- Seq(None, Some("x-amz-checksum-sha384"), Some("x-amz-checksum-crc32,x-amz-checksum-sha1")) do
       val e = err(streaming("STREAMING-UNSIGNED-PAYLOAD-TRAILER", Some("1"), t))
       assert(e == S3Error.InvalidRequest(names), t)
     val only = "x-amz-trailer is only allowed with a STREAMING-*-TRAILER x-amz-content-sha256"

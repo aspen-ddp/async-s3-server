@@ -21,6 +21,11 @@ enum ChecksumAlgorithm(val name: String, val digestLength: Int):
   case CRC64NVME extends ChecksumAlgorithm("CRC64NVME", 8)
   case SHA1 extends ChecksumAlgorithm("SHA1", 20)
   case SHA256 extends ChecksumAlgorithm("SHA256", 32)
+  case SHA512 extends ChecksumAlgorithm("SHA512", 64)
+  case MD5 extends ChecksumAlgorithm("MD5", 16)
+  case XXHASH64 extends ChecksumAlgorithm("XXHASH64", 8)
+  case XXHASH3 extends ChecksumAlgorithm("XXHASH3", 8)
+  case XXHASH128 extends ChecksumAlgorithm("XXHASH128", 16)
 
   def headerName: String = "x-amz-checksum-" + name.toLowerCase(Locale.ROOT)
 
@@ -30,6 +35,11 @@ enum ChecksumAlgorithm(val name: String, val digestLength: Int):
     case CRC64NVME => new Crc64Nvme
     case SHA1 => ChecksumAlgorithm.messageDigest("SHA-1")
     case SHA256 => ChecksumAlgorithm.messageDigest("SHA-256")
+    case SHA512 => ChecksumAlgorithm.messageDigest("SHA-512")
+    case MD5 => ChecksumAlgorithm.messageDigest("MD5")
+    case XXHASH64 => new XxHash64Digest
+    case XXHASH3 => new Xxh3Digest(wide = false)
+    case XXHASH128 => new Xxh3Digest(wide = true)
 
   /** The digest a Base64 value carries, if it is strict Base64 of exactly `digestLength` bytes. */
   def parse(base64: String): Option[Array[Byte]] =
