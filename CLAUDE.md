@@ -153,7 +153,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     (as UploadPart's, else `InvalidArgument`; with `Range` → `InvalidRequest`) reads one part: the conditions apply,
     then a `206` with `Content-Range` and `x-amz-mp-parts-count` for a multipart object (HEAD reads it through
     `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
-    the count
+    the count. In checksum mode a part shows its own checksum (`ObjectData.partChecksum`) with the object's
+    `x-amz-checksum-type` (s3-tests)
   - DeleteObject `204`, a missing key too; `If-Match` → `NotImplemented`
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
@@ -210,7 +211,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     than 80000 elements, no `Part` or over 10000, a `Part` without `PartNumber` (trimmed digits fitting an `Int`)
     or `ETag`, either given twice or holding elements (`XmlElement.leafText`). `ETag` trimmed, quotes removed; a
     part's `Checksum<ALG>` as sent. Headers: one `x-amz-checksum-<alg>` is the object's checksum (a trailing `-N`
-    removed); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`/`If-None-Match: *` → backend
+    removed); `x-amz-checksum-type` (`COMPOSITE`/`FULL_OBJECT`, any case, else `InvalidRequest`; must be the
+    upload's type, else `InvalidRequest`); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`/`If-None-Match: *` → backend
     precondition (Phase 1 backends: `NotImplemented`)
   - `Multipart.complete` checks, in order: part numbers ascending (`InvalidPartOrder`; a number repeated in a
     row counts once, its last entry winning, as rgw: s3-tests `test_multipart_resend_first_finishes_last`); each part uploaded
@@ -218,10 +220,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     discarded); all but the last at least 5 MiB (`EntityTooSmall` with ProposedSize/MinSizeAllowed);
     `x-amz-mp-object-size` = total (`InvalidRequest`); then the checksum. ETag `hex(md5(part MD5s))-N`. Checksum only
     when the upload has an algorithm: composite = digest of the part digests (shown with `-N`), full object = the
-    parts' CRCs joined (`CrcCombine`); a sent checksum that differs → `BadDigest` (sent for an upload without an
+    parts' CRCs joined (`CrcCombine`, zlib's x^(2^k) table method: a few polynomial products per part); a sent checksum that differs → `BadDigest` (sent for an upload without an
     algorithm → `InvalidRequest`)
   - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
-    returned (rgw). `200` `CompleteMultipartUploadResult`: `Location` (`http://<Host><rawPath>`), `Bucket`, `Key`,
+    returned (rgw), once `x-amz-mp-object-size`, the checksum and the checksum type agree with it
+    (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`http://<Host><rawPath>`), `Bucket`, `Key`,
     quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
   - ListParts (`GET ?uploadId=`): `max-parts` as `max-keys` (`ListOperations.parseCount`, ArgumentName

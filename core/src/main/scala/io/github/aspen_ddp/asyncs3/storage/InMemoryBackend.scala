@@ -18,9 +18,9 @@ import scala.concurrent.{ExecutionContext, Future}
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
 
-  /** `partSizes`: the sizes of a multipart object's parts, in order; empty for a PUT object. */
+  /** `partSizes` and `partChecksums`: a multipart object's parts, in order; empty for a PUT object. */
   private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]],
-    partSizes: Vector[Long] = Vector.empty)
+    partSizes: Vector[Long] = Vector.empty, partChecksums: Vector[Option[Checksum]] = Vector.empty)
 
   private final class Upload(val info: UploadInfo):
     val parts = mutable.TreeMap.empty[Int, (PartInfo, Vector[Array[Byte]])]
@@ -126,7 +126,8 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
               val length = obj.partSizes(n - 1)
               if length == 0 then throw InvalidRange(s"partNumber=$n", size)
               val part = ByteRange(first, first + length - 1)
-              ObjectData(obj.info, Some(part), ChunkStream(obj.chunks, part.first, part.last))
+              ObjectData(obj.info, Some(part), ChunkStream(obj.chunks, part.first, part.last),
+                obj.partChecksums.lift(n - 1).flatten)
 
   def headObject(request: HeadObjectRequest): Future[ObjectInfo] = locked:
     refuseVersion(request.versionId)
@@ -194,15 +195,15 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     b.uploads.get(request.uploadId).filter(_.info.key == request.key) match
       case None =>
         // A retry of a completion that succeeded: the key holds the object these parts produced.
-        val expected = Multipart.etag(Multipart.latestParts(request.parts).map(_.etag))
-        b.objects.get(request.key).map(_.info).filter(i => expected.contains(i.etag))
-          .getOrElse(throw NoSuchUpload(request.uploadId))
+        b.objects.get(request.key).flatMap(o => Multipart.retried(o.info, request)) match
+          case Some(result) => orThrow(result)
+          case None => throw NoSuchUpload(request.uploadId)
       case Some(up) =>
         val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
         val info = ObjectInfo(request.key, c.size, c.etag, now(), up.info.owner, up.info.metadata, c.checksum,
           Some(c.parts.size))
         val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)
-        b.objects(request.key) = StoredObject(info, chunks, c.parts.map(_.size))
+        b.objects(request.key) = StoredObject(info, chunks, c.parts.map(_.size), c.parts.map(_.checksum))
         b.uploads.remove(request.uploadId)
         info
 

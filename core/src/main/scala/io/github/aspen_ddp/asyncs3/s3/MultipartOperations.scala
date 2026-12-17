@@ -84,8 +84,10 @@ final class MultipartOperations(backend: StorageBackend)(using ExecutionContext)
           parts <- parseParts(body)
           checksum <- objectChecksum(headers)
           objectSize <- parseObjectSize(headers)
+          checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize)
+        yield CompleteUploadRequest(bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize,
+          checksumType)
       ).fold(Future.failed, Future.successful)
       info <- backend.completeMultipartUpload(parsed)
     yield
@@ -267,18 +269,13 @@ object MultipartOperations:
     */
   private def checksumConfig(headers: Headers): Either[S3Error, Option[(ChecksumAlgorithm, ChecksumType)]] =
     val algorithm = headers.get("x-amz-checksum-algorithm").map(_.trim)
-    val kind = headers.get("x-amz-checksum-type").map(_.trim.toUpperCase(Locale.ROOT))
     for
       alg <- algorithm match
         case None => Right(None)
         case Some(a) => ChecksumAlgorithm.fromName(a).map(Some(_)).toRight(S3Error.InvalidRequest(
           "Checksum algorithm provided is unsupported. Please try again with any of the valid types: " +
             "[CRC32, CRC32C, CRC64NVME, SHA1, SHA256]"))
-      parsedKind <- kind match
-        case None => Right(None)
-        case Some("COMPOSITE") => Right(Some(ChecksumType.Composite))
-        case Some("FULL_OBJECT") => Right(Some(ChecksumType.FullObject))
-        case Some(_) => Left(S3Error.InvalidRequest("Value for x-amz-checksum-type header is invalid."))
+      parsedKind <- parseChecksumType(headers)
       result <- (alg, parsedKind) match
         case (None, None) => Right(None)
         case (None, Some(_)) => Left(S3Error.InvalidRequest(
@@ -293,6 +290,14 @@ object MultipartOperations:
           else Left(S3Error.InvalidRequest(
             s"The ${a.name} checksum algorithm does not support the ${typeName(resolved)} checksum type."))
     yield result
+
+  /** `x-amz-checksum-type`: `COMPOSITE` or `FULL_OBJECT` in any case, else `InvalidRequest`. */
+  private def parseChecksumType(headers: Headers): Either[S3Error, Option[ChecksumType]] =
+    headers.get("x-amz-checksum-type").map(_.trim.toUpperCase(Locale.ROOT)) match
+      case None => Right(None)
+      case Some("COMPOSITE") => Right(Some(ChecksumType.Composite))
+      case Some("FULL_OBJECT") => Right(Some(ChecksumType.FullObject))
+      case Some(_) => Left(S3Error.InvalidRequest("Value for x-amz-checksum-type header is invalid."))
 
   /** Server-side encryption (SSE-C included) is a later phase. */
   private def refusedPartHeader(headers: Headers): Option[S3Error] =

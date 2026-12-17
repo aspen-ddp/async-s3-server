@@ -677,3 +677,35 @@ abstract class StorageBackendConformance extends AnyFunSuite:
     assert(info.partsCount.contains(1) && info.etag == Multipart.etag(Seq(last.etag)).get)
     assert(bodyOf(await(backend.getObject(GetObjectRequest(b, "k")))).sameElements("last".getBytes(UTF_8)))
     assert(complete(b, "k", u.uploadId, first, last) == info)
+
+  test("a retried completion still checks the object size and the checksum"):
+    val b = newBucket()
+    val u = upload(b, "k", Some(ChecksumAlgorithm.SHA256))
+    val p1 = part(b, "k", u.uploadId, 1, "one".getBytes(UTF_8), Some(ChecksumAlgorithm.SHA256))
+    val info = complete(b, "k", u.uploadId, p1)
+    val retry = completing(b, "k", u.uploadId, p1)
+    val sum = info.checksum.get
+    failure[S3Error.InvalidRequest](backend.completeMultipartUpload(retry.copy(objectSize = Some(4))))
+    failure[S3Error.BadDigest](backend.completeMultipartUpload(
+      retry.copy(checksum = Some(Checksum(ChecksumAlgorithm.SHA256, "AAAA" + sum.base64.drop(4))))))
+    assert(await(backend.completeMultipartUpload(retry.copy(objectSize = Some(3),
+      checksum = Some(Checksum(ChecksumAlgorithm.SHA256, sum.base64))))) == info)
+    val plain = upload(b, "p")
+    val q1 = part(b, "p", plain.uploadId, 1, "one".getBytes(UTF_8))
+    complete(b, "p", plain.uploadId, q1)
+    failure[S3Error.InvalidRequest](backend.completeMultipartUpload(
+      completing(b, "p", plain.uploadId, q1).copy(checksum = Some(sum))))
+
+  test("a part read with partNumber carries the part's checksum"):
+    val b = newBucket()
+    val u = upload(b, "k", Some(ChecksumAlgorithm.SHA256))
+    val p1 = part(b, "k", u.uploadId, 1, mib(5, 1), Some(ChecksumAlgorithm.SHA256))
+    val p2 = part(b, "k", u.uploadId, 2, "end".getBytes(UTF_8), Some(ChecksumAlgorithm.SHA256))
+    complete(b, "k", u.uploadId, p1, p2)
+    val data = await(getPart(b, "k", 2))
+    data.body.cancel()
+    assert(data.partChecksum == p2.checksum && p2.checksum.isDefined)
+    putBytes(b, "plain", "body".getBytes(UTF_8), checksum = Some(ChecksumAlgorithm.CRC32))
+    val whole = await(getPart(b, "plain", 1))
+    whole.body.cancel()
+    assert(whole.partChecksum.isEmpty && whole.info.checksum.isDefined)

@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{ByteRange, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
+import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
   ObjectInfo, PutObjectRequest, StorageBackend}
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -43,7 +43,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       case Right(partNumber) =>
         getPart(bucket, key, request, partNumber).map: data =>
           val length = data.range.fold(data.info.size)(_.length)
-          HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber), data.body,
+          HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber, data.partChecksum), data.body,
             Some(length))
 
   /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. */
@@ -63,7 +63,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         getPart(bucket, key, request, Some(n)).map: data =>
           data.body.cancel()
           val length = data.range.fold(data.info.size)(_.length)
-          val headers = describe(request, data.info, data.range, Some(n)).set("Content-Length", length.toString)
+          val headers = describe(request, data.info, data.range, Some(n), data.partChecksum).set("Content-Length", length.toString)
           HttpResponse(data.range.fold(200)(_ => 206), headers)
       case Right(None) =>
         backend.headObject(HeadObjectRequest(bucket, key)).flatMap: info =>
@@ -93,12 +93,19 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         case None => Right(None)
         case Some(resolved) => resolved.map(Some(_))
 
+  /** The object's headers. A part read (`partNumber`) shows `partChecksum` in checksum mode, with the object's
+    * checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows no checksum.
+    */
   private def describe(request: S3Request, info: ObjectInfo, range: Option[ByteRange],
-    partNumber: Option[Int] = None): Headers =
+    partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
     val headers = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
     val withRange = range.fold(headers)(r => headers.set("Content-Range", s"bytes ${r.first}-${r.last}/${info.size}"))
-    partNumber.flatMap(_ => info.partsCount).fold(withRange)(n => withRange.set("x-amz-mp-parts-count", n.toString))
+    val withCount =
+      partNumber.flatMap(_ => info.partsCount).fold(withRange)(n => withRange.set("x-amz-mp-parts-count", n.toString))
+    partChecksum.filter(_ => checksumMode && partNumber.isDefined).fold(withCount): c =>
+      val kind = MultipartOperations.typeName(info.checksum.fold(ChecksumType.FullObject)(_.checksumType))
+      withCount.set(c.algorithm.headerName, c.base64).set("x-amz-checksum-type", kind)
 
   /** The version check, and the part to read, if any (never together with a `Range`). */
   private def readChecks(request: S3Request): Either[S3Error, Option[Int]] =

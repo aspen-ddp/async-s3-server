@@ -59,8 +59,13 @@ final case class ObjectInfo(
 final case class ByteRange(first: Long, last: Long):
   def length: Long = last - first + 1
 
-/** A read object: its metadata, the range served (`None`: all of it) and the bytes of that range. */
-final case class ObjectData(info: ObjectInfo, range: Option[ByteRange], body: ByteStream)
+/** A read object: its metadata, the range served (`None`: all of it) and the bytes of that range.
+  * `partChecksum` is the checksum of the part read with `GetObjectRequest.partNumber`, when that part has one
+  * (`None` otherwise, and when reading part 1 of an object that was not uploaded in parts: its checksum is
+  * `info.checksum`).
+  */
+final case class ObjectData(info: ObjectInfo, range: Option[ByteRange], body: ByteStream,
+  partChecksum: Option[Checksum] = None)
 
 /** A condition on the object a write replaces (conditional PUT, Phase 2). */
 enum WritePrecondition:
@@ -190,9 +195,11 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
   * Parts not listed are discarded; a part number listed twice in a row counts once, with its last entry. It then makes the
   * object visible and the upload gone, atomically. Complete is idempotent, since clients retry it after a
   * timeout: if the upload is gone but the key's object is the one these same parts produced (its ETag is theirs),
-  * the backend returns that object rather than `NoSuchUpload` (as rgw does). `checksum` is the whole object's
+  * the backend returns that object rather than `NoSuchUpload` (as rgw does), once `objectSize` and `checksum`
+  * agree with it (`Multipart.retried`). `checksum` is the whole object's
   * checksum the client sent (`x-amz-checksum-*`), to verify against the parts'; `objectSize` is
-  * `x-amz-mp-object-size`, to verify against the parts' total (`InvalidRequest` on a mismatch).
+  * `x-amz-mp-object-size`, to verify against the parts' total (`InvalidRequest` on a mismatch);
+  * `checksumType` is `x-amz-checksum-type`, which must be the upload's (`InvalidRequest`).
   */
 final case class CompleteUploadRequest(
   bucket: String,
@@ -201,7 +208,8 @@ final case class CompleteUploadRequest(
   parts: Vector[CompletedPart],
   precondition: Option[WritePrecondition] = None,
   checksum: Option[Checksum] = None,
-  objectSize: Option[Long] = None)
+  objectSize: Option[Long] = None,
+  checksumType: Option[ChecksumType] = None)
 
 /** Discards the upload and its parts; `NoSuchUpload` if there is none. */
 final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)

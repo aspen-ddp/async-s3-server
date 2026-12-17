@@ -29,3 +29,12 @@ class CrcCombineSuite extends AnyFunSuite:
   test("only CRCs combine"):
     assertThrows[IllegalArgumentException]:
       CrcCombine.combine(SHA256, Array.emptyByteArray, Array.emptyByteArray, 0)
+
+  test("10000 combines of 5 MiB parts are fast (a 10000-part full-object completion)"):
+    val part = crc(CRC64NVME, Array.fill[Byte](16)(3))
+    CrcCombine.combine(CRC64NVME, part, part, 5L << 20) // warm up
+    val start = System.nanoTime()
+    var acc = part
+    for _ <- 1 to 10000 do acc = CrcCombine.combine(CRC64NVME, acc, part, 5L << 20)
+    val millis = (System.nanoTime() - start) / 1000000
+    assert(millis < 200, s"$millis ms")

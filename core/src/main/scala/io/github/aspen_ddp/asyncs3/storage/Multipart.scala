@@ -55,15 +55,17 @@ object Multipart:
       if acc.lastOption.exists(_.partNumber == p.partNumber) then acc.init :+ p else acc :+ p
 
   /** Checks `request`'s parts (after [[latestParts]]) against `stored` and computes the object. In order: part
-    * numbers ascending (`InvalidPartOrder`); each part uploaded with that ETag and, when sent, that checksum
-    * (`InvalidPart`); every part but the last at least [[MinPartSize]] (`EntityTooSmall`); `objectSize` equal to
+    * numbers ascending (`InvalidPartOrder`; none at all: `MalformedXML`); each part uploaded with that ETag and,
+    * when sent, that checksum (`InvalidPart`); every part but the last at least [[MinPartSize]] (`EntityTooSmall`); `objectSize` equal to
     * the total (`InvalidRequest`); the request's checksum equal to the computed one (`BadDigest`).
     */
   def complete(upload: UploadInfo, stored: Map[Int, PartInfo], request: CompleteUploadRequest)
     : Either[S3Error, Completion] =
     val requested = latestParts(request.parts)
     val numbers = requested.map(_.partNumber)
-    if numbers.zip(numbers.drop(1)).exists((a, b) => a >= b) then Left(S3Error.InvalidPartOrder())
+    // The core refuses a body without parts; a backend calling this directly gets the same answer.
+    if requested.isEmpty then Left(S3Error.MalformedXML())
+    else if numbers.zip(numbers.drop(1)).exists((a, b) => a >= b) then Left(S3Error.InvalidPartOrder())
     else
       val found = requested.map: p =>
         stored.get(p.partNumber).filter: s =>
@@ -76,15 +78,44 @@ object Multipart:
           _ <- parts.dropRight(1).find(_.size < MinPartSize) match
             case Some(small) => Left(S3Error.EntityTooSmall(small.size, MinPartSize))
             case None => Right(())
-          _ <- request.objectSize match
-            case Some(size) if size != total =>
-              Left(S3Error.InvalidRequest(
-                s"The provided 'x-amz-mp-object-size' header value $size does not match what was computed: $total"))
-            case _ => Right(())
+          _ <- checkSize(request, total)
+          _ <- checkType(request, checksumType(upload))
           checksum <- objectChecksum(upload, parts)
           _ <- verify(checksum, request.checksum)
           etag <- etag(parts.map(_.etag)).toRight(S3Error.InvalidPart())
         yield Completion(parts, total, etag, checksum)
+
+  /** A retried completion (rgw): when the upload is gone and `existing`, the key's object, is the one these
+    * parts produced (same ETag), it is the answer, once the request's `objectSize` and checksum agree with it.
+    * `None` if `existing` is not that object.
+    */
+  def retried(existing: ObjectInfo, request: CompleteUploadRequest): Option[Either[S3Error, ObjectInfo]] =
+    if !etag(latestParts(request.parts).map(_.etag)).contains(existing.etag) then None
+    else
+      Some(
+        for
+          _ <- checkSize(request, existing.size)
+          _ <- checkType(request, existing.checksum.map(_.checksumType))
+          _ <- verify(existing.checksum, request.checksum)
+        yield existing)
+
+  /** `x-amz-checksum-type` on a completion, when sent, must be the upload's checksum type. */
+  private def checkType(request: CompleteUploadRequest, uploads: Option[ChecksumType]): Either[S3Error, Unit] =
+    def name(t: Option[ChecksumType]) = t.fold("null"):
+      case ChecksumType.Composite => "COMPOSITE"
+      case ChecksumType.FullObject => "FULL_OBJECT"
+    request.checksumType match
+      case Some(t) if !uploads.contains(t) =>
+        Left(S3Error.InvalidRequest(s"The upload was created using the ${name(uploads)} checksum mode. " +
+          s"The complete request must use the same checksum mode."))
+      case _ => Right(())
+
+  private def checkSize(request: CompleteUploadRequest, total: Long): Either[S3Error, Unit] =
+    request.objectSize match
+      case Some(size) if size != total =>
+        Left(S3Error.InvalidRequest(
+          s"The provided 'x-amz-mp-object-size' header value $size does not match what was computed: $total"))
+      case _ => Right(())
 
   private def objectChecksum(upload: UploadInfo, parts: Vector[PartInfo]): Either[S3Error, Option[Checksum]] =
     (upload.checksumAlgorithm, checksumType(upload)) match

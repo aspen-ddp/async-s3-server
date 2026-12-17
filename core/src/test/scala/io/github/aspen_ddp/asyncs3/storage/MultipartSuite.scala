@@ -144,3 +144,16 @@ class MultipartSuite extends AnyFunSuite:
       case other => fail(s"got $other")
     assert(partChecksum(upload, digests(Some(SHA1))) == Right(Some(Checksum(SHA1, b64(digest(SHA1, bytes))))))
     assert(partChecksum(upload, digests(None)) == Right(None))
+
+  test("a completion naming no parts is MalformedXML"):
+    val full = upload.copy(checksumAlgorithm = Some(CRC64NVME), checksumType = Some(ChecksumType.FullObject))
+    failure[S3Error.MalformedXML](complete(upload, stored(part(1, 1)), CompleteUploadRequest("b", "k", "u", Vector.empty)))
+    failure[S3Error.MalformedXML](complete(full, Map.empty, CompleteUploadRequest("b", "k", "u", Vector.empty)))
+
+  test("a checksum type sent with the completion must be the upload's"):
+    val up = upload.copy(checksumAlgorithm = Some(SHA256), checksumType = Some(ChecksumType.Composite))
+    val p1 = realPart(1, smallB, SHA256)
+    failure[S3Error.InvalidRequest](complete(up, stored(p1), request(p1).copy(checksumType = Some(ChecksumType.FullObject))))
+    assert(complete(up, stored(p1), request(p1).copy(checksumType = Some(ChecksumType.Composite))).isRight)
+    val plain = part(1, 1)
+    failure[S3Error.InvalidRequest](complete(upload, stored(plain), request(plain).copy(checksumType = Some(ChecksumType.Composite))))

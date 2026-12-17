@@ -420,3 +420,48 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
   test("ListMultipartUploads of a missing bucket is NoSuchBucket"):
     val (r, body) = listUploads(handler(), bucket = "nobkt")
     assert(r.status == 404 && code(body).contains("NoSuchBucket"))
+
+  test("GET and HEAD of a part show the part's checksum with checksum mode"):
+    val h = handler()
+    val sha = ChecksumAlgorithm.SHA256
+    val (id, parts) = twoParts(h, Headers("x-amz-checksum-algorithm" -> "SHA256"),
+      n => Headers("x-amz-checksum-sha256" -> checksum(sha, if n == 1 then big else tail)))
+    ok(complete(h, "k", id, parts))
+    for method <- Seq("GET", "HEAD") do
+      val (r, _) = send(h, signed(method, path("k"), "partNumber=2", headers = Headers("x-amz-checksum-mode" -> "ENABLED")))
+      assert(r.status == 206, method)
+      assert(r.headers.get("x-amz-checksum-sha256").contains(checksum(sha, tail)), method)
+      assert(r.headers.get("x-amz-checksum-type").contains("COMPOSITE"), method)
+      val (plain, _) = send(h, signed(method, path("k"), "partNumber=2"))
+      assert(plain.headers.get("x-amz-checksum-sha256").isEmpty, method)
+
+  test("a key with special characters round-trips through Complete and both listings"):
+    val h = handler()
+    val key = " a&b<ü "
+    val id = create(h, key)
+    val (r1, _) = uploadPart(h, key, id, 1, tail)
+    val etag = r1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    assert(TestXml.child(ok(listParts(h, key, id)), "Key").contains(key))
+    assert(elements(ok(listUploads(h)), "Upload").flatMap(TestXml.child(_, "Key")) == Vector(key))
+    val doc = ok(complete(h, key, id, Seq(1 -> etag)))
+    assert(TestXml.child(doc, "Key").contains(key))
+    assert(TestXml.child(doc, "Location").contains("http://s3.example.com" + path(key)))
+
+  test("a completion retried after the key was overwritten is NoSuchUpload"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    ok(complete(h, "k", id, parts))
+    assert(send(h, signed("PUT", path("k"), payload = SigV4.sha256Hex(tail), body = ByteStream(tail),
+      headers = Headers("Content-Length" -> "3")))._1.status == 200)
+    val (r, body) = complete(h, "k", id, parts)
+    assert(r.status == 404 && code(body).contains("NoSuchUpload"))
+
+  test("x-amz-checksum-type on completion must match the upload's"):
+    val h = handler()
+    val sha = ChecksumAlgorithm.SHA256
+    val (id, parts) = twoParts(h, Headers("x-amz-checksum-algorithm" -> "SHA256"),
+      n => Headers("x-amz-checksum-sha256" -> checksum(sha, if n == 1 then big else tail)))
+    for value <- Seq("FULL_OBJECT", "bogus") do
+      val (r, body) = complete(h, "k", id, parts, Headers("x-amz-checksum-type" -> value))
+      assert(r.status == 400 && code(body).contains("InvalidRequest"), value)
+    ok(complete(h, "k", id, parts, Headers("x-amz-checksum-type" -> "composite")))
