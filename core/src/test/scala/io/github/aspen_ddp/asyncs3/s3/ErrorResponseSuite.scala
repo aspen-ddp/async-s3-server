@@ -87,7 +87,7 @@ class ErrorResponseSuite extends AnyFunSuite:
       S3Error.MissingContentLength(), S3Error.NoSuchBucket("b"), S3Error.NoSuchKey("k"), S3Error.NoSuchUpload("u"),
       S3Error.NotImplemented("m"), S3Error.PreconditionFailed("If-Match"), S3Error.RequestTimeTooSkewed("t", "s"),
       S3Error.SignatureDoesNotMatch("a", "s", "p", "c"), S3Error.XAmzContentSHA256Mismatch("c", "s"),
-      S3Error.AuthorizationHeaderMalformed("m"))
+      S3Error.AuthorizationHeaderMalformed("m"), S3Error.MalformedTrailerError())
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
       assert(e.getMessage.nonEmpty, e.code)
@@ -95,6 +95,7 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(S3Error.InternalError().status == 500)
     assert(S3Error.NotImplemented("m").status == 501)
     assert(S3Error.MissingContentLength().status == 411)
+    assert(S3Error.MalformedTrailerError().status == 400)
     assert(S3Error.BucketNotEmpty("b").status == 409)
     assert(S3Error.RequestTimeTooSkewed("t", "s").status == 403)
     assert(S3Error.PreconditionFailed("If-Match").extraFields == Seq("Condition" -> "If-Match"))

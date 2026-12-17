@@ -102,6 +102,9 @@ object S3Error:
   final case class MalformedXML(message: String = "The XML you provided was not well-formed or did not validate against our published schema.")
       extends S3Error("MalformedXML", 400, message)
 
+  final case class MalformedTrailerError(message: String = "The request contained trailing data that was not well-formed or did not conform to our published schema.")
+      extends S3Error("MalformedTrailerError", 400, message)
+
   final case class MethodNotAllowed(
     method: String,
     resourceType: String,
