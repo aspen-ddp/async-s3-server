@@ -27,6 +27,9 @@ class ObjectHeadersSuite extends AnyFunSuite:
     assert(enc("aws-chunked,gzip") == Right(Some("gzip")))
     assert(enc("gzip, AWS-CHUNKED") == Right(Some("gzip")))
     assert(enc("gzip") == Right(Some("gzip")))
+    assert(enc("aws-chunked, deflate, gzip") == Right(Some("deflate, gzip")))
+    assert(enc("deflate,aws-chunked,gzip") == Right(Some("deflate, gzip")))
+    assert(enc("deflate,gzip") == Right(Some("deflate,gzip")))
 
   test("user metadata of 2048 bytes is accepted, 2049 is MetadataTooLarge"):
     val ok = Headers("x-amz-meta-k" -> "v" * 2047)

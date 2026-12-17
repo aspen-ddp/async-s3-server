@@ -35,9 +35,13 @@ object ObjectHeaders:
         expires = headers.get("Expires"),
         user = user.toVector))
 
+  /** The value as received when it has no `aws-chunked` coding; else the other codings joined with `, `. */
   private def withoutAwsChunked(v: String): Option[String] =
-    val codings = v.split(',').iterator.map(_.trim).filter(c => c.nonEmpty && !c.equalsIgnoreCase("aws-chunked")).toSeq
-    if codings.isEmpty then None else Some(codings.mkString(","))
+    val all = v.split(',').iterator.map(_.trim).filter(_.nonEmpty).toSeq
+    val codings = all.filterNot(_.equalsIgnoreCase("aws-chunked"))
+    if codings.isEmpty then None
+    else if codings.length == all.length then Some(v)
+    else Some(codings.mkString(", "))
 
   private val Overrides = Seq(
     "response-content-type" -> "Content-Type",

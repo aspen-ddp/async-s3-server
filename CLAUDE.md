@@ -132,7 +132,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Objects (`ObjectOperations`; owner = the requester's access key id):
   - PutObject: no `Content-Length` (and not aws-chunked) → `411 MissingContentLength`; over 5 GiB → `EntityTooLarge`
     (both refused unread, body cancelled). Stored as received (byte strings): `Content-Type`, `Content-Encoding`
-    (every `aws-chunked` coding removed; none left → not stored), `Content-Disposition`, `Content-Language`,
+    (every `aws-chunked` coding removed, the rest joined with `, `; none left → not stored), `Content-Disposition`, `Content-Language`,
     `Cache-Control`, `Expires`; `x-amz-meta-*` names lowercased without the prefix, first-appearance order, repeats
     (any case) joined with `,`, values decoded as text (`MetadataText`: RFC 2047 encoded-words decoded, other
     non-ASCII octets read as UTF-8 when valid, else ISO-8859-1); more than 2048 UTF-8 bytes of names and values →
