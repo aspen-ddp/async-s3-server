@@ -22,8 +22,11 @@ import scala.util.{Failure, Success, Try}
   * handler-supplied `Content-Length` is kept as given (none is synthesised), no `Transfer-Encoding` is set, the body
   * is cancelled unread, and only the head is sent; the connection stays usable.
   *
-  * The body is pulled one buffer at a time: the next `read()` is issued only once the previous buffer's write has
-  * completed and the channel is writable, so a slow client stops the body from being read. A body that yields more
+  * The body is pulled one `read()` at a time while the channel is writable: each buffer is written and flushed, and
+  * the next `read()` is issued at once if the channel is still writable, else when it becomes writable again (queued
+  * bytes back under the low water mark). Reading the body thus overlaps with sending what it yielded, and a slow
+  * client stops the body from being read once the high water mark is passed. The response completes when the write
+  * of its last content completes; any failed write fails it. A body that yields more
   * or fewer bytes than a known `contentLength` fails the write (the caller closes the connection); the excess is
   * never sent. If the channel closes first, the body is cancelled.
   *
@@ -33,11 +36,11 @@ import scala.util.{Failure, Success, Try}
   * handed to the channel.
   *
   * While response bytes are queued and waiting to be flushed (a write not yet complete, or the channel unwritable),
-  * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: fewer
-  * bytes queued (a whole message flushed), or more of the message at the head of the queue written (a partial
+  * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: more
+  * writes completed (a whole message flushed), or more of the message at the head of the queue written (a partial
   * flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled and the
   * connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's `read()`
-  * is not timed.
+  * with nothing queued is not timed.
   *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
@@ -110,6 +113,8 @@ private[netty] object ResponseWriter:
     private val expected = response.contentLength
     private var sent = 0L
     private var waitingForWritable = false
+    private var inFlight = 0 // writes handed to the channel and not yet completed
+    private var completedWrites = 0L
     private var done = false
     @volatile private var committed = false // read by abort() off the event loop
     private var keepAlive = false
@@ -124,7 +129,7 @@ private[netty] object ResponseWriter:
       ctx.write(head)
       if bodiless then
         cancelQuietly(body)
-        whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
+        writeThen(LastHttpContent.EMPTY_LAST_CONTENT)(finish(Success(())))
       else
         ctx.channel().attr(Active).set(this)
         ctx.channel().closeFuture().addListener(onClose)
@@ -134,7 +139,7 @@ private[netty] object ResponseWriter:
     def writabilityChanged(): Unit = guarded:
       if waitingForWritable && !done && ctx.channel().isWritable then
         waitingForWritable = false
-        timers.write.cancel()
+        updateWriteTimer()
         pull()
 
     /** Safe from any thread; used when the event loop can no longer run tasks. */
@@ -157,7 +162,7 @@ private[netty] object ResponseWriter:
           expected match
             case Some(n) if sent != n =>
               finish(Failure(new IllegalStateException(s"Response body ended after $sent of $n bytes")))
-            case _ => whenWritten(ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT))(finish(Success(())))
+            case _ => writeThen(LastHttpContent.EMPTY_LAST_CONTENT)(finish(Success(())))
         case Success(Some(buf)) if !buf.hasRemaining => pull()
         case Success(Some(buf)) =>
           sent += buf.remaining()
@@ -165,44 +170,55 @@ private[netty] object ResponseWriter:
             case Some(n) if sent > n =>
               finish(Failure(new IllegalStateException(s"Response body longer than Content-Length $n")))
             case _ =>
-              whenWritten(ctx.writeAndFlush(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))):
-                if ctx.channel().isWritable then pull()
-                else
-                  waitingForWritable = true
-                  armWriteTimer()
+              writeThen(new DefaultHttpContent(Unpooled.wrappedBuffer(buf)))(())
+              if done then ()
+              else if ctx.channel().isWritable then pull()
+              else
+                waitingForWritable = true
+                updateWriteTimer()
 
-    /** Runs `next` on the event loop once `f` succeeds; fails the write if it does not. */
-    private def whenWritten(f: ChannelFuture)(next: => Unit): Unit =
-      armWriteTimer() // before adding the listener, which runs at once if the write already completed
-      f.addListener((f: ChannelFuture) =>
-        timers.write.cancel()
+    /** Writes and flushes `msg`, then runs `next` on the event loop once the write succeeds; fails the response if
+      * it does not.
+      */
+    private def writeThen(msg: AnyRef)(next: => Unit): Unit =
+      val f = ctx.writeAndFlush(msg)
+      inFlight += 1
+      updateWriteTimer()
+      f.addListener((f: ChannelFuture) => // runs at once if the write already completed
+        inFlight -= 1
         if done then ()
-        else if f.isSuccess then guarded(next)
+        else if f.isSuccess then
+          completedWrites += 1
+          updateWriteTimer()
+          guarded(next)
         else if f.isCancelled then finish(Failure(new StreamAborted("Write cancelled")))
         else finish(Failure(f.cause())))
 
-    /** Arms the write timer, remembering how many bytes are queued now. */
-    private def armWriteTimer(): Unit =
-      val armedAt = flushState
-      timers.write.start(writeTimerExpired(armedAt))
+    /** Keeps the write timer running exactly while a write is incomplete or the channel is unwritable. */
+    private def updateWriteTimer(): Unit =
+      if inFlight > 0 || waitingForWritable then
+        if !timers.write.active then
+          val armedAt = flushState
+          timers.write.start(writeTimerExpired(armedAt))
+      else timers.write.cancel()
 
     private def writeTimerExpired(armedAt: (Long, Long)): Unit =
       if !done then
         val now = flushState
-        val (queuedThen, writtenThen) = armedAt
-        val (queuedNow, writtenNow) = now
-        if queuedNow < queuedThen || writtenNow > writtenThen then timers.write.start(writeTimerExpired(now))
+        val (completedThen, writtenThen) = armedAt
+        val (completedNow, writtenNow) = now
+        if completedNow > completedThen || writtenNow > writtenThen then timers.write.start(writeTimerExpired(now))
         else
           // The failed write makes ConnectionHandler close the connection at once.
           System.err.println(s"Response write timed out on connection ${ctx.channel().remoteAddress()}")
           finish(Failure(new StreamAborted("response write timed out")))
 
-    /** Bytes queued (drops only when a whole message is flushed) and bytes written of the message at the head of the
-      * queue (grows with each partial flush).
+    /** Writes completed so far, and bytes written of the message at the head of the queue (grows with each partial
+      * flush). Progress is a higher first value, or the same first value and a higher second one.
       */
     private def flushState: (Long, Long) =
       val b = ctx.channel().unsafe().outboundBuffer()
-      if b == null then (0L, 0L) else (b.totalPendingWriteBytes(), b.currentProgress())
+      (completedWrites, if b == null then 0L else b.currentProgress())
 
     /** Runs `f` on the event loop, failing the write if it throws, since Netty would only log the exception. */
     private def guarded(f: => Unit): Unit =

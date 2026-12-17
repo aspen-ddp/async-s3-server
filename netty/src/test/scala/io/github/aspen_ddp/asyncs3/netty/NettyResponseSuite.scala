@@ -99,8 +99,7 @@ class NettyResponseSuite extends AnyFunSuite:
         assert(crc == body.crcValue)
 
   test("writability gate pauses the body pull"):
-    // With one write in flight at a time, write completion bounds the pull as well: this test passes with the
-    // isWritable check removed (Netty completes a write's promise before it updates writability).
+    // The writer pulls while the channel is writable, not after each write completes: only the water marks stop it.
     val total = 64L << 20
     val body = new Generated(total, 4096)
     val config = NettyServerConfig(writeBufferLowWaterMark = 8 * 1024, writeBufferHighWaterMark = 16 * 1024)

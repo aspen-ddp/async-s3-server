@@ -1,8 +1,5 @@
 Follow-ups from the L0-L1 reviews (2026-12-16); items cleared by the L1 backlog plan are removed
 
 Small test and robustness gaps
-- No test distinguishes ResponseWriter's wait-for-writability from wait-for-write-completion. Kept: with one write in
-  flight, Netty completes the write's promise before it updates writability, so the isWritable check is unobservable
-  (the "writability gate" test passes with it removed); decide whether to drop the check or pull on writability alone
 - The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
   FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF

@@ -16,8 +16,9 @@ import scala.concurrent.duration.*
 
 /** Listener settings. `maxChunkBytes` bounds the size of each buffer a request body delivers to the handler.
   * `ioThreads = 0` uses Netty's default number of event-loop threads. `writeBufferLowWaterMark` and
-  * `writeBufferHighWaterMark` are each connection's write-buffer water marks: the response body is read only while
-  * the channel is writable, and only once the previous buffer was flushed.
+  * `writeBufferHighWaterMark` are each connection's write-buffer water marks: the response body is read while the
+  * channel is writable (queued bytes under the high mark), overlapping with the writes, and is not read again once
+  * the high mark is passed until the queue drains below the low mark.
   *
   * Timeouts:
   *  - `idleTimeout`: a connection with no request in progress and no bytes of a new one is closed silently.
