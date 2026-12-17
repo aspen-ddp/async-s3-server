@@ -634,3 +634,35 @@ abstract class StorageBackendConformance extends AnyFunSuite:
     upload(b, "b")
     val c = upload(b, "c")
     assert(uploads(b, afterKey = Some("b")).uploads == Vector(c))
+
+  // ---- Reading one part ----
+
+  private def getPart(bucket: String, key: String, n: Int,
+    select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None)): Future[ObjectData] =
+    backend.getObject(GetObjectRequest(bucket, key, select, partNumber = Some(n)))
+
+  test("getObject with a partNumber serves that part of a multipart object"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val first = mib(5, 1)
+    val p1 = part(b, "k", u.uploadId, 1, first)
+    val p2 = part(b, "k", u.uploadId, 2, "end".getBytes(UTF_8))
+    complete(b, "k", u.uploadId, p1, p2)
+    val five = first.length.toLong
+    val second = await(getPart(b, "k", 2))
+    assert(second.range.contains(ByteRange(five, five + 2)) && bodyOf(second).sameElements("end".getBytes(UTF_8)))
+    val one = await(getPart(b, "k", 1))
+    assert(one.range.contains(ByteRange(0, five - 1)) && bodyOf(one).sameElements(first))
+    failure[S3Error.InvalidPart](getPart(b, "k", 3))
+
+  test("partNumber 1 of a non-multipart object is the whole object"):
+    val b = newBucket()
+    putBytes(b, "k", "body".getBytes(UTF_8))
+    val data = await(getPart(b, "k", 1))
+    assert(data.range.isEmpty && bodyOf(data).sameElements("body".getBytes(UTF_8)))
+    failure[S3Error.InvalidPart](getPart(b, "k", 2))
+
+  test("select is applied before the part"):
+    val b = newBucket()
+    putBytes(b, "k", "body".getBytes(UTF_8))
+    failure[S3Error.PreconditionFailed](getPart(b, "k", 1, _ => Left(S3Error.PreconditionFailed("If-Match"))))

@@ -102,12 +102,17 @@ final case class CopyObjectRequest(
 /** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
   * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it. A
   * range not within the object (`0 <= first <= last < size`) fails `InvalidRange` rather than serving a short body.
+  * With `partNumber` (the core never sends a range with it), `select` decides the conditions only, then the backend
+  * serves that part: of a multipart object, the part's bytes as `range`; of any other object, part 1 is the whole
+  * object (`range = None`). A part past the count → `InvalidPart`; a zero-length part → `InvalidRange` (no
+  * `ByteRange` is empty).
   */
 final case class GetObjectRequest(
   bucket: String,
   key: String,
   select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None),
-  versionId: Option[String] = None)
+  versionId: Option[String] = None,
+  partNumber: Option[Int] = None)
 
 final case class HeadObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
 

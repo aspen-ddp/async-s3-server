@@ -40,17 +40,32 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     val (bucket, key) = objectOf(request)
     readChecks(request) match
       case Left(error) => Future.failed(error)
-      case Right(()) =>
-        val headers = request.http.headers
-        backend.getObject(GetObjectRequest(bucket, key, info => select(headers, info))).map: data =>
+      case Right(partNumber) =>
+        getPart(bucket, key, request, partNumber).map: data =>
           val length = data.range.fold(data.info.size)(_.length)
-          HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range), data.body, Some(length))
+          HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber), data.body,
+            Some(length))
+
+  /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. */
+  private def getPart(bucket: String, key: String, request: S3Request, partNumber: Option[Int]) =
+    val headers = request.http.headers
+    val chooser: ObjectInfo => Either[S3Error, Option[ByteRange]] = partNumber match
+      case None => info => select(headers, info)
+      case Some(_) => info => Preconditions.check(headers, info).map(_ => None)
+    backend.getObject(GetObjectRequest(bucket, key, chooser, partNumber = partNumber))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
     readChecks(request) match
       case Left(error) => Future.failed(error)
-      case Right(()) =>
+      case Right(Some(n)) =>
+        // The part's extent is known only to the backend's read; the bytes are not wanted.
+        getPart(bucket, key, request, Some(n)).map: data =>
+          data.body.cancel()
+          val length = data.range.fold(data.info.size)(_.length)
+          val headers = describe(request, data.info, data.range, Some(n)).set("Content-Length", length.toString)
+          HttpResponse(data.range.fold(200)(_ => 206), headers)
+      case Right(None) =>
         backend.headObject(HeadObjectRequest(bucket, key)).flatMap: info =>
           select(request.http.headers, info) match
             case Left(error) => Future.failed(error)
@@ -78,17 +93,23 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         case None => Right(None)
         case Some(resolved) => resolved.map(Some(_))
 
-  private def describe(request: S3Request, info: ObjectInfo, range: Option[ByteRange]): Headers =
+  private def describe(request: S3Request, info: ObjectInfo, range: Option[ByteRange],
+    partNumber: Option[Int] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
     val headers = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
-    range.fold(headers)(r => headers.set("Content-Range", s"bytes ${r.first}-${r.last}/${info.size}"))
+    val withRange = range.fold(headers)(r => headers.set("Content-Range", s"bytes ${r.first}-${r.last}/${info.size}"))
+    partNumber.flatMap(_ => info.partsCount).fold(withRange)(n => withRange.set("x-amz-mp-parts-count", n.toString))
 
-  private def readChecks(request: S3Request): Either[S3Error, Unit] =
+  /** The version check, and the part to read, if any (never together with a `Range`). */
+  private def readChecks(request: S3Request): Either[S3Error, Option[Int]] =
     for
       _ <- versionCheck(request.query)
-      _ <- Either.cond(!request.query.contains("partNumber"), (),
-        S3Error.NotImplemented("Reading a part (partNumber) is not implemented"))
-    yield ()
+      partNumber <-
+        if !request.query.contains("partNumber") then Right(None)
+        else MultipartOperations.parsePartNumber(request.query.get("partNumber")).map(Some(_))
+      _ <- Either.cond(partNumber.isEmpty || !request.http.headers.contains("Range"), (),
+        S3Error.InvalidRequest("Cannot specify both Range header and partNumber query parameter"))
+    yield partNumber
 
 object ObjectOperations:
   /** S3's largest single PUT: 5 GiB. */

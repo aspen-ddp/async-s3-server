@@ -111,7 +111,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   order (`Listing.Utf8Order`, code points; not `String.compareTo`), `after` exclusive, and an `after` containing the
   delimiter past the prefix skips its whole group (rgw); `maxKeys` 0 is an empty, untruncated page. `Listing.page`
   implements this over a key-ordered scan from `Listing.start(prefix, after)`.
-  Multipart uploads list by key, then `uploadId` (ids should sort by creation). CompleteMultipartUpload is
+  Multipart uploads list by key, then `uploadId` (ids should sort by creation). `storage.Multipart` holds what
+  every backend shares: `complete` (part checks, ETag, checksum), `partChecksum`, `etag`; `GetObjectRequest.partNumber`
+  serves one part (`InvalidPart` past the count). CompleteMultipartUpload is
   idempotent: a retry after the upload is gone returns the object those parts produced (rgw)
 - Buckets (`BucketOperations`; owner = the requester's access key id, Phase 1's only identity):
   - CreateBucket checks the name (`BucketName`: 3-63 of `a-z0-9.-`, letter/digit at both ends, no `..` `.-` `-.`,
@@ -147,8 +149,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `Range` (`RangeRequest`): one `bytes=first-[last]` or `bytes=-n`; anything else (several ranges, `last < first`,
     overflow) is ignored. `first >= size`, `-0`, or any range of an empty object → `416 InvalidRange`; `last` clipped;
     `206` with `Content-Range: bytes f-l/size` (HEAD too)
-  - `versionId=null` is the current object, any other → `InvalidArgument` (GET, HEAD, DELETE); `partNumber` on GET/HEAD
-    → `NotImplemented` until L9
+  - `versionId=null` is the current object, any other → `InvalidArgument` (GET, HEAD, DELETE); `partNumber=N` on GET/HEAD
+    (as UploadPart's, else `InvalidArgument`; with `Range` → `InvalidRequest`) reads one part: the conditions apply,
+    then a `206` with `Content-Range` and `x-amz-mp-parts-count` for a multipart object (HEAD reads it through
+    `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
+    the count
   - DeleteObject `204`, a missing key too; `If-Match` → `NotImplemented`
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an

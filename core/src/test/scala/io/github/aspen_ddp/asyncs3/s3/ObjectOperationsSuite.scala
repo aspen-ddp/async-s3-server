@@ -163,10 +163,48 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(get(h, "k")._1.status == 404)
     assert(get(h, "k", Headers("If-Match" -> "\"abc\""), method = "DELETE")._1.status == 501)
 
-  test("partNumber on GET is NotImplemented until multipart"):
+  /** Makes `key` a multipart object of a 5 MiB part and the 3-byte part `end`; returns its quoted ETag. */
+  private def multipart(h: S3Handler, key: String): String =
+    val (c, cBody) = send(h, signed("POST", s"/bkt1/$key", "uploads"))
+    val id = TestXml.child(TestXml.parse(cBody), "UploadId").get
+    val etags = Seq(1 -> Array.fill[Byte](5 << 20)(1), 2 -> "end".getBytes(UTF_8)).map: (n, bytes) =>
+      val (r, _) = send(h, signed("PUT", s"/bkt1/$key", s"partNumber=$n&uploadId=$id",
+        payload = SigV4.sha256Hex(bytes), body = ByteStream(bytes), headers = Headers("Content-Length" -> bytes.length.toString)))
+      n -> r.headers.get("ETag").get
+    val xml = etags.map((n, e) => s"<Part><PartNumber>$n</PartNumber><ETag>$e</ETag></Part>")
+      .mkString("<CompleteMultipartUpload>", "", "</CompleteMultipartUpload>").getBytes(UTF_8)
+    val (done, doneBody) = send(h, signed("POST", s"/bkt1/$key", s"uploadId=$id", payload = SigV4.sha256Hex(xml),
+      body = ByteStream(xml), headers = Headers("Content-Length" -> xml.length.toString)))
+    assert(done.status == 200, new String(doneBody, UTF_8))
+    TestXml.child(TestXml.parse(doneBody), "ETag").get
+
+  test("GET partNumber of a multipart object is a 206 of the part"):
+    val h = handler()
+    val etag = multipart(h, "mp")
+    for method <- Seq("GET", "HEAD") do
+      val (r, body) = get(h, "mp", query = "partNumber=2", method = method)
+      assert(r.status == 206, method)
+      assert(r.headers.get("Content-Range").contains("bytes 5242880-5242882/5242883"), method)
+      assert(r.headers.get("x-amz-mp-parts-count").contains("2"), method)
+      assert(r.headers.get("ETag").contains(etag), method)
+      if method == "GET" then assert(r.contentLength.contains(3L) && new String(body, UTF_8) == "end")
+      else assert(r.headers.get("Content-Length").contains("3") && body.isEmpty)
+
+  test("GET partNumber 1 of a PUT object is the whole object"):
     val h = handler()
     put(h, "foo", "bar".getBytes(UTF_8))
-    assert(get(h, "foo", query = "partNumber=1")._1.status == 501)
+    val (r, body) = get(h, "foo", query = "partNumber=1")
+    assert(r.status == 200 && new String(body, UTF_8) == "bar" && r.headers.get("x-amz-mp-parts-count").isEmpty)
+    val (r2, body2) = get(h, "foo", query = "partNumber=2")
+    assert(r2.status == 400 && code(body2).contains("InvalidPart"))
+
+  test("partNumber with Range, or invalid, is refused"):
+    val h = handler()
+    put(h, "foo", "bar".getBytes(UTF_8))
+    val (r, body) = get(h, "foo", Headers("Range" -> "bytes=0-1"), query = "partNumber=1")
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+    val (r2, body2) = get(h, "foo", query = "partNumber=0")
+    assert(r2.status == 400 && code(body2).contains("InvalidArgument"))
 
   test("too much user metadata is MetadataTooLarge"):
     val h = handler()

@@ -4,21 +4,13 @@ Small test and robustness gaps
 - The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
   FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF
 
-Follow-ups from the L2 review (2026-12-16)
-- L9: routing ignores `partNumber` on GET/HEAD; L6 refuses it with `NotImplemented` (`versionId` is handled: `null`
-  or `InvalidArgument`). L9 must keep UploadPart's and the multipart handlers' own checks
-
 Follow-ups from L4 (2026-12-16)
 - S3's 8 KiB minimum size for signed non-final chunks (`InvalidChunkSizeError`) is not enforced, as in rgw
 
 Follow-ups from L5 (2026-12-16)
 - ListBuckets ignores max-buckets, continuation-token, prefix and bucket-region (returns the whole list)
-- L9: conformance test that a repeated CompleteMultipartUpload returns the completed object, not NoSuchUpload
-- L9: UploadPart reads the body to its end before committing, takes MD5 and the checksum from
-  `RequestContext.digests`, and returns the checksum as an `x-amz-checksum-*` response header
 
 Follow-ups from L6 (2026-12-16)
-- L9: GET/HEAD `?partNumber=N` (now NotImplemented) serves part N, with `x-amz-mp-parts-count`
 - AWS computes a CRC64NVME checksum for objects sent without one; we store none
 - `If-Modified-Since` / `If-Unmodified-Since` accept RFC 1123 dates only (not RFC 850 or asctime)
 
@@ -29,3 +21,8 @@ Follow-ups from L7 (2026-12-16)
 Follow-ups from L8 (2026-12-16)
 - DeleteObjects does not require `Content-MD5` or a checksum (AWS: `InvalidRequest`; rgw: accepted)
 - Conditional deletes (`ETag`, `LastModifiedTime`, `Size` in `Object`) are NotImplemented until Phase 2
+
+Follow-ups from L9 (2026-12-16)
+- UploadPartCopy (`x-amz-copy-source` with `uploadId`) is NotImplemented until Phase 2, with CopyObject
+- `x-amz-checksum-type` on UploadPart is ignored (the upload's type, set at Create, decides)
+- `Location` in CompleteMultipartUploadResult always says `http://` (the server does not know the client's scheme)

@@ -110,8 +110,23 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       case Right(Some(r)) if r.first < 0 || r.first > r.last || r.last >= obj.info.size =>
         throw InvalidRange(s"bytes=${r.first}-${r.last}", obj.info.size)
       case Right(range) =>
-        val (first, last) = range.fold((0L, obj.info.size - 1))(r => (r.first, r.last))
-        ObjectData(obj.info, range, ChunkStream(obj.chunks, first, last))
+        request.partNumber match
+          case None =>
+            val (first, last) = range.fold((0L, obj.info.size - 1))(r => (r.first, r.last))
+            ObjectData(obj.info, range, ChunkStream(obj.chunks, first, last))
+          case Some(n) =>
+            val size = obj.info.size
+            if obj.partSizes.isEmpty then
+              // An object that was not uploaded in parts is its own part 1.
+              if n != 1 then throw InvalidPart()
+              ObjectData(obj.info, None, ChunkStream(obj.chunks, 0, size - 1))
+            else
+              if n < 1 || n > obj.partSizes.size then throw InvalidPart()
+              val first = obj.partSizes.take(n - 1).sum
+              val length = obj.partSizes(n - 1)
+              if length == 0 then throw InvalidRange(s"partNumber=$n", size)
+              val part = ByteRange(first, first + length - 1)
+              ObjectData(obj.info, Some(part), ChunkStream(obj.chunks, part.first, part.last))
 
   def headObject(request: HeadObjectRequest): Future[ObjectInfo] = locked:
     refuseVersion(request.versionId)
