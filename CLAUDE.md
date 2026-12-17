@@ -159,7 +159,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
     the count. In checksum mode a part shows its own checksum (`ObjectData.partChecksum`) with the object's
     `x-amz-checksum-type` (s3-tests)
-  - DeleteObject `204`, a missing key too; `If-Match` → `NotImplemented`
+  - DeleteObject `204`, a missing key too; `If-Match`, `x-amz-if-match-last-modified-time` or `x-amz-if-match-size` → `NotImplemented` (refused, never ignored)
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
     `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped

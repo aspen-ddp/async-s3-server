@@ -162,6 +162,12 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(stream.cancelled, hs)
     assert(get(h, "k")._1.status == 404)
     assert(get(h, "k", Headers("If-Match" -> "\"abc\""), method = "DELETE")._1.status == 501)
+    for hs <- Seq("x-amz-if-match-last-modified-time" -> "Wed, 21 Oct 2015 07:28:00 GMT", "X-Amz-If-Match-Size" -> "3")
+    do
+      put(h, "d", "abc".getBytes(UTF_8))
+      val (r, body) = get(h, "d", Headers(hs), method = "DELETE")
+      assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
+      assert(get(h, "d")._1.status == 200, hs)
 
   /** Makes `key` a multipart object of a 5 MiB part and the 3-byte part `end`; returns its quoted ETag. */
   private def multipart(h: S3Handler, key: String): String =
