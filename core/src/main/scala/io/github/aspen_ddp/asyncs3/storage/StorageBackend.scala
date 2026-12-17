@@ -41,7 +41,8 @@ enum ChecksumType:
 final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksumType: ChecksumType = ChecksumType.FullObject)
 
 /** An object's metadata. `etag` has no quotes: 32 lowercase hex digits, or `<hex>-<parts>` for a multipart object.
-  * `partsCount` is set for multipart objects. `versionId` is `None` until versioning (Phase 3).
+  * `lastModified` is kept to the millisecond. `partsCount` is set for multipart objects. `versionId` is `None`
+  * until versioning (Phase 3).
   */
 final case class ObjectInfo(
   key: String,

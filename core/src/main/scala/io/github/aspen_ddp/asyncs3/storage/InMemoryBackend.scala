@@ -1,6 +1,9 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.body.BodyDigests
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
+import java.nio.ByteBuffer
 import java.time.Clock
 import java.time.temporal.ChronoUnit
 import scala.collection.mutable
@@ -8,12 +11,17 @@ import scala.concurrent.{ExecutionContext, Future}
 
 /** A [[StorageBackend]] that keeps everything in memory, for tests and the standalone server. One lock guards all
   * state, so every operation is atomic and strongly consistent. Operations run on the given `ExecutionContext`,
-  * never on the caller's thread (which may be a network event loop).
+  * never on the caller's thread (which may be a network event loop). An object's bytes are an immutable vector of
+  * chunks: a GET captures it under the lock and serves read-only views of it afterwards, so a later overwrite never
+  * changes what a GET already answered streams.
   */
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
 
-  private final class BucketState(val info: BucketInfo)
+  private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]])
+
+  private final class BucketState(val info: BucketInfo):
+    val objects = mutable.TreeMap.empty[String, StoredObject]
 
   private val buckets = mutable.TreeMap.empty[String, BucketState]
 
@@ -32,7 +40,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         info
 
   def deleteBucket(request: DeleteBucketRequest): Future[Unit] = locked:
-    bucket(request.name)
+    if bucket(request.name).objects.nonEmpty then throw BucketNotEmpty(request.name)
     buckets.remove(request.name)
     ()
 
@@ -44,15 +52,68 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private def notImplemented(operation: String): Future[Nothing] =
     Future.failed(NotImplemented(s"$operation is not implemented"))
 
+  private def refuseVersion(versionId: Option[String]): Unit =
+    if versionId.isDefined then throw NotImplemented("Versioning is not implemented")
+
   def putObject(request: PutObjectRequest): Future[ObjectInfo] =
-    request.body.cancel()
-    notImplemented("PutObject")
+    val checked = locked:
+      if request.precondition.isDefined then throw NotImplemented("Conditional writes are not implemented")
+      bucket(request.bucket)
+      ()
+    checked
+      .recoverWith:
+        case e =>
+          request.body.cancel()
+          Future.failed(e)
+      .flatMap(_ => readChunks(request.body, Vector.empty))
+      .flatMap(chunks => request.digests.map(d => (chunks, d)))
+      .flatMap: (chunks, digests) =>
+        locked(commit(request, chunks, digests))
 
-  def getObject(request: GetObjectRequest): Future[ObjectData] = notImplemented("GetObject")
+  private def commit(request: PutObjectRequest, chunks: Vector[Array[Byte]], digests: BodyDigests): ObjectInfo =
+    if digests.length != request.length || chunks.iterator.map(_.length.toLong).sum != request.length then
+      throw IncompleteBody()
+    val b = bucket(request.bucket)
+    val info = ObjectInfo(
+      key = request.key,
+      size = request.length,
+      etag = digests.md5Hex,
+      lastModified = clock.instant().truncatedTo(ChronoUnit.MILLIS),
+      owner = request.owner,
+      metadata = request.metadata,
+      checksum = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d))))
+    b.objects(request.key) = StoredObject(info, chunks)
+    info
 
-  def headObject(request: HeadObjectRequest): Future[ObjectInfo] = notImplemented("HeadObject")
+  /** Reads `body` to its end, copying each buffer, so the stored bytes belong to the backend alone. */
+  private def readChunks(body: ByteStream, acc: Vector[Array[Byte]]): Future[Vector[Array[Byte]]] =
+    body.read().flatMap:
+      case None => Future.successful(acc)
+      case Some(buf) =>
+        val bytes = new Array[Byte](buf.remaining())
+        buf.get(bytes)
+        readChunks(body, acc :+ bytes)
 
-  def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = notImplemented("DeleteObject")
+  private def stored(bucketName: String, key: String): StoredObject =
+    bucket(bucketName).objects.getOrElse(key, throw NoSuchKey(key))
+
+  def getObject(request: GetObjectRequest): Future[ObjectData] = locked:
+    refuseVersion(request.versionId)
+    val obj = stored(request.bucket, request.key)
+    request.select(obj.info) match
+      case Left(error) => throw error
+      case Right(range) =>
+        val (first, last) = range.fold((0L, obj.info.size - 1))(r => (r.first, r.last))
+        ObjectData(obj.info, range, ChunkStream(obj.chunks, first, last))
+
+  def headObject(request: HeadObjectRequest): Future[ObjectInfo] = locked:
+    refuseVersion(request.versionId)
+    stored(request.bucket, request.key).info
+
+  def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = locked:
+    refuseVersion(request.versionId)
+    bucket(request.bucket).objects.remove(request.key)
+    DeleteResult()
 
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
     notImplemented("DeleteObjects")
@@ -76,3 +137,26 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult] =
     notImplemented("ListMultipartUploads")
+
+/** Bytes `first` to `last` (inclusive; `last < first` for none) of `chunks`, as read-only views, one per chunk. */
+private final class ChunkStream(chunks: Vector[Array[Byte]], first: Long, last: Long) extends ByteStream:
+  private var index = 0
+  private var offset = 0L // of chunks(index) within the object
+  private var cancelled = false
+
+  def read(): Future[Option[ByteBuffer]] = synchronized:
+    if cancelled then Future.failed(StreamAborted("Stream cancelled"))
+    else
+      var result: Option[ByteBuffer] = None
+      while result.isEmpty && index < chunks.length && offset <= last do
+        val chunk = chunks(index)
+        val from = math.max(first - offset, 0L)
+        val to = math.min(last - offset, chunk.length - 1L)
+        if from <= to then
+          result = Some(ByteBuffer.wrap(chunk, from.toInt, (to - from + 1).toInt).asReadOnlyBuffer())
+        offset += chunk.length
+        index += 1
+      Future.successful(result)
+
+  def cancel(): Unit = synchronized:
+    cancelled = true

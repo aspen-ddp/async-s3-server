@@ -54,16 +54,12 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     assert(runs.get > 0)
 
-  test("object and multipart operations are NotImplemented until their chunks"):
+  test("listing, batch delete and multipart operations are NotImplemented until their chunks"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     val digests = Future.never: Future[BodyDigests]
-    val (putBody, partBody) = (Recording(), Recording())
+    val partBody = Recording()
     val calls: Seq[Future[?]] = Seq(
-      backend.putObject(PutObjectRequest("b1", "k", 0, putBody, digests, "o")),
-      backend.getObject(GetObjectRequest("b1", "k")),
-      backend.headObject(HeadObjectRequest("b1", "k")),
-      backend.deleteObject(DeleteObjectRequest("b1", "k")),
       backend.deleteObjects(DeleteObjectsRequest("b1", Vector(ObjectIdentifier("k")))),
       backend.listObjects(ListObjectsRequest("b1")),
       backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")),
@@ -77,4 +73,47 @@ class InMemoryBackendSuite extends AnyFunSuite:
       Try(Await.result(f, 5.seconds)) match
         case Failure(_: S3Error.NotImplemented) => ()
         case other => fail(s"expected NotImplemented, got $other")
-    assert(putBody.cancelled && partBody.cancelled)
+    assert(partBody.cancelled)
+
+  test("later-phase object fields are NotImplemented, and a refused PUT's body is cancelled"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val body = Recording()
+    for f <- Seq[Future[?]](
+        backend.putObject(PutObjectRequest("b1", "k", 0, body, Future.never, "o",
+          precondition = Some(WritePrecondition.IfNoneMatch))),
+        backend.getObject(GetObjectRequest("b1", "k", versionId = Some("v"))),
+        backend.headObject(HeadObjectRequest("b1", "k", versionId = Some("v"))),
+        backend.deleteObject(DeleteObjectRequest("b1", "k", versionId = Some("v")))) do
+      Try(await(f)) match
+        case Failure(_: S3Error.NotImplemented) => ()
+        case other => fail(s"expected NotImplemented, got $other")
+    assert(body.cancelled)
+
+  test("a PUT whose digests disagree with its length is IncompleteBody"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val digests = BodyDigests(3, new Array[Byte](16), None)
+    val f = backend.putObject(PutObjectRequest("b1", "k", 4, ByteStream("abc".getBytes), Future.successful(digests), "o"))
+    assert(Try(await(f)).failed.get.isInstanceOf[S3Error.IncompleteBody])
+
+  test("served buffers are read-only, so a reader cannot change the stored object"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val bytes = "abc".getBytes
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+    await(backend.putObject(PutObjectRequest("b1", "k", 3, ByteStream(bytes), Future.successful(BodyDigests(3, md5, None)), "o")))
+    bytes(0) = 'z'.toByte // the caller's array is not the stored one either
+    val buf = await(await(backend.getObject(GetObjectRequest("b1", "k"))).body.read()).get
+    assert(buf.isReadOnly)
+    val again = await(await(backend.getObject(GetObjectRequest("b1", "k"))).body.read()).get
+    assert(again.get(0) == 'a'.toByte)
+
+  test("lastModified comes from the clock, truncated to the millisecond"):
+    val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123456789Z"), ZoneOffset.UTC)
+    val backend = InMemoryBackend(clock)
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(Array.emptyByteArray)
+    val info = await(backend.putObject(PutObjectRequest("b1", "k", 0, ByteStream.empty,
+      Future.successful(BodyDigests(0, md5, None)), "o")))
+    assert(info.lastModified == Instant.parse("2026-12-06T08:09:10.123Z"))
