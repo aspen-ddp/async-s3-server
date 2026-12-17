@@ -60,11 +60,11 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     assert(TestXml.child(TestXml.parse(body), "HostId") == r.headers.get("x-amz-id-2"))
 
   test("unimplemented Phase 1 operations are 501 NotImplemented naming the operation"):
-    val (r, body) = run(default, "GET", "/b")
+    val (r, body) = run(default, "GET", "/b", "uploads")
     assert(r.status == 501)
     val doc = TestXml.parse(body)
     assert(TestXml.child(doc, "Code").contains("NotImplemented"))
-    assert(TestXml.child(doc, "Message").exists(_.contains("ListObjects")))
+    assert(TestXml.child(doc, "Message").exists(_.contains("ListMultipartUploads")))
     assert(TestXml.child(doc, "Resource").contains("/b"))
     assert(TestXml.child(doc, "RequestId") == r.headers.get("x-amz-request-id"))
 

@@ -12,10 +12,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
 | `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`: the suite every backend runs against itself (ScalaTest in compile scope) |
 
@@ -106,7 +106,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
   the metadata from the same snapshot as the bytes and picks the range or fails; a range outside the object is
   `InvalidRange`. Listing: keys in UTF-8 byte
-  order, `after` exclusive, and an `after` containing the delimiter past the prefix skips its whole group (rgw).
+  order (`Listing.Utf8Order`, code points; not `String.compareTo`), `after` exclusive, and an `after` containing the
+  delimiter past the prefix skips its whole group (rgw); `maxKeys` 0 is an empty, untruncated page. `Listing.page`
+  implements this over a key-ordered scan from `Listing.start(prefix, after)`.
   Multipart uploads list by key, then `uploadId` (ids should sort by creation). CompleteMultipartUpload is
   idempotent: a retry after the upload is gone returns the object those parts produced (rgw)
 - Buckets (`BucketOperations`; owner = the requester's access key id, Phase 1's only identity):
@@ -146,7 +148,24 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `versionId=null` is the current object, any other → `InvalidArgument` (GET, HEAD, DELETE); `partNumber` on GET/HEAD
     → `NotImplemented` until L9
   - DeleteObject `204`, a missing key too; `If-Match` → `NotImplemented`
-  - Every other operation → `NotImplemented`
+- Listing (`ListOperations`, ListObjects V1 and V2):
+  - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
+    `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped
+    value), `encoding-type` (`url` in any case, else `InvalidArgument`). Ignored: `allow-unordered`, `fetch-owner`
+    in V1, `x-amz-optional-object-attributes`
+  - V1: `after` = `marker`; `Marker` always echoed (`""`); `NextMarker` whenever truncated (rgw; AWS only with a
+    delimiter). `Owner` always
+  - V2: the continuation token is unpadded URL-safe Base64 of the last key or common prefix returned; a present
+    token (even `""`) replaces `start-after`; one that is not Base64 of UTF-8 → `InvalidArgument` (ArgumentName
+    `continuation-token`). `ContinuationToken` and `StartAfter` are echoed when sent; `KeyCount` = keys + common
+    prefixes; `Owner` only with `fetch-owner=true`
+  - Contents: `Key`, `LastModified` (`yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`), quoted `ETag`, `Size`, `StorageClass`
+    `STANDARD`, `Owner` (ID and DisplayName = the object's owner), and `ChecksumAlgorithm`/`ChecksumType` when the
+    object has a checksum
+  - `encoding-type=url` percent-encodes (`SigV4.uriEncode`, `/` kept) `Key`, `Prefix`, `Delimiter`,
+    `CommonPrefixes/Prefix`, and V1's `Marker`/`NextMarker` or V2's `StartAfter`; tokens are already URL-safe.
+    Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
+- Every other operation → `NotImplemented`
 
 ## Netty adapter behavior
 

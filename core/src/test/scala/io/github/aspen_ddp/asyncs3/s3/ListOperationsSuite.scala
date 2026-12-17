@@ -1,0 +1,188 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import org.scalatest.funsuite.AnyFunSuite
+import org.w3c.dom.Element
+import scala.concurrent.Await
+import scala.concurrent.duration.*
+
+class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
+
+  private val XEtag = "\"9dd4e461268c8034f5c8564e155c67a6\""
+
+  private def handler(): S3Handler =
+    val backend = InMemoryBackend(clock)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    new S3Handler(S3Config(), provider, backend, clock)
+
+  /** PUTs `x` at `/bkt1/<rawKey>` (the key as it appears in the path, percent-encoded). */
+  private def put(h: S3Handler, rawKey: String, headers: Headers = Headers.empty): Unit =
+    val body = "x".getBytes(UTF_8)
+    val (r, b) = send(h, signed("PUT", s"/bkt1/$rawKey", payload = SigV4.sha256Hex(body), body = ByteStream(body),
+      headers = headers.add("Content-Length", "1")))
+    assert(r.status == 200, new String(b, UTF_8))
+
+  private def raw(h: S3Handler, query: String, bucket: String = "bkt1"): (Int, Array[Byte]) =
+    val (r, body) = run(h, "GET", s"/$bucket", query)
+    (r.status, body)
+
+  private def list(h: S3Handler, query: String = "", bucket: String = "bkt1"): (Int, Element) =
+    val (status, body) = raw(h, query, bucket)
+    (status, TestXml.parse(body))
+
+  private def elements(e: Element, name: String): Vector[Element] =
+    val nodes = e.getChildNodes
+    (0 until nodes.getLength).map(nodes.item).collect { case c: Element if c.getLocalName == name => c }.toVector
+
+  private def keysOf(doc: Element): Vector[String] = elements(doc, "Contents").flatMap(TestXml.child(_, "Key"))
+
+  private def prefixesOf(doc: Element): Vector[String] =
+    elements(doc, "CommonPrefixes").flatMap(TestXml.child(_, "Prefix"))
+
+  private def field(doc: Element, name: String): Option[String] = TestXml.child(doc, name)
+
+  test("ListObjects V1 answers ListBucketResult with Contents and the request echoed"):
+    val h = handler()
+    put(h, "bar"); put(h, "baz")
+    val (r, body) = run(h, "GET", "/bkt1")
+    assert(r.status == 200 && r.headers.get("Content-Type").contains("application/xml"))
+    val doc = TestXml.parse(body)
+    assert(doc.getLocalName == "ListBucketResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    assert(field(doc, "Name").contains("bkt1") && field(doc, "Prefix").contains("") && field(doc, "Marker").contains(""))
+    assert(field(doc, "MaxKeys").contains("1000") && field(doc, "IsTruncated").contains("false"))
+    assert(Seq("Delimiter", "NextMarker", "EncodingType", "KeyCount").forall(field(doc, _).isEmpty))
+    assert(keysOf(doc) == Vector("bar", "baz"))
+    val c = elements(doc, "Contents").head
+    assert(TestXml.child(c, "LastModified").contains("2026-12-06T08:09:10.000Z"))
+    assert(TestXml.child(c, "ETag").contains(XEtag) && TestXml.child(c, "Size").contains("1"))
+    assert(TestXml.child(c, "StorageClass").contains("STANDARD") && TestXml.child(c, "ChecksumAlgorithm").isEmpty)
+    val owner = elements(c, "Owner").head
+    assert(TestXml.child(owner, "ID").contains(Creds.accessKeyId))
+    assert(TestXml.child(owner, "DisplayName").contains(Creds.accessKeyId))
+
+  test("V1 pages with delimiter, prefix, marker and NextMarker"):
+    val h = handler()
+    Seq("asdf", "boo/bar", "boo/baz/xyzzy", "cquux/thud", "cquux/bla").foreach(put(h, _))
+    val (_, p1) = list(h, "delimiter=/&max-keys=1")
+    assert(keysOf(p1) == Vector("asdf") && field(p1, "IsTruncated").contains("true"))
+    assert(field(p1, "NextMarker").contains("asdf") && field(p1, "Delimiter").contains("/"))
+    val (_, p2) = list(h, "delimiter=/&max-keys=1&marker=asdf")
+    assert(prefixesOf(p2) == Vector("boo/") && field(p2, "NextMarker").contains("boo/"))
+    assert(field(p2, "Marker").contains("asdf"))
+    val (_, p3) = list(h, "delimiter=/&max-keys=1&marker=boo/")
+    assert(prefixesOf(p3) == Vector("cquux/") && field(p3, "IsTruncated").contains("false"))
+    assert(field(p3, "NextMarker").isEmpty)
+    val (_, p4) = list(h, "max-keys=2&prefix=boo/")
+    assert(keysOf(p4) == Vector("boo/bar", "boo/baz/xyzzy") && field(p4, "Prefix").contains("boo/"))
+    val (_, p5) = list(h, "max-keys=2")
+    assert(keysOf(p5) == Vector("asdf", "boo/bar") && field(p5, "NextMarker").contains("boo/bar"))
+
+  test("V2 pages with continuation tokens and counts keys and prefixes"):
+    val h = handler()
+    Seq("asdf", "boo/bar", "boo/baz/xyzzy", "cquux/thud", "cquux/bla").foreach(put(h, _))
+    val (_, whole) = list(h, "list-type=2&delimiter=/")
+    assert(field(whole, "KeyCount").contains("3"))
+    val (_, p1) = list(h, "list-type=2&delimiter=/&max-keys=1")
+    assert(keysOf(p1) == Vector("asdf") && field(p1, "KeyCount").contains("1"))
+    assert(field(p1, "ContinuationToken").isEmpty && field(p1, "Marker").isEmpty)
+    assert(elements(elements(p1, "Contents").head, "Owner").isEmpty)
+    var token = field(p1, "NextContinuationToken")
+    assert(token.isDefined)
+    var keys = keysOf(p1)
+    var prefixes = prefixesOf(p1)
+    while token.isDefined do
+      val (_, p) = list(h, s"list-type=2&delimiter=/&max-keys=1&continuation-token=${token.get}")
+      assert(field(p, "ContinuationToken") == token)
+      keys ++= keysOf(p); prefixes ++= prefixesOf(p)
+      token = field(p, "NextContinuationToken")
+      assert(token.isDefined == field(p, "IsTruncated").contains("true"))
+    assert(keys == keysOf(whole) && prefixes == prefixesOf(whole) && prefixes == Vector("boo/", "cquux/"))
+    val (_, owned) = list(h, "list-type=2&fetch-owner=true")
+    assert(TestXml.child(elements(elements(owned, "Contents").head, "Owner").head, "ID").contains(Creds.accessKeyId))
+
+  test("V2 start-after is echoed, and a continuation token replaces it"):
+    val h = handler()
+    Seq("bar", "baz", "foo", "quxx").foreach(put(h, _))
+    val (_, p1) = list(h, "list-type=2&start-after=bar&max-keys=1")
+    assert(keysOf(p1) == Vector("baz") && field(p1, "StartAfter").contains("bar"))
+    val t = field(p1, "NextContinuationToken").get
+    val (_, p2) = list(h, s"list-type=2&start-after=bar&continuation-token=$t")
+    assert(keysOf(p2) == Vector("foo", "quxx") && field(p2, "StartAfter").contains("bar"))
+    assert(field(p2, "ContinuationToken").contains(t) && field(p2, "IsTruncated").contains("false"))
+    val (_, p3) = list(h, "list-type=2&continuation-token=")
+    assert(keysOf(p3) == Vector("bar", "baz", "foo", "quxx") && field(p3, "ContinuationToken").contains(""))
+
+  test("bad listing parameters are 400 InvalidArgument"):
+    val h = handler()
+    val cases = Seq(
+      "max-keys=blah" -> "max-keys", "max-keys=-1" -> "max-keys", "max-keys=99999999999" -> "max-keys",
+      "encoding-type=foo" -> "encoding-type", "list-type=2&max-keys=x" -> "max-keys",
+      "list-type=2&continuation-token=!!!" -> "continuation-token",
+      "list-type=2&continuation-token=_w" -> "continuation-token")
+    for (query, argument) <- cases do
+      val (status, doc) = list(h, query)
+      assert(status == 400 && field(doc, "Code").contains("InvalidArgument"), query)
+      assert(field(doc, "ArgumentName").contains(argument), query)
+
+  test("max-keys over 1000 is clamped, 0 lists nothing, empty is the default"):
+    val h = handler()
+    put(h, "a")
+    assert(field(list(h, "max-keys=5000")._2, "MaxKeys").contains("1000"))
+    val (_, zero) = list(h, "max-keys=0")
+    assert(keysOf(zero).isEmpty && field(zero, "IsTruncated").contains("false") && field(zero, "MaxKeys").contains("0"))
+    val (_, empty) = list(h, "max-keys=")
+    assert(field(empty, "MaxKeys").contains("1000") && keysOf(empty) == Vector("a"))
+
+  test("encoding-type=url percent-encodes keys, prefixes, delimiter and markers"):
+    val h = handler()
+    Seq("foo%2B1/bar", "foo/bar/xyzzy", "quux%20ab/thud", "asdf%2Bb", "%C3%A9").foreach(put(h, _))
+    for v2 <- Seq("", "list-type=2&") do
+      val (_, doc) = list(h, s"${v2}delimiter=/&encoding-type=url")
+      assert(field(doc, "EncodingType").contains("url"))
+      assert(keysOf(doc) == Vector("asdf%2Bb", "%C3%A9"))
+      assert(prefixesOf(doc) == Vector("foo%2B1/", "foo/", "quux%20ab/"))
+    val (_, v1) = list(h, "prefix=a%20b&marker=x%2By&delimiter=%2B&encoding-type=url")
+    assert(field(v1, "Prefix").contains("a%20b") && field(v1, "Marker").contains("x%2By"))
+    assert(field(v1, "Delimiter").contains("%2B"))
+    val (_, v1n) = list(h, "max-keys=1&encoding-type=url")
+    assert(field(v1n, "NextMarker").contains("asdf%2Bb"))
+    val (_, v2) = list(h, "list-type=2&start-after=%C3%A9&encoding-type=URL")
+    assert(field(v2, "StartAfter").contains("%C3%A9") && field(v2, "EncodingType").contains("url"))
+
+  test("a key with a control character is a character reference, or %XX with encoding-type=url"):
+    val h = handler()
+    put(h, "a%01b"); put(h, "c")
+    val (_, body) = raw(h, "list-type=2&max-keys=1")
+    val text = new String(body, UTF_8)
+    assert(text.contains("<Key>a&#x1;b</Key>"))
+    val token = "<NextContinuationToken>([^<]*)</NextContinuationToken>".r.findFirstMatchIn(text).get.group(1)
+    val (_, next) = list(h, s"list-type=2&continuation-token=$token")
+    assert(keysOf(next) == Vector("c"))
+    val (_, encoded) = list(h, "list-type=2&encoding-type=url")
+    assert(keysOf(encoded) == Vector("a%01b", "c"))
+
+  test("objects with a checksum list ChecksumAlgorithm and ChecksumType"):
+    val h = handler()
+    val d = ChecksumAlgorithm.CRC32.newDigest()
+    d.update(ByteBuffer.wrap("x".getBytes(UTF_8)))
+    put(h, "k", Headers("x-amz-checksum-crc32" -> ChecksumAlgorithm.CRC32.encode(d.result())))
+    put(h, "plain")
+    val (_, doc) = list(h, "list-type=2")
+    val Vector(k, plain) = elements(doc, "Contents")
+    assert(TestXml.child(k, "ChecksumAlgorithm").contains("CRC32") && TestXml.child(k, "ChecksumType").contains("FULL_OBJECT"))
+    assert(TestXml.child(plain, "ChecksumAlgorithm").isEmpty && TestXml.child(plain, "ChecksumType").isEmpty)
+
+  test("listing a missing bucket is 404 NoSuchBucket; an empty delimiter is no delimiter"):
+    val h = handler()
+    for q <- Seq("", "list-type=2") do
+      val (status, doc) = list(h, q, bucket = "nobucket")
+      assert(status == 404 && field(doc, "Code").contains("NoSuchBucket"))
+    put(h, "a/b")
+    val (_, doc) = list(h, "delimiter=")
+    assert(field(doc, "Delimiter").isEmpty && keysOf(doc) == Vector("a/b") && prefixesOf(doc).isEmpty)

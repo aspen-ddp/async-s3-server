@@ -35,6 +35,7 @@ class S3Handler(
   private val authenticator = SigV4Authenticator(config.region, credentials, clock)
   private val buckets = BucketOperations(config, backend)
   private val objects = ObjectOperations(backend)
+  private val lists = ListOperations(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -71,6 +72,8 @@ class S3Handler(
       case Operation.HeadBucket => buckets.headBucket(request, context)
       case Operation.ListBuckets => buckets.listBuckets(request, context)
       case Operation.GetBucketLocation => buckets.getBucketLocation(request, context)
+      case Operation.ListObjects => lists.listObjects(request, context)
+      case Operation.ListObjectsV2 => lists.listObjectsV2(request, context)
       case Operation.PutObject => objects.putObject(request, context)
       case Operation.GetObject => objects.getObject(request, context)
       case Operation.HeadObject => objects.headObject(request, context)

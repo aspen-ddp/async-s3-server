@@ -21,3 +21,7 @@ Follow-ups from L6 (2026-12-16)
 - L9: GET/HEAD `?partNumber=N` (now NotImplemented) serves part N, with `x-amz-mp-parts-count`
 - AWS computes a CRC64NVME checksum for objects sent without one; we store none
 - `If-Modified-Since` / `If-Unmodified-Since` accept RFC 1123 dates only (not RFC 850 or asctime)
+
+Follow-ups from L7 (2026-12-16)
+- Listing ignores rgw's `allow-unordered` and `x-amz-optional-object-attributes` (RestoreStatus)
+- Unencoded listings of keys with characters below U+0020 are not well-formed XML 1.0 (`&#xH;`), as in S3

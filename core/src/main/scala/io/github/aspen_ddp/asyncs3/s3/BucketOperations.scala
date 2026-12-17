@@ -92,4 +92,5 @@ object BucketOperations:
   /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
   val MaxConfigurationBytes: Long = 1L << 20
 
-  private val IsoDate = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
+  /** S3's timestamp form in XML bodies (`CreationDate`, `LastModified`). */
+  private[s3] val IsoDate = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)

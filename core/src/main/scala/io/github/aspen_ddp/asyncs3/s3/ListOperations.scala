@@ -1,0 +1,154 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.http.HttpResponse
+import io.github.aspen_ddp.asyncs3.storage.{ChecksumType, ListObjectsRequest, ListObjectsResult, ObjectInfo,
+  StorageBackend}
+import io.github.aspen_ddp.asyncs3.xml.XmlWriter
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.{Base64, Locale}
+import scala.concurrent.{ExecutionContext, Future}
+
+/** ListObjects (V1) and ListObjectsV2. Marker, start-after and continuation tokens all map onto the backend's
+  * `after`; a continuation token is the URL-safe Base64 of the last key or common prefix returned.
+  */
+final class ListOperations(backend: StorageBackend)(using ExecutionContext):
+  import ListOperations.*
+
+  private def bucketName(request: S3Request): String = request.resource match
+    case Resource.Bucket(name) => name
+    case other => throw IllegalArgumentException(s"not a bucket: $other")
+
+  /** The parameters both versions share. */
+  private final case class Common(prefix: String, delimiter: Option[String], maxKeys: Int, urlEncoded: Boolean)
+
+  private def common(q: QueryParams): Either[S3Error, Common] =
+    for
+      maxKeys <- parseMaxKeys(q.get("max-keys"))
+      urlEncoded <- parseEncodingType(q.get("encoding-type"))
+    yield Common(q.get("prefix").getOrElse(""), q.get("delimiter").filter(_.nonEmpty), maxKeys, urlEncoded)
+
+  private def fetch(request: S3Request, c: Common, after: Option[String]): Future[ListObjectsResult] =
+    backend.listObjects(ListObjectsRequest(bucketName(request), c.prefix, c.delimiter, after, c.maxKeys))
+
+  def listObjects(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val q = request.query
+    common(q) match
+      case Left(error) => Future.failed(error)
+      case Right(c) =>
+        val marker = q.get("marker").getOrElse("")
+        fetch(request, c, Some(marker).filter(_.nonEmpty)).map: r =>
+          val w = Writer(c.urlEncoded)
+          w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
+          w.leaf("Name", bucketName(request))
+          w.encoded("Prefix", c.prefix)
+          w.encoded("Marker", marker)
+          w.leaf("MaxKeys", c.maxKeys.toString)
+          header(w, c)
+          w.leaf("IsTruncated", r.truncated.toString)
+          r.nextAfter.foreach(w.encoded("NextMarker", _))
+          entries(w, r, withOwner = true)
+          w.close()
+          S3Handler.xmlResponse(200, w.toBytes)
+
+  def listObjectsV2(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val q = request.query
+    val token = q.get("continuation-token")
+    val startAfter = q.get("start-after")
+    val parsed =
+      for
+        c <- common(q)
+        // A present token (even empty) replaces start-after, as in rgw.
+        after <- token.fold(Right(startAfter.filter(_.nonEmpty)))(decodeToken)
+      yield (c, after)
+    parsed match
+      case Left(error) => Future.failed(error)
+      case Right((c, after)) =>
+        fetch(request, c, after).map: r =>
+          val w = Writer(c.urlEncoded)
+          w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
+          w.leaf("Name", bucketName(request))
+          w.encoded("Prefix", c.prefix)
+          w.leaf("MaxKeys", c.maxKeys.toString)
+          header(w, c)
+          w.leaf("IsTruncated", r.truncated.toString)
+          entries(w, r, withOwner = q.get("fetch-owner").exists(_.equalsIgnoreCase("true")))
+          token.foreach(w.leaf("ContinuationToken", _))
+          r.nextAfter.foreach(a => w.leaf("NextContinuationToken", encodeToken(a)))
+          w.leaf("KeyCount", (r.objects.size + r.commonPrefixes.size).toString)
+          startAfter.foreach(w.encoded("StartAfter", _))
+          w.close()
+          S3Handler.xmlResponse(200, w.toBytes)
+
+  private def header(w: Writer, c: Common): Unit =
+    c.delimiter.foreach(w.encoded("Delimiter", _))
+    if c.urlEncoded then w.leaf("EncodingType", "url")
+
+  private def entries(w: Writer, r: ListObjectsResult, withOwner: Boolean): Unit =
+    for o <- r.objects do contents(w, o, withOwner)
+    for p <- r.commonPrefixes do
+      w.open("CommonPrefixes")
+      w.encoded("Prefix", p)
+      w.close()
+
+  private def contents(w: Writer, o: ObjectInfo, withOwner: Boolean): Unit =
+    w.open("Contents")
+    w.encoded("Key", o.key)
+    w.leaf("LastModified", BucketOperations.IsoDate.format(o.lastModified))
+    w.leaf("ETag", "\"" + o.etag + "\"")
+    w.leaf("Size", o.size.toString)
+    w.leaf("StorageClass", "STANDARD")
+    if withOwner then w.open("Owner").leaf("ID", o.owner).leaf("DisplayName", o.owner).close()
+    for c <- o.checksum do
+      w.leaf("ChecksumAlgorithm", c.algorithm.name)
+      w.leaf("ChecksumType", c.checksumType match
+        case ChecksumType.FullObject => "FULL_OBJECT"
+        case ChecksumType.Composite => "COMPOSITE")
+    w.close()
+
+object ListOperations:
+  /** The most items one listing page returns; larger `max-keys` values are clamped to it. */
+  val MaxKeys = 1000
+
+  /** The continuation token for a page ending at `after`: unpadded URL-safe Base64 of its UTF-8 bytes. */
+  def encodeToken(after: String): String = Base64.getUrlEncoder.withoutPadding.encodeToString(after.getBytes(UTF_8))
+
+  /** The `after` a continuation token stands for; `""` means none. */
+  def decodeToken(token: String): Either[S3Error, Option[String]] =
+    if token.isEmpty then Right(None)
+    else
+      val decoder = UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+      try Right(Some(decoder.decode(ByteBuffer.wrap(Base64.getUrlDecoder.decode(token))).toString))
+      catch
+        case _: IllegalArgumentException | _: CharacterCodingException =>
+          Left(S3Error.InvalidArgument("The continuation token provided is incorrect",
+            Some("continuation-token" -> token)))
+
+  private def parseMaxKeys(value: Option[String]): Either[S3Error, Int] = value.filter(_.nonEmpty) match
+    case None => Right(MaxKeys)
+    case Some(v) =>
+      v.toIntOption.filter(_ => v.forall(c => c >= '0' && c <= '9')) match
+        case Some(n) => Right(math.min(n, MaxKeys))
+        case None => Left(S3Error.InvalidArgument("Provided max-keys not an integer or within integer range",
+          Some("max-keys" -> v)))
+
+  private def parseEncodingType(value: Option[String]): Either[S3Error, Boolean] = value match
+    case None => Right(false)
+    case Some(v) if v.toLowerCase(Locale.ROOT) == "url" => Right(true)
+    case Some(v) => Left(S3Error.InvalidArgument("Invalid Encoding Method specified in Request",
+      Some("encoding-type" -> v)))
+
+  /** An `XmlWriter` whose `encoded` fields are percent-encoded (`/` kept) when the listing asked for it. */
+  private final class Writer(urlEncoded: Boolean):
+    private val w = XmlWriter()
+    def open(name: String, attrs: (String, String)*): Writer = { w.open(name, attrs*); this }
+    def close(): Writer = { w.close(); this }
+    def leaf(name: String, text: String): Writer = { w.leaf(name, text); this }
+    def encoded(name: String, text: String): Writer =
+      leaf(name, if urlEncoded then SigV4.uriEncode(text.getBytes(UTF_8), encodeSlash = false) else text)
+    def toBytes: Array[Byte] = w.toBytes
