@@ -202,3 +202,12 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
   test("checks before the credential lookup win over an unknown key"):
     val e = err(signed(at = Now.minusSeconds(3600), creds = Credentials("AKIDNOPE", Secret)))
     assert(e.isInstanceOf[S3Error.RequestTimeTooSkewed])
+
+  test("header names are lowercased independently of the default locale"):
+    val saved = java.util.Locale.getDefault
+    java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+    try
+      // In Turkish, "I".toLowerCase is a dotless i, so a locale-sensitive check would find x-amz-meta-ıd unsigned.
+      val r = signed(req(headers = Headers("X-Amz-Meta-Id" -> "1")))
+      assert(ok(r).accessKeyId == Akid)
+    finally java.util.Locale.setDefault(saved)

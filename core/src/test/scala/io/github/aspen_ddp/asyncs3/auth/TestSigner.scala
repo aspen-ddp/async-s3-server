@@ -2,6 +2,7 @@ package io.github.aspen_ddp.asyncs3.auth
 
 import io.github.aspen_ddp.asyncs3.http.HttpRequest
 import java.time.{Instant, ZoneOffset}
+import java.util.Locale
 import java.time.format.DateTimeFormatter
 
 /** Signs requests the way an SDK does, for tests: SigV4 in the `Authorization` header, service `s3`. */
@@ -17,7 +18,7 @@ object TestSigner:
     var headers = request.headers.set("x-amz-date", amzDate)
     if !headers.contains("x-amz-content-sha256") then headers = headers.add("x-amz-content-sha256", payloadHash)
     if !headers.contains("host") then headers = headers.add("Host", "localhost")
-    val signed = headers.entries.map(_._1.toLowerCase).filterNot(_ == "authorization").distinct.sorted
+    val signed = headers.entries.map(_._1.toLowerCase(Locale.ROOT)).filterNot(_ == "authorization").distinct.sorted
     val creq = SigV4.canonicalRequest(request.method, SigV4.canonicalUri(request.rawPath).get,
       SigV4.canonicalQuery(request.rawQuery).get, headers, signed, headers.get("x-amz-content-sha256").get)
     val date = amzDate.take(8)

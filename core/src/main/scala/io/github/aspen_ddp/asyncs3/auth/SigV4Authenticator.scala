@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.s3.{QueryParams, S3Error}
 import io.github.aspen_ddp.asyncs3.s3.S3Error.*
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.security.MessageDigest
+import java.util.Locale
 import java.time.format.{DateTimeFormatter, DateTimeParseException, ResolverStyle}
 import java.time.temporal.ChronoUnit
 import java.time.{Clock, Duration, Instant, LocalDateTime, ZoneOffset, ZonedDateTime}
@@ -127,7 +128,7 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
 
   /** `host` and every `x-amz-*` header but `x-amz-content-sha256` (already the payload hash) must be signed. */
   private def unsigned(request: HttpRequest, signed: Seq[String]): Either[S3Error, Unit] =
-    val names = request.headers.entries.map(_._1.toLowerCase)
+    val names = request.headers.entries.map(_._1.toLowerCase(Locale.ROOT))
     val required = "host" +: names.filter(n => n.startsWith("x-amz-") && n != "x-amz-content-sha256")
     val missing = required.distinct.filterNot(signed.contains).sorted
     if missing.isEmpty then Right(()) else Left(HeadersNotSigned(missing))

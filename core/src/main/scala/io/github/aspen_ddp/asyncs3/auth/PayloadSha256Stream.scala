@@ -4,6 +4,7 @@ import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
 /** Passes `inner` through unchanged while hashing it. At end of stream, a SHA-256 other than `expectedHex` (the
@@ -27,7 +28,7 @@ final class PayloadSha256Stream(inner: ByteStream, expectedHex: String)(using Ex
             if !finished then
               finished = true
               val computed = SigV4.hex(digest.digest())
-              if computed != expectedHex.toLowerCase then
+              if computed != expectedHex.toLowerCase(Locale.ROOT) then
                 val e = S3Error.XAmzContentSHA256Mismatch(expectedHex, computed)
                 failure = Some(e)
                 throw e
