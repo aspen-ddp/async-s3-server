@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.time.format.DateTimeFormatter
@@ -11,18 +12,26 @@ import scala.util.control.NonFatal
 
 final case class S3Config(region: String = "us-east-1")
 
-/** Serves the S3 protocol: routes each request, dispatches it, and renders every failure as S3's XML error
-  * document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
+/** Who is asking, for an operation: the request id (`x-amz-request-id`) and the authenticated access key id. */
+final case class RequestContext(requestId: String, accessKeyId: String)
+
+/** Serves the S3 protocol: authenticates each request (SigV4), routes it, dispatches it, and renders every failure
+  * as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
   */
-class S3Handler(config: S3Config, clock: Clock = Clock.systemUTC())(using ExecutionContext) extends HttpHandler:
+class S3Handler(config: S3Config, credentials: CredentialProvider, clock: Clock = Clock.systemUTC())(using
+  ExecutionContext) extends HttpHandler:
   import S3Handler.*
+
+  private val authenticator = SigV4Authenticator(config.region, credentials, clock)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
     val hostId = newId2()
-    val result = Router.route(request) match
-      case Left(error) => Future.failed(error)
-      case Right(s3Request) => Future.delegate(dispatch(s3Request, requestId))
+    val result = Future.delegate:
+      authenticator.authenticate(request).flatMap: auth =>
+        Router.route(request.copy(body = auth.body)) match
+          case Left(error) => Future.failed(error)
+          case Right(s3Request) => dispatch(s3Request, RequestContext(requestId, auth.accessKeyId))
     result
       .recover:
         case error: S3Error => errorResponse(error, request, requestId, hostId)
@@ -33,7 +42,7 @@ class S3Handler(config: S3Config, clock: Clock = Clock.systemUTC())(using Execut
       .map(addCommonHeaders(_, requestId, hostId))
 
   /** Performs a routed operation. Later chunks and tests override it to plug in operations. */
-  protected def dispatch(request: S3Request, requestId: String): Future[HttpResponse] =
+  protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
     request.operation match
       case Operation.GetBucketLocation => Future.successful(bucketLocation)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))

@@ -1,6 +1,8 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
+import java.nio.charset.StandardCharsets.UTF_8
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.time.{Clock, Instant, ZoneOffset}
@@ -14,11 +16,26 @@ class S3HandlerSuite extends AnyFunSuite:
 
   private val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10Z"), ZoneOffset.UTC)
 
-  private def run(handler: S3Handler, method: String, path: String, query: String = ""): (HttpResponse, Array[Byte]) =
-    val r = Await.result(handler.handle(HttpRequest(method, path, query, Headers.empty, ByteStream.empty)), 5.seconds)
+  private val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+  private val provider = CredentialProvider.static(Creds)
+
+  /** A request signed with `Creds`. A path that cannot be decoded is signed as `/` and then put back. */
+  private def signed(method: String, path: String, query: String = "", region: String = "us-east-1",
+    at: Instant = clock.instant(), payload: String = SigV4.UnsignedPayload,
+    body: ByteStream = ByteStream.empty): HttpRequest =
+    val canSign = SigV4.canonicalUri(path).isDefined
+    val r = HttpRequest(method, if canSign then path else "/", query, Headers.empty, body)
+    TestSigner.sign(r, Creds, region, at, payload).copy(rawPath = path)
+
+  private def send(handler: S3Handler, request: HttpRequest): (HttpResponse, Array[Byte]) =
+    val r = Await.result(handler.handle(request), 5.seconds)
     (r, Await.result(ByteStream.readAll(r.body, 1 << 20), 5.seconds))
 
-  private val default = new S3Handler(S3Config(), clock)
+  private def run(handler: S3Handler, method: String, path: String, query: String = "",
+    region: String = "us-east-1"): (HttpResponse, Array[Byte]) =
+    send(handler, signed(method, path, query, region))
+
+  private val default = new S3Handler(S3Config(), provider, clock)
 
   /** Runs `f` with System.err captured, so expected stack traces do not clutter the test output. */
   private def quietly[T](f: => T): T =
@@ -27,8 +44,8 @@ class S3HandlerSuite extends AnyFunSuite:
     try f
     finally System.setErr(saved)
 
-  private class Failing(failure: => Future[HttpResponse]) extends S3Handler(S3Config(), clock):
-    override protected def dispatch(request: S3Request, requestId: String): Future[HttpResponse] = failure
+  private class Failing(failure: => Future[HttpResponse]) extends S3Handler(S3Config(), provider, clock):
+    override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] = failure
 
   test("GetBucketLocation in us-east-1 is an empty constraint"):
     val (r, body) = run(default, "GET", "/b", "location")
@@ -41,7 +58,7 @@ class S3HandlerSuite extends AnyFunSuite:
     assert(doc.getTextContent == "")
 
   test("GetBucketLocation in another region names it"):
-    val (_, body) = run(new S3Handler(S3Config("eu-west-3"), clock), "GET", "/b", "location")
+    val (_, body) = run(new S3Handler(S3Config("eu-west-3"), provider, clock), "GET", "/b", "location", region = "eu-west-3")
     assert(TestXml.parse(body).getTextContent == "eu-west-3")
 
   test("every response has a request id, id-2 and Date"):
@@ -97,3 +114,66 @@ class S3HandlerSuite extends AnyFunSuite:
     val doc = TestXml.parse(body)
     assert(TestXml.child(doc, "Code").contains("NoSuchKey"))
     assert(TestXml.child(doc, "Key").contains("k"))
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  test("an unsigned request is 403 AccessDenied"):
+    val (r, body) = send(default, HttpRequest("GET", "/b", "location", Headers.empty, ByteStream.empty))
+    assert(r.status == 403)
+    assert(code(body).contains("AccessDenied"))
+    assert(TestXml.child(TestXml.parse(body), "Resource").contains("/b"))
+    assert(r.headers.get("x-amz-request-id").isDefined)
+    assert(r.headers.get("x-amz-id-2").isDefined)
+    assert(r.headers.get("Date").isDefined)
+    val (h, hb) = send(default, HttpRequest("HEAD", "/b", "location", Headers.empty, ByteStream.empty))
+    assert(h.status == 403)
+    assert(hb.isEmpty)
+
+  test("a tampered signature is 403 SignatureDoesNotMatch"):
+    val r = signed("GET", "/b", "location")
+    val auth = r.headers.get("Authorization").get
+    val tampered = r.copy(headers = r.headers.set("Authorization", auth.dropRight(1) + (if auth.last == '0' then "1" else "0")))
+    val (resp, body) = send(default, tampered)
+    assert(resp.status == 403)
+    assert(code(body).contains("SignatureDoesNotMatch"))
+
+  test("a request signed 16 minutes early is RequestTimeTooSkewed, with the server's Date"):
+    val (r, body) = send(default, signed("GET", "/b", "location", at = clock.instant().minusSeconds(16 * 60)))
+    assert(r.status == 403)
+    assert(code(body).contains("RequestTimeTooSkewed"))
+    assert(r.headers.get("Date").contains("Sun, 06 Dec 2026 08:09:10 GMT"))
+
+  test("dispatch receives the access key id and the request id"):
+    @volatile var seen: Option[RequestContext] = None
+    val h = new S3Handler(S3Config(), provider, clock):
+      override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
+        seen = Some(context)
+        Future.successful(HttpResponse(200))
+    val (r, _) = run(h, "GET", "/b/k")
+    assert(r.status == 200)
+    assert(seen.map(_.accessKeyId).contains(Creds.accessKeyId))
+    assert(seen.map(_.requestId) == r.headers.get("x-amz-request-id"))
+
+  private class ReadsBody extends S3Handler(S3Config(), provider, clock):
+    @volatile var body: Option[String] = None
+    override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
+      ByteStream.readAll(request.http.body, 1024).map: bytes =>
+        body = Some(new String(bytes, UTF_8))
+        HttpResponse(200)
+
+  test("a signed body is verified as dispatch reads it"):
+    val hash = SigV4.sha256Hex("hello".getBytes(UTF_8))
+    val good = ReadsBody()
+    val (r1, _) = send(good, signed("PUT", "/b/k", payload = hash, body = ByteStream("hello".getBytes(UTF_8))))
+    assert(r1.status == 200)
+    assert(good.body.contains("hello"))
+    val bad = ReadsBody()
+    val (r2, body) = send(bad, signed("PUT", "/b/k", payload = hash, body = ByteStream("jello".getBytes(UTF_8))))
+    assert(r2.status == 400)
+    assert(code(body).contains("XAmzContentSHA256Mismatch"))
+    assert(bad.body.isEmpty)
+
+  test("authentication comes before routing"):
+    val (r, body) = send(default, HttpRequest("OPTIONS", "/b", "", Headers.empty, ByteStream.empty))
+    assert(r.status == 403)
+    assert(code(body).contains("AccessDenied"))

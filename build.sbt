@@ -21,7 +21,7 @@ lazy val core = (project in file("core"))
   )
 
 lazy val netty = (project in file("netty"))
-  .dependsOn(core)
+  .dependsOn(core % "compile->compile;test->test")
   .settings(commonSettings)
   .settings(
     name := "async-s3-server-netty",

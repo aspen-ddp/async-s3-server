@@ -13,6 +13,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`), no XML library                   |
 | `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`                      |
+| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`        |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
@@ -44,7 +45,25 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   RequestId and HostId (= `x-amz-id-2`). Error documents always parse: characters XML 1.0 forbids become U+FFFD
   in Message, and an extra field or Resource holding one is left out (listings will escape them as `&#xH;`, as
   S3 does). Errors to `HEAD` keep the status but have no body
-- `S3Handler.handle`: route, then `dispatch` (overridable; a synchronous throw counts as a failure). `S3Error`
+- Authentication (`SigV4Authenticator`, before routing): SigV4 in the `Authorization` header only, service `s3`,
+  the handler's region. No `Authorization` → `AccessDenied` (presigned query → `NotImplemented`, SigV2 query →
+  `InvalidRequest`); another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential scope,
+  wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
+  `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
+  `RequestTimeTooSkewed`; `x-amz-content-sha256` missing → `InvalidRequest`, not a hash, `UNSIGNED-PAYLOAD` or a
+  `STREAMING-*` value → `InvalidArgument`; `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
+  `AccessDenied` with `HeadersNotSigned`; then the key lookup (`InvalidAccessKeyId`) and the constant-time
+  signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). All checks but the last two come before
+  the `CredentialProvider` is asked
+- Canonical request: the path and each query name/value are decoded once and re-encoded (as rgw: `~`/`%7E`,
+  `%2F`/`/` sign alike; `+` in the query is a space); header values trimmed, inner whitespace collapsed, repeats
+  joined by `,`. Header values, like `rawPath`/`rawQuery`, are byte strings, and the canonical request is hashed
+  as ISO-8859-1 bytes, i.e. exactly the bytes the client signed
+- Payload: a signed SHA-256 is checked as the body streams (`PayloadSha256Stream`): a mismatch fails the read at
+  end of stream with `XAmzContentSHA256Mismatch`, so a handler must read to the end before committing.
+  `UNSIGNED-PAYLOAD` passes the body through; `STREAMING-*` → `NotImplemented` until L4
+- `S3Handler.handle`: authenticate, route, then `dispatch(request, RequestContext(requestId, accessKeyId))`
+  (overridable; a synchronous throw counts as a failure). `S3Error`
   failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)

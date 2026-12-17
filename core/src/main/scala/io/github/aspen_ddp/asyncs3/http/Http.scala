@@ -4,7 +4,8 @@ import scala.concurrent.Future
 
 /** A request as seen on the wire. `rawPath` and `rawQuery` are undecoded, as SigV4 needs them; `rawQuery` is `""`
   * when absent. Both are byte strings: each char is one byte of the request target (U+0000 to U+00FF, i.e.
-  * ISO-8859-1), so a client's unescaped UTF-8 arrives as several chars. Adapters must keep this contract.
+  * ISO-8859-1), so a client's unescaped UTF-8 arrives as several chars. Header values are byte strings in the same
+  * way (SigV4 signs the bytes the client sent). Adapters must keep this contract.
   */
 final case class HttpRequest(method: String, rawPath: String, rawQuery: String, headers: Headers, body: ByteStream)
 
