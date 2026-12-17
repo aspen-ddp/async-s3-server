@@ -51,6 +51,20 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(S3Error.MetadataTooLarge(2049, 2048).extraFields == Seq("Size" -> "2049", "MaxSizeAllowed" -> "2048"))
     assert(S3Error.MetadataTooLarge(2049, 2048).status == 400)
 
+  test("OperationAborted renders as 409 and ServiceUnavailable as 503"):
+    val a = S3Error.OperationAborted()
+    assert(a.code == "OperationAborted" && a.status == 409)
+    assert(a.message == "A conflicting conditional operation is currently in progress against this resource. Try again.")
+    val s = S3Error.ServiceUnavailable()
+    assert(s.code == "ServiceUnavailable" && s.status == 503)
+    assert(s.message == "Please reduce your request rate.")
+    val ra = ErrorResponse(a, "/b", "X", "H", headRequest = false)
+    assert(ra.status == 409)
+    assert(TestXml.child(TestXml.parse(body(ra)), "Code").contains("OperationAborted"))
+    val rs = ErrorResponse(s, "/b", "X", "H", headRequest = false)
+    assert(rs.status == 503)
+    assert(TestXml.child(TestXml.parse(body(rs)), "Code").contains("ServiceUnavailable"))
+
   test("fields holding characters XML 1.0 forbids are left out, so the document still parses"):
     val key = "a\u0001b"
     val r = ErrorResponse(S3Error.NoSuchKey(key), "/b/a\u0001b", "X", "H", headRequest = false)

@@ -42,6 +42,13 @@ object S3Error:
       extends S3Error("BucketNotEmpty", 409, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
+  final case class OperationAborted(
+      message: String = "A conflicting conditional operation is currently in progress against this resource. Try again.")
+      extends S3Error("OperationAborted", 409, message)
+
+  final case class ServiceUnavailable(message: String = "Please reduce your request rate.")
+      extends S3Error("ServiceUnavailable", 503, message)
+
   final case class EntityTooSmall(
     proposedSize: Long,
     minSizeAllowed: Long,
