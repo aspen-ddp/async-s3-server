@@ -328,7 +328,9 @@ Validation section).
   Expected: all OK.
 
 - [ ] **Step 4: Write `cleanup_shim.py`**, a pytest plugin.
-  - In `pytest_configure`, it imports `s3tests.functional` and replaces its module attribute `list_versions` with
+  - In `pytest_collection_finish` it takes `sys.modules['s3tests.functional']`. Not in `pytest_configure`: `s3tests`
+    becomes importable only once collection has put the rootdir on `sys.path`. It replaces that module's attribute
+    `list_versions` with
     `list_versions(client, bucket, batch_size)`.
   - The replacement pages `list_objects_v2(Bucket=..., MaxKeys=batch_size, ContinuationToken=...)` and yields
     `[{'Key': k} for each Contents]`.
