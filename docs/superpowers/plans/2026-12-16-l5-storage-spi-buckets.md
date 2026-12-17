@@ -16,7 +16,7 @@ conditional/range decisions, which it hands to the backend as a function so they
 **Tech Stack:** Scala 3.7.3 (quiet syntax), sbt, ScalaTest 3.2.18, JDK StAX (`javax.xml.stream`) for request XML,
 Netty 4.2 (tests only in this chunk).
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L5; "Core library shape";
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L5; "Core library shape";
 "Anti-goals"). Repository conventions: `CLAUDE.md`. Follow-ups: `Backlog.txt`.
 
 ## Global Constraints

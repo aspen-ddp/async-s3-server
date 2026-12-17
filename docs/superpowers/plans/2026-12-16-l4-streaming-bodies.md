@@ -15,7 +15,7 @@
 
 **Tech Stack:** Scala 3.7.3, sbt, ScalaTest 3.2.18. JDK only: `java.util.zip.CRC32`/`CRC32C`, `MessageDigest` MD5/SHA-1/SHA-256, `java.util.Base64`, and the existing `SigV4` HMAC.
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L4; "Core library shape": composable `ByteStream` decoders, and "the core computes MD5 (for the ETag) and the requested checksums while streaming and hands the finished values to the backend's commit step"). Reference: `../ceph/src/rgw/rgw_auth_s3.cc` (`AWSv4ComplMulti`), which is lax where this plan is strict (see rulings below).
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L4; "Core library shape": composable `ByteStream` decoders, and "the core computes MD5 (for the ETag) and the requested checksums while streaming and hands the finished values to the backend's commit step"). Reference: `../ceph/src/rgw/rgw_auth_s3.cc` (`AWSv4ComplMulti`), which is lax where this plan is strict (see rulings below).
 
 ## Global Constraints
 

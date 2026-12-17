@@ -19,7 +19,7 @@ AbortMultipartUpload, ListParts, ListMultipartUploads, and GET/HEAD `?partNumber
 
 **Tech Stack:** Scala 3.7.3 (quiet syntax), sbt, ScalaTest 3.2.18.
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
 - Relevant parts: chunk L9 ("Create, UploadPart, Complete (part ETag validation, `md5(part md5s)-N` ETag,
   minimum part size), Abort, ListParts, ListMultipartUploads"), "The storage interface" (the library ships ETag
   helpers backends reuse), and "Digests".

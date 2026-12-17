@@ -20,7 +20,7 @@ that list.
 **Tech Stack:** Scala 3.7.3 and Netty (existing), bash, Python 3 stdlib (report), `uv` (venvs, AWS CLI via `uvx`),
 pytest (s3-tests' own requirements plus `pytest-timeout`).
 
-**Spec:** `/home/rakis/devel/amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L11, and the
+**Spec:** `/home/rakis/devel/amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L11, and the
 Validation section).
 
 ## Global Constraints

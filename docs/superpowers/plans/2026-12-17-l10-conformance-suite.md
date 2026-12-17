@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make the testkit conformance suite one that amoeba-s3 can run against the Aspen backend inside Aspen's
+**Goal:** Make the testkit conformance suite one that amoebas3 can run against the Aspen backend inside Aspen's
 `IntegrationTestSuite`, area by area as the backend grows, and document how.
 
 **Architecture:**
@@ -27,19 +27,19 @@
 
 **Tech Stack:** Scala 3.7.3 (quiet syntax), sbt, ScalaTest 3.2.18 (`AsyncFunSuiteLike`).
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
 - **Chunk L10:** "The testkit suite gathered from L5-L9's backend-level tests, run against the in-memory backend.
   (Grow it in each of L5-L9; L10 makes it reusable and documented)".
-- **Modules:** testkit is "Published, so amoeba-s3 runs it against the Aspen backend".
+- **Modules:** testkit is "Published, so amoebas3 runs it against the Aspen backend".
 - **Validation:** "The testkit conformance suite run by every backend (in-memory in async-s3-server, Aspen in
-  amoeba-s3 using Aspen's `IntegrationTestSuite` / `TestNetwork` fixtures and `PinAudit`)".
+  amoebas3 using Aspen's `IntegrationTestSuite` / `TestNetwork` fixtures and `PinAudit`)".
 - **Conventions:** `CLAUDE.md`.
 
 ## Global Constraints
 
 - Scala `3.7.3`, quiet syntax, `scalacOptions ++= Seq("-feature", "-deprecation")`; packages under
   `io.github.aspen_ddp.asyncs3`; no warnings
-- testkit depends on `core` only, with ScalaTest in compile scope (it is published for amoeba-s3)
+- testkit depends on `core` only, with ScalaTest in compile scope (it is published for amoebas3)
 - Concurrency is `scala.concurrent.Future` with an explicitly supplied `ExecutionContext`
 - No conformance test or helper blocks a thread: no `Await`, `Thread.sleep`, latch or `synchronized` wait
 - Every conformance test keeps its current name and assertions; only the plumbing changes, except where a
@@ -165,9 +165,9 @@
 3. **A `settle()` that is skipped on failure, or a failing `settle()` swallowed:** Aspen would then leave
    transactions running into the next test's network, or hide a stuck transaction. Pinned by
    `ConformanceSupportSuite` (Task 1).
-4. **A member name that clashes with `IntegrationTestSuite`, `AsyncFunSuite` or `Matchers`:** amoeba-s3 would not
+4. **A member name that clashes with `IntegrationTestSuite`, `AsyncFunSuite` or `Matchers`:** amoebas3 would not
    compile. Pinned by `PerTestBackendConformanceSuite` extending `AspenShapedSuite` (Tasks 1–5).
-5. **An area that quietly calls a later area's operations:** amoeba-s3 could not run it at its stage. Pinned by
+5. **An area that quietly calls a later area's operations:** amoebas3 could not run it at its stage. Pinned by
    `BucketStageConformanceSuite` and `ObjectStageConformanceSuite` (Tasks 1–2).
 
 ---

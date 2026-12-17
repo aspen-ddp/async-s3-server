@@ -8,7 +8,7 @@
 
 **Tech Stack:** Scala 3.7.3, sbt 1.11.6, ScalaTest 3.2.18, Netty 4.2.19.Final (`netty-codec-http`, the version Aspen uses), JDK 25.
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunks L0 and L1)
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunks L0 and L1)
 
 ## Global Constraints
 

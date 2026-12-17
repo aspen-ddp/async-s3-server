@@ -2,8 +2,8 @@
 
 A Scala 3 library implementing the S3 protocol, so that S3 clients (SDKs, rclone, restic, backup tools, data lake
 engines) can use any storage. It is independent of the storage backend and of the HTTP server that carries its traffic.
-`amoeba-s3` implements the storage interface on Aspen and ships the runnable server; other Scala projects can use the
-library to put S3 in front of their own storage. Design spec: `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
+`amoebas3` implements the storage interface on Aspen and ships the runnable server; other Scala projects can use the
+library to put S3 in front of their own storage. Design spec: `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md`.
 A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 ## Modules
@@ -17,7 +17,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoeba-s3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 

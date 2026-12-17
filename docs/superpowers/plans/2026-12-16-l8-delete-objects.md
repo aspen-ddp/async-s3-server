@@ -14,7 +14,7 @@ the core owns (key length, version id), calls the backend once, and renders `Del
 
 **Tech Stack:** Scala 3.7.3 (quiet syntax), sbt, ScalaTest 3.2.18.
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md`. Relevant parts: chunk L8 ("XML
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md`. Relevant parts: chunk L8 ("XML
 request parsing (with `Content-MD5` / checksum validation), quiet mode, per-key errors") and "The storage
 interface". Conventions: `CLAUDE.md`. The backend contract is `StorageBackend.deleteObjects` ("One result per
 identifier, in order. A missing bucket fails the whole call with `NoSuchBucket`.").

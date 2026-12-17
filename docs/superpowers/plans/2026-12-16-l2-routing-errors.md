@@ -8,7 +8,7 @@
 
 **Tech Stack:** Scala 3.7.3, sbt, ScalaTest 3.2.18, JDK only (`javax.xml.parsers` in tests to check well-formedness). Netty only in the end-to-end test.
 
-**Spec:** `../amoeba-s3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L2). Phase 1 feature list: `../aspen/docs/potential_integrations/s3.md`, "Phase 1". Reference behaviour: `../ceph/src/rgw` (`rgw_rest_s3.cc` for dispatch, `rgw_common.cc` `url_decode`).
+**Spec:** `../amoebas3/docs/superpowers/specs/2026-12-16-s3-server-design.md` (chunk L2). Phase 1 feature list: `../aspen/docs/potential_integrations/s3.md`, "Phase 1". Reference behaviour: `../ceph/src/rgw` (`rgw_rest_s3.cc` for dispatch, `rgw_common.cc` `url_decode`).
 
 ## Global Constraints
 

@@ -4,7 +4,7 @@ import io.github.aspen_ddp.asyncs3.storage.{InMemoryBackend, StorageBackend}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.Future
 
-/** The conformance suite as amoeba-s3 runs it: a fresh backend per test, built in `withFixture`, running on the
+/** The conformance suite as amoebas3 runs it: a fresh backend per test, built in `withFixture`, running on the
   * suite's serial `executionContext` (so test code that blocks the test thread deadlocks and times out), in a
   * suite with `IntegrationTestSuite`'s members, and `settle()` waiting as Aspen's would.
   */
