@@ -13,6 +13,7 @@ import scala.concurrent.{ExecutionContext, Future}
   * GetBucketVersioning. Phase 1: the owner is the requester's access key id.
   */
 final class BucketOperations(config: S3Config, backend: StorageBackend)(using ExecutionContext):
+  import BucketOperations.MaxBuckets
   import BucketOperations.*
 
   private def bucketName(request: S3Request): String = request.resource match
@@ -64,20 +65,46 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
     backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
       HttpResponse(200, Headers("x-amz-bucket-region" -> config.region))
 
+  /** The requester's buckets in name order, filtered by `prefix` and `bucket-region` (every bucket is in this
+    * server's region), `max-buckets` (1 to 10000) at a time with a `ContinuationToken` while more remain. Without
+    * `max-buckets`, every bucket in one response.
+    */
   def listBuckets(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.listBuckets(ListBucketsRequest(context.accessKeyId)).map: buckets =>
-      val w = XmlWriter()
-      w.open("ListAllMyBucketsResult", "xmlns" -> XmlWriter.S3Namespace)
-      w.open("Owner").leaf("ID", context.accessKeyId).leaf("DisplayName", context.accessKeyId).close()
-      w.open("Buckets")
-      for b <- buckets do
-        w.open("Bucket")
-          .leaf("Name", b.name)
-          .leaf("CreationDate", IsoDate.format(b.created))
-          .leaf("BucketRegion", config.region)
-          .close()
-      w.close().close()
-      S3Handler.xmlResponse(200, w.toBytes)
+    val q = request.query
+    val prefix = q.get("prefix").getOrElse("")
+    val params =
+      for
+        max <- q.get("max-buckets") match
+          case None => Right(None)
+          case Some(v) =>
+            v.toIntOption.filter(n => v.forall(_.isDigit) && n >= 1 && n <= MaxBuckets).map(Some(_))
+              .toRight(S3Error.InvalidArgument(s"max-buckets must be an integer from 1 to $MaxBuckets",
+                Some("max-buckets" -> v)))
+        after <- ListOperations.decodeToken(q.get("continuation-token").getOrElse(""))
+      yield (max, after)
+    params match
+      case Left(error) => Future.failed(error)
+      case Right((max, after)) =>
+        backend.listBuckets(ListBucketsRequest(context.accessKeyId)).map: all =>
+          val inRegion = q.get("bucket-region").forall(_ == config.region)
+          val matching = all.filter(b => inRegion && b.name.startsWith(prefix) && after.forall(b.name > _))
+            .sortBy(_.name)
+          val page = max.fold(matching)(matching.take)
+          val w = XmlWriter()
+          w.open("ListAllMyBucketsResult", "xmlns" -> XmlWriter.S3Namespace)
+          w.open("Owner").leaf("ID", context.accessKeyId).leaf("DisplayName", context.accessKeyId).close()
+          w.open("Buckets")
+          for b <- page do
+            w.open("Bucket")
+              .leaf("Name", b.name)
+              .leaf("CreationDate", IsoDate.format(b.created))
+              .leaf("BucketRegion", config.region)
+              .close()
+          w.close()
+          if page.length < matching.length then w.leaf("ContinuationToken", ListOperations.encodeToken(page.last.name))
+          q.get("prefix").foreach(w.leaf("Prefix", _))
+          w.close()
+          S3Handler.xmlResponse(200, w.toBytes)
 
   def getBucketLocation(request: S3Request, context: RequestContext): Future[HttpResponse] =
     backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
@@ -98,6 +125,9 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
       S3Handler.xmlResponse(200, w.toBytes)
 
 object BucketOperations:
+  /** The largest `max-buckets` ListBuckets accepts, as S3. */
+  val MaxBuckets = 10000
+
   /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
   val MaxConfigurationBytes: Long = 1L << 20
 

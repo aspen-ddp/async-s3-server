@@ -206,6 +206,42 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(loc.status == 404)
     assert(code(locBody).contains("NoSuchBucket"))
 
+  private def listed(body: Array[Byte]): (Vector[String], Option[String], Option[String]) =
+    val doc = TestXml.parse(body)
+    val names = doc.getElementsByTagName("Name")
+    (Vector.tabulate(names.getLength)(names.item(_).getTextContent), TestXml.child(doc, "ContinuationToken"),
+      TestXml.child(doc, "Prefix"))
+
+  test("ListBuckets pages by max-buckets with a continuation token, in name order"):
+    val h = handler()
+    Seq("bkt3", "bkt1", "bkt2").foreach(create(h, _))
+    val (first, firstBody) = run(h, "GET", "/", "max-buckets=2")
+    assert(first.status == 200)
+    val (names, token, _) = listed(firstBody)
+    assert(names == Vector("bkt1", "bkt2") && token.isDefined)
+    val (_, secondBody) = run(h, "GET", "/", s"max-buckets=2&continuation-token=${token.get}")
+    assert(listed(secondBody) == (Vector("bkt3"), None, None))
+    val (_, exact) = run(h, "GET", "/", "max-buckets=3")
+    assert(listed(exact) == (Vector("bkt1", "bkt2", "bkt3"), None, None))
+
+  test("ListBuckets filters by prefix (echoed) and bucket-region"):
+    val h = handler()
+    Seq("abc1", "abd2", "bkt3").foreach(create(h, _))
+    val (_, byPrefix) = run(h, "GET", "/", "prefix=ab&max-buckets=1")
+    val (names, token, prefix) = listed(byPrefix)
+    assert(names == Vector("abc1") && prefix.contains("ab"))
+    val (_, rest) = run(h, "GET", "/", s"prefix=ab&max-buckets=1&continuation-token=${token.get}")
+    assert(listed(rest) == (Vector("abd2"), None, Some("ab")))
+    assert(listed(run(h, "GET", "/", "bucket-region=us-east-1")._2)._1.size == 3)
+    assert(listed(run(h, "GET", "/", "bucket-region=eu-west-1")._2)._1.isEmpty)
+
+  test("ListBuckets refuses a max-buckets outside 1..10000 and a bad continuation token"):
+    val h = handler()
+    create(h, "bkt1")
+    for q <- Seq("max-buckets=0", "max-buckets=10001", "max-buckets=x", "continuation-token=%21%21") do
+      val (r, body) = run(h, "GET", "/", q)
+      assert(r.status == 400 && code(body).contains("InvalidArgument"), q)
+
   test("GetBucketVersioning: an unversioned bucket has an empty VersioningConfiguration; a missing one is 404"):
     val h = handler()
     create(h, "bkt1")

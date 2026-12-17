@@ -129,7 +129,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
     with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`); GetBucketVersioning (`GET ?versioning`, routed before the NotImplemented subresources) needs the bucket and answers an empty `VersioningConfiguration` (PutBucketVersioning stays NotImplemented)
   - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the access key id, `CreationDate`
-    `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; pagination parameters ignored
+    `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; `prefix` (echoed) and `bucket-region` filter; `max-buckets` (1..10000, else `InvalidArgument`) pages with a `ContinuationToken` (the listing token format) while more remain; without it, all buckets
 - Objects (`ObjectOperations`; owner = the requester's access key id):
   - PutObject: no `Content-Length` (and not aws-chunked) → `411 MissingContentLength`; over 5 GiB → `EntityTooLarge`
     (both refused unread, body cancelled). Stored as received (byte strings): `Content-Type`, `Content-Encoding`
