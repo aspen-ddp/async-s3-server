@@ -57,13 +57,7 @@ class InMemoryBackendSuite extends AnyFunSuite:
   test("multipart operations are NotImplemented until their chunk"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
-    val digests = Future.never: Future[BodyDigests]
-    val partBody = Recording()
     val calls: Seq[Future[?]] = Seq(
-      backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")),
-      backend.uploadPart(UploadPartRequest("b1", "k", "u", 1, 0, partBody, digests)),
-      backend.completeMultipartUpload(CompleteUploadRequest("b1", "k", "u", Vector.empty)),
-      backend.abortMultipartUpload(AbortUploadRequest("b1", "k", "u")),
       backend.listParts(ListPartsRequest("b1", "k", "u")),
       backend.listMultipartUploads(ListUploadsRequest("b1")),
       backend.copyObject(CopyObjectRequest("b1", "k", CopySource("b1", "s"), "o")))
@@ -71,7 +65,21 @@ class InMemoryBackendSuite extends AnyFunSuite:
       Try(Await.result(f, 5.seconds)) match
         case Failure(_: S3Error.NotImplemented) => ()
         case other => fail(s"expected NotImplemented, got $other")
-    assert(partBody.cancelled)
+
+  test("a completion with a precondition is NotImplemented"):
+    val backend = InMemoryBackend()
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    val u = await(backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")))
+    val bytes = "x".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+    val p = await(backend.uploadPart(UploadPartRequest("b1", "k", u.uploadId, 1, 1, ByteStream(bytes),
+      Future.successful(BodyDigests(1, md5, None)))))
+    val request = CompleteUploadRequest("b1", "k", u.uploadId, Vector(CompletedPart(1, p.etag)))
+    Try(Await.result(backend.completeMultipartUpload(request.copy(precondition = Some(WritePrecondition.IfNoneMatch))),
+      5.seconds)) match
+      case Failure(_: S3Error.NotImplemented) => ()
+      case other => fail(s"expected NotImplemented, got $other")
+    assert(await(backend.completeMultipartUpload(request)).partsCount.contains(1))
 
   test("later-phase object fields are NotImplemented, and a refused PUT's body is cancelled"):
     val backend = InMemoryBackend()

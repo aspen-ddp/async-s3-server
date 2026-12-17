@@ -371,3 +371,184 @@ abstract class StorageBackendConformance extends AnyFunSuite:
       def cancel() = ()
     backend.putObject(PutObjectRequest(b, "pending", 1, stalled, Future.never, "OWNER"))
     assert(list(b).objects == Vector(newer)) // "pending" absent; "kept" has the new size and ETag
+
+  // ---- Multipart uploads ----
+
+  /** `n` MiB of the byte `fill`. */
+  protected def mib(n: Int, fill: Int): Array[Byte] = Array.fill[Byte](n << 20)(fill.toByte)
+
+  protected def upload(bucket: String, key: String, algorithm: Option[ChecksumAlgorithm] = None,
+    checksumType: Option[ChecksumType] = None, metadata: ObjectMetadata = ObjectMetadata(),
+    owner: String = "OWNER"): UploadInfo =
+    await(backend.createMultipartUpload(CreateUploadRequest(bucket, key, owner, metadata, algorithm, checksumType)))
+
+  /** Uploads `bytes` (sent as three chunks) as part `n`. */
+  protected def part(bucket: String, key: String, uploadId: String, n: Int, bytes: Array[Byte],
+    checksum: Option[ChecksumAlgorithm] = None): PartInfo =
+    val third = math.max((bytes.length + 2) / 3, 1)
+    val body = ByteStream(bytes.grouped(third).toSeq*)
+    await(backend.uploadPart(UploadPartRequest(bucket, key, uploadId, n, bytes.length.toLong, body,
+      Future.successful(digestsOf(bytes, checksum)))))
+
+  protected def completing(bucket: String, key: String, uploadId: String, parts: PartInfo*): CompleteUploadRequest =
+    CompleteUploadRequest(bucket, key, uploadId, parts.map(p => CompletedPart(p.partNumber, p.etag)).toVector)
+
+  protected def complete(bucket: String, key: String, uploadId: String, parts: PartInfo*): ObjectInfo =
+    await(backend.completeMultipartUpload(completing(bucket, key, uploadId, parts*)))
+
+  /** A body that records reads and cancellation; it holds `bytes`. */
+  protected final class RecordingStream(bytes: Array[Byte] = Array.emptyByteArray) extends ByteStream:
+    private val inner = ByteStream(bytes)
+    @volatile var reads = 0
+    @volatile var cancelled = false
+    def read(): Future[Option[ByteBuffer]] = { reads += 1; inner.read() }
+    def cancel(): Unit = { cancelled = true; inner.cancel() }
+
+  test("createMultipartUpload records the upload; ids sort by creation"):
+    val b = newBucket()
+    val meta = ObjectMetadata(contentType = Some("text/plain"), user = Vector("a" -> "1"))
+    val first = upload(b, "k", Some(ChecksumAlgorithm.CRC32), Some(ChecksumType.FullObject), meta, "ME")
+    val second = upload(b, "k")
+    assert(first.uploadId != second.uploadId && first.uploadId < second.uploadId)
+    assert(first.key == "k" && first.owner == "ME" && first.metadata == meta)
+    assert(first.checksumAlgorithm.contains(ChecksumAlgorithm.CRC32) && first.checksumType.contains(ChecksumType.FullObject))
+    failure[S3Error.NoSuchBucket](backend.createMultipartUpload(CreateUploadRequest(uniqueBucket(), "k", "o")))
+
+  test("a completed upload is the object its parts make"):
+    val b = newBucket()
+    val meta = ObjectMetadata(contentType = Some("text/plain"))
+    val u = upload(b, "k", metadata = meta, owner = "ME")
+    val (d1, d2, d3) = (mib(5, 1), mib(5, 2), "end".getBytes(UTF_8))
+    val p3 = part(b, "k", u.uploadId, 3, d3)
+    val p1 = part(b, "k", u.uploadId, 1, d1)
+    val p2 = part(b, "k", u.uploadId, 2, d2)
+    val info = complete(b, "k", u.uploadId, p1, p2, p3)
+    assert(info.etag == Multipart.etag(Seq(p1.etag, p2.etag, p3.etag)).get)
+    assert(info.partsCount.contains(3) && info.size == d1.length + d2.length + 3L)
+    assert(info.metadata == meta && info.owner == "ME" && info.key == "k")
+    val data = await(backend.getObject(GetObjectRequest(b, "k")))
+    assert(data.info == info && bodyOf(data).sameElements(d1 ++ d2 ++ d3))
+    failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 4, 1, ByteStream("x".getBytes(UTF_8)),
+      Future.successful(digestsOf("x".getBytes(UTF_8))))))
+
+  test("a re-sent part replaces the earlier one"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val x = part(b, "k", u.uploadId, 1, "xxx".getBytes(UTF_8))
+    val y = part(b, "k", u.uploadId, 1, "yy".getBytes(UTF_8))
+    assert(y.etag == digestsOf("yy".getBytes(UTF_8)).md5Hex && y.size == 2)
+    failure[S3Error.InvalidPart](backend.completeMultipartUpload(completing(b, "k", u.uploadId, x)))
+    complete(b, "k", u.uploadId, y)
+    assert(bodyOf(await(backend.getObject(GetObjectRequest(b, "k")))).sameElements("yy".getBytes(UTF_8)))
+
+  test("completing with some of the parts uses only those"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val p1 = part(b, "k", u.uploadId, 1, mib(5, 1))
+    part(b, "k", u.uploadId, 2, mib(5, 2))
+    val p3 = part(b, "k", u.uploadId, 3, "three".getBytes(UTF_8))
+    val info = complete(b, "k", u.uploadId, p1, p3)
+    assert(info.partsCount.contains(2))
+    assert(bodyOf(await(backend.getObject(GetObjectRequest(b, "k")))).sameElements(mib(5, 1) ++ "three".getBytes(UTF_8)))
+
+  test("completing again returns the object these parts produced"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val p1 = part(b, "k", u.uploadId, 1, "one".getBytes(UTF_8))
+    val info = complete(b, "k", u.uploadId, p1)
+    assert(complete(b, "k", u.uploadId, p1) == info)
+    putBytes(b, "k", "other".getBytes(UTF_8))
+    failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p1)))
+
+  test("completion errors leave the upload in place"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val p1 = part(b, "k", u.uploadId, 1, "a".getBytes(UTF_8))
+    val p2 = part(b, "k", u.uploadId, 2, "b".getBytes(UTF_8))
+    failure[S3Error.InvalidPart](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p1.copy(etag = "f" * 32))))
+    failure[S3Error.InvalidPartOrder](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p2, p1)))
+    failure[S3Error.EntityTooSmall](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p1, p2)))
+    complete(b, "k", u.uploadId, p2)
+    assert(bodyOf(await(backend.getObject(GetObjectRequest(b, "k")))).sameElements("b".getBytes(UTF_8)))
+
+  test("uploadPart, complete and abort of a missing upload are NoSuchUpload"):
+    val b = newBucket()
+    val other = upload(b, "other")
+    for id <- Seq(s"missing-${randomHex()}", other.uploadId) do
+      val body = RecordingStream("x".getBytes(UTF_8))
+      val e = failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", id, 1, 1, body,
+        Future.successful(digestsOf("x".getBytes(UTF_8))))))
+      assert(e.uploadId == id)
+      assert(body.cancelled && body.reads == 0)
+      failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(CompleteUploadRequest(b, "k", id,
+        Vector(CompletedPart(1, "0" * 32)))))
+      failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(b, "k", id)))
+
+  test("abortMultipartUpload discards the upload"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val p1 = part(b, "k", u.uploadId, 1, "a".getBytes(UTF_8))
+    await(backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId)))
+    failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p1)))
+    failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId)))
+    failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 1,
+      ByteStream("a".getBytes(UTF_8)), Future.successful(digestsOf("a".getBytes(UTF_8))))))
+    failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+
+  /** A 2-byte body whose second byte arrives when `release` completes. */
+  private final class Held(release: Future[Unit]) extends ByteStream:
+    private var sent = 0
+    def read(): Future[Option[ByteBuffer]] = synchronized:
+      sent += 1
+      sent match
+        case 1 => Future.successful(Some(ByteBuffer.wrap(Array[Byte](1))))
+        case 2 => release.map(_ => Some(ByteBuffer.wrap(Array[Byte](2))))
+        case _ => Future.successful(None)
+    def cancel(): Unit = ()
+
+  test("a part still uploading when the upload ends fails NoSuchUpload"):
+    val bytes = Array[Byte](1, 2)
+    for ending <- Seq("abort", "complete") do
+      val b = newBucket()
+      val u = upload(b, "k")
+      val other = part(b, "k", u.uploadId, 1, "done".getBytes(UTF_8))
+      val release = scala.concurrent.Promise[Unit]()
+      val pending = backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 2, 2, Held(release.future),
+        Future.successful(digestsOf(bytes))))
+      Thread.sleep(50) // let the backend start reading before the upload ends
+      val finished =
+        if ending == "abort" then
+          await(backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId)))
+          None
+        else Some(complete(b, "k", u.uploadId, other))
+      release.success(())
+      failure[S3Error.NoSuchUpload](pending)
+      finished.foreach: info =>
+        val data = await(backend.getObject(GetObjectRequest(b, "k")))
+        assert(data.info == info && bodyOf(data).sameElements("done".getBytes(UTF_8)), ending)
+
+  test("a part whose digests fail stores nothing"):
+    val b = newBucket()
+    val u = upload(b, "k")
+    val bytes = "abc".getBytes(UTF_8)
+    failure[S3Error.BadDigest](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 3, ByteStream(bytes),
+      Future.failed(S3Error.BadDigest()))))
+    failure[S3Error.InvalidPart](backend.completeMultipartUpload(CompleteUploadRequest(b, "k", u.uploadId,
+      Vector(CompletedPart(1, digestsOf(bytes).md5Hex)))))
+
+  test("a part must carry the upload's checksum"):
+    val b = newBucket()
+    val u = upload(b, "k", Some(ChecksumAlgorithm.CRC32))
+    val bytes = "abc".getBytes(UTF_8)
+    failure[S3Error.InvalidRequest](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 3, ByteStream(bytes),
+      Future.successful(digestsOf(bytes)))))
+    val p1 = part(b, "k", u.uploadId, 1, bytes, Some(ChecksumAlgorithm.CRC32))
+    assert(p1.checksum.map(_.algorithm).contains(ChecksumAlgorithm.CRC32))
+    val info = complete(b, "k", u.uploadId, p1)
+    assert(info.checksum.map(c => (c.algorithm, c.checksumType)).contains((ChecksumAlgorithm.CRC32, ChecksumType.Composite)))
+
+  test("deleteBucket discards uploads in progress"):
+    val b = newBucket()
+    upload(b, "k")
+    await(backend.deleteBucket(DeleteBucketRequest(b)))
+    failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))

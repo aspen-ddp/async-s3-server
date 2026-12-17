@@ -160,8 +160,11 @@ final case class CreateUploadRequest(
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
   checksumType: Option[ChecksumType] = None)
 
-/** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. A part number already uploaded is
-  * replaced. `partNumber` is 1 to 10000 (checked by the core).
+/** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. The backend checks that the upload
+  * exists (`NoSuchUpload`, also for an upload of another key) before reading the body, and again when it commits
+  * (the upload may have been completed or aborted meanwhile). The part's checksum is checked with
+  * `Multipart.partChecksum`. A part number already uploaded is replaced. `partNumber` is 1 to 10000 (checked by
+  * the core).
   */
 final case class UploadPartRequest(
   bucket: String,
@@ -177,8 +180,9 @@ final case class PartInfo(partNumber: Int, etag: String, size: Long, lastModifie
 /** A part as CompleteMultipartUpload names it: number, ETag (quotes removed by the core), optional checksum. */
 final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[String] = None)
 
-/** A CompleteMultipartUpload. The backend validates `parts` against the stored ones with the core's helper (L9):
-  * `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`. It then makes the
+/** A CompleteMultipartUpload. The backend validates `parts` against the stored ones with `Multipart.complete`:
+  * `InvalidPartOrder`, `InvalidPart`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`; the checksum.
+  * Parts not listed are discarded. It then makes the
   * object visible and the upload gone, atomically. Complete is idempotent, since clients retry it after a
   * timeout: if the upload is gone but the key's object is the one these same parts produced (its ETag is theirs),
   * the backend returns that object rather than `NoSuchUpload` (as rgw does). `checksum` is the whole object's
@@ -194,6 +198,7 @@ final case class CompleteUploadRequest(
   checksum: Option[Checksum] = None,
   objectSize: Option[Long] = None)
 
+/** Discards the upload and its parts; `NoSuchUpload` if there is none. */
 final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)
 
 final case class ListPartsRequest(

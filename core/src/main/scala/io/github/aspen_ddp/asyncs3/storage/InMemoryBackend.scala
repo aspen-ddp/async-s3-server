@@ -18,10 +18,18 @@ import scala.concurrent.{ExecutionContext, Future}
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
 
-  private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]])
+  /** `partSizes`: the sizes of a multipart object's parts, in order; empty for a PUT object. */
+  private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]],
+    partSizes: Vector[Long] = Vector.empty)
+
+  private final class Upload(val info: UploadInfo):
+    val parts = mutable.TreeMap.empty[Int, (PartInfo, Vector[Array[Byte]])]
 
   private final class BucketState(val info: BucketInfo):
     val objects = mutable.TreeMap.empty[String, StoredObject](using Listing.Utf8Order)
+    val uploads = mutable.HashMap.empty[String, Upload]
+
+  private var uploadCount = 0L
 
   private val buckets = mutable.TreeMap.empty[String, BucketState]
 
@@ -131,18 +139,65 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
     ListObjectsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter)
 
-  def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo] =
-    notImplemented("CreateMultipartUpload")
+  private def now(): java.time.Instant = clock.instant().truncatedTo(ChronoUnit.MILLIS)
+
+  /** The upload `uploadId` of `key`, or `NoSuchUpload` (also when the id names an upload of another key). */
+  private def upload(bucketName: String, key: String, uploadId: String): Upload =
+    bucket(bucketName).uploads.get(uploadId).filter(_.info.key == key).getOrElse(throw NoSuchUpload(uploadId))
+
+  private def orThrow[T](result: Either[S3Error, T]): T = result.fold(e => throw e, identity)
+
+  def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo] = locked:
+    val b = bucket(request.bucket)
+    uploadCount += 1
+    // A counter first, so ids sort by creation; then randomness, so ids are not guessable from one another.
+    val id = f"$uploadCount%016x${java.util.concurrent.ThreadLocalRandom.current().nextLong()}%016x"
+    val info = UploadInfo(request.key, id, now(), request.owner, request.metadata, request.checksumAlgorithm,
+      request.checksumType)
+    b.uploads(id) = Upload(info)
+    info
 
   def uploadPart(request: UploadPartRequest): Future[PartInfo] =
-    request.body.cancel()
-    notImplemented("UploadPart")
+    locked(upload(request.bucket, request.key, request.uploadId))
+      .recoverWith:
+        case e =>
+          request.body.cancel()
+          Future.failed(e)
+      .flatMap(_ => readChunks(request.body, Vector.empty))
+      .flatMap(chunks => request.digests.map(d => (chunks, d)))
+      .flatMap: (chunks, digests) =>
+        locked:
+          if digests.length != request.length || chunks.iterator.map(_.length.toLong).sum != request.length then
+            throw IncompleteBody()
+          // The upload may have been completed or aborted while the part streamed.
+          val up = upload(request.bucket, request.key, request.uploadId)
+          val checksum = orThrow(Multipart.partChecksum(up.info, digests))
+          val info = PartInfo(request.partNumber, digests.md5Hex, request.length, now(), checksum)
+          up.parts(request.partNumber) = (info, chunks)
+          info
 
-  def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo] =
-    notImplemented("CompleteMultipartUpload")
+  def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo] = locked:
+    if request.precondition.isDefined then throw NotImplemented("Conditional writes are not implemented")
+    val b = bucket(request.bucket)
+    b.uploads.get(request.uploadId).filter(_.info.key == request.key) match
+      case None =>
+        // A retry of a completion that succeeded: the key holds the object these parts produced.
+        val expected = Multipart.etag(request.parts.map(_.etag))
+        b.objects.get(request.key).map(_.info).filter(i => expected.contains(i.etag))
+          .getOrElse(throw NoSuchUpload(request.uploadId))
+      case Some(up) =>
+        val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
+        val info = ObjectInfo(request.key, c.size, c.etag, now(), up.info.owner, up.info.metadata, c.checksum,
+          Some(c.parts.size))
+        val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)
+        b.objects(request.key) = StoredObject(info, chunks, c.parts.map(_.size))
+        b.uploads.remove(request.uploadId)
+        info
 
-  def abortMultipartUpload(request: AbortUploadRequest): Future[Unit] =
-    notImplemented("AbortMultipartUpload")
+  def abortMultipartUpload(request: AbortUploadRequest): Future[Unit] = locked:
+    upload(request.bucket, request.key, request.uploadId)
+    bucket(request.bucket).uploads.remove(request.uploadId)
+    ()
 
   def listParts(request: ListPartsRequest): Future[ListPartsResult] = notImplemented("ListParts")
 
