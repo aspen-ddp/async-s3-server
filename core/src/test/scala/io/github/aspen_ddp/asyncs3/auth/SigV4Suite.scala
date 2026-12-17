@@ -138,3 +138,23 @@ class SigV4Suite extends AnyFunSuite:
     val all = "-._~AZaz09/ $".getBytes(UTF_8)
     assert(uriEncode(all, encodeSlash = false) == "-._~AZaz09/%20%24")
     assert(uriEncode(all, encodeSlash = true) == "-._~AZaz09%2F%20%24")
+
+  // AWS's aws-chunked example (S3 API reference, "Signature calculations: transferring payload in multiple chunks"),
+  // and a trailer vector computed in Python from the same keys.
+  private val StreamKey = signingKey(S3Secret, "20130524", "us-east-1", "s3")
+  private val StreamScope = "20130524/us-east-1/s3/aws4_request"
+
+  test("aws-chunked example: first chunk signature"):
+    val sts = chunkStringToSign(S3Date, StreamScope,
+      "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9", sha256Hex(Array.fill(65536)('a'.toByte)))
+    assert(sts.startsWith("AWS4-HMAC-SHA256-PAYLOAD\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n4f23"))
+    assert(sts.contains("\n" + EmptySha256 + "\n"))
+    assert(signature(StreamKey, sts) == "ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648")
+
+  test("trailer string to sign and signature"):
+    val sts = trailerStringToSign(S3Date, StreamScope,
+      "b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9", "x-amz-checksum-crc32c:sOO8/Q==\n")
+    assert(sts == "AWS4-HMAC-SHA256-TRAILER\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n" +
+      "b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9\n" +
+      "1e376db7e1a34a8ef1c4bcee131a2d60a1cb62503747488624e10995f448d774")
+    assert(signature(StreamKey, sts) == "838d1eeafd0ec086f3e98ef47cfb73e3cf6fea3c489e22a61089fa643e8b4b61")

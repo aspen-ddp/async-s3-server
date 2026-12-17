@@ -65,6 +65,18 @@ object SigV4:
   def stringToSign(amzDate: String, scope: String, canonicalRequest: String): String =
     s"$Algorithm\n$amzDate\n$scope\n${sha256Hex(canonicalRequest.getBytes(ISO_8859_1))}"
 
+  /** The string to sign for one aws-chunked chunk: chained from the previous signature (the seed's for the first). */
+  def chunkStringToSign(amzDate: String, scope: String, previousSignature: String, chunkSha256Hex: String): String =
+    s"AWS4-HMAC-SHA256-PAYLOAD\n$amzDate\n$scope\n$previousSignature\n$EmptySha256\n$chunkSha256Hex"
+
+  /** The string to sign for an aws-chunked trailer. `canonicalTrailers` is one `name:value\n` per trailer but
+    * `x-amz-trailer-signature`, names lowercased and values trimmed, sorted by name; `previousSignature` is the
+    * final chunk's.
+    */
+  def trailerStringToSign(amzDate: String, scope: String, previousSignature: String, canonicalTrailers: String)
+    : String =
+    s"AWS4-HMAC-SHA256-TRAILER\n$amzDate\n$scope\n$previousSignature\n${sha256Hex(canonicalTrailers.getBytes(UTF_8))}"
+
   def signingKey(secret: String, date: String, region: String, service: String): Array[Byte] =
     Seq(date, region, service, "aws4_request").foldLeft(("AWS4" + secret).getBytes(UTF_8))(hmac)
 
