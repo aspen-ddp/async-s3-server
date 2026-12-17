@@ -47,14 +47,21 @@ object Multipart:
           s"actual checksum Type: ${sent.fold("null")(c => lower(c.algorithm))}"))
       case _ => Right(sent)
 
-  /** Checks `request`'s parts against `stored` and computes the object. In order: part numbers strictly
-    * ascending (`InvalidPartOrder`); each part uploaded with that ETag and, when sent, that checksum
+  /** The parts a completion names: a part number repeated in a row counts once, with its last entry (rgw: a
+    * client that re-sent a part lists both uploads, the later one last).
+    */
+  def latestParts(parts: Vector[CompletedPart]): Vector[CompletedPart] =
+    parts.foldLeft(Vector.empty[CompletedPart]): (acc, p) =>
+      if acc.lastOption.exists(_.partNumber == p.partNumber) then acc.init :+ p else acc :+ p
+
+  /** Checks `request`'s parts (after [[latestParts]]) against `stored` and computes the object. In order: part
+    * numbers ascending (`InvalidPartOrder`); each part uploaded with that ETag and, when sent, that checksum
     * (`InvalidPart`); every part but the last at least [[MinPartSize]] (`EntityTooSmall`); `objectSize` equal to
     * the total (`InvalidRequest`); the request's checksum equal to the computed one (`BadDigest`).
     */
   def complete(upload: UploadInfo, stored: Map[Int, PartInfo], request: CompleteUploadRequest)
     : Either[S3Error, Completion] =
-    val requested = request.parts
+    val requested = latestParts(request.parts)
     val numbers = requested.map(_.partNumber)
     if numbers.zip(numbers.drop(1)).exists((a, b) => a >= b) then Left(S3Error.InvalidPartOrder())
     else

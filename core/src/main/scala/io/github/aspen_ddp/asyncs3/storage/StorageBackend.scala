@@ -187,7 +187,7 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
 
 /** A CompleteMultipartUpload. The backend validates `parts` against the stored ones with `Multipart.complete`:
   * `InvalidPartOrder`, `InvalidPart`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`; the checksum.
-  * Parts not listed are discarded. It then makes the
+  * Parts not listed are discarded; a part number listed twice in a row counts once, with its last entry. It then makes the
   * object visible and the upload gone, atomically. Complete is idempotent, since clients retry it after a
   * timeout: if the upload is gone but the key's object is the one these same parts produced (its ETag is theirs),
   * the backend returns that object rather than `NoSuchUpload` (as rgw does). `checksum` is the whole object's

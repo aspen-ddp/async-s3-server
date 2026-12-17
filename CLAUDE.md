@@ -212,7 +212,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     part's `Checksum<ALG>` as sent. Headers: one `x-amz-checksum-<alg>` is the object's checksum (a trailing `-N`
     removed); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`/`If-None-Match: *` → backend
     precondition (Phase 1 backends: `NotImplemented`)
-  - `Multipart.complete` checks, in order: part numbers strictly ascending (`InvalidPartOrder`); each part uploaded
+  - `Multipart.complete` checks, in order: part numbers ascending (`InvalidPartOrder`; a number repeated in a
+    row counts once, its last entry winning, as rgw: s3-tests `test_multipart_resend_first_finishes_last`); each part uploaded
     with that ETag and, when sent, that checksum (`InvalidPart`; a subset of the parts may be listed, the rest are
     discarded); all but the last at least 5 MiB (`EntityTooSmall` with ProposedSize/MinSizeAllowed);
     `x-amz-mp-object-size` = total (`InvalidRequest`); then the checksum. ETag `hex(md5(part MD5s))-N`. Checksum only

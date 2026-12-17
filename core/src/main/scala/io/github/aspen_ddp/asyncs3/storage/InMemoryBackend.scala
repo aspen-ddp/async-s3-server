@@ -194,7 +194,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     b.uploads.get(request.uploadId).filter(_.info.key == request.key) match
       case None =>
         // A retry of a completion that succeeded: the key holds the object these parts produced.
-        val expected = Multipart.etag(request.parts.map(_.etag))
+        val expected = Multipart.etag(Multipart.latestParts(request.parts).map(_.etag))
         b.objects.get(request.key).map(_.info).filter(i => expected.contains(i.etag))
           .getOrElse(throw NoSuchUpload(request.uploadId))
       case Some(up) =>

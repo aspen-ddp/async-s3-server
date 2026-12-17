@@ -666,3 +666,14 @@ abstract class StorageBackendConformance extends AnyFunSuite:
     val b = newBucket()
     putBytes(b, "k", "body".getBytes(UTF_8))
     failure[S3Error.PreconditionFailed](getPart(b, "k", 1, _ => Left(S3Error.PreconditionFailed("If-Match"))))
+
+  test("a part number completed twice in a row keeps its last entry, also on a retry"):
+    // s3-tests test_multipart_resend_first_finishes_last: the stored part is the later one listed.
+    val b = newBucket()
+    val u = upload(b, "k")
+    val first = part(b, "k", u.uploadId, 1, "first".getBytes(UTF_8))
+    val last = part(b, "k", u.uploadId, 1, "last".getBytes(UTF_8))
+    val info = complete(b, "k", u.uploadId, first, last)
+    assert(info.partsCount.contains(1) && info.etag == Multipart.etag(Seq(last.etag)).get)
+    assert(bodyOf(await(backend.getObject(GetObjectRequest(b, "k")))).sameElements("last".getBytes(UTF_8)))
+    assert(complete(b, "k", u.uploadId, first, last) == info)

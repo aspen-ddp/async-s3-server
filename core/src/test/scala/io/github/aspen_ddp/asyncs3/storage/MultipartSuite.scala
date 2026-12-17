@@ -59,10 +59,17 @@ class MultipartSuite extends AnyFunSuite:
     assert(etag(Seq(p1.etag, p2.etag, p3.etag)).contains(c.etag))
     assert(c.checksum.isEmpty)
 
-  test("parts out of order or repeated are InvalidPartOrder"):
+  test("parts out of order are InvalidPartOrder"):
     val (p1, p2) = (part(1, 5 * MiB), part(2, 5 * MiB))
     failure[S3Error.InvalidPartOrder](complete(upload, stored(p1, p2), request(p2, p1)))
-    failure[S3Error.InvalidPartOrder](complete(upload, stored(p1, p2), request(p1, p1)))
+    failure[S3Error.InvalidPartOrder](complete(upload, stored(p1, p2), request(p1, p2, p1)))
+
+  test("a part number given again in a row keeps its last entry"):
+    val (p1, p2) = (part(1, 5 * MiB), part(2, 3))
+    val stale = p1.copy(etag = "f" * 32)
+    val c = complete(upload, stored(p1, p2), request(stale, p1, p2)).toOption.get
+    assert(c.parts == Vector(p1, p2) && c.etag == etag(Seq(p1.etag, p2.etag)).get)
+    failure[S3Error.InvalidPart](complete(upload, stored(p1, p2), request(p1, stale, p2)))
 
   test("a part not uploaded, or with another ETag, is InvalidPart"):
     val p1 = part(1, 5 * MiB)
