@@ -11,11 +11,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | Module  | Package                             | Purpose                                                            |
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
-| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`), no XML library                   |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`                      |
+| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`: the suite every backend runs against itself (ScalaTest in compile scope) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -91,8 +93,28 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
-- Implemented so far: `GetBucketLocation` (fixed region from `S3Config`; empty constraint for `us-east-1`; any bucket
-  name until the backend exists). Every other operation → `NotImplemented`
+- Storage SPI (`storage.StorageBackend`): S3-shaped operations; object operations take request case classes whose
+  later-phase fields (`precondition`, `source`, `versionId`) default to `None` and are refused by Phase 1
+  backends with `NotImplemented`. Backends own their `ExecutionContext`, may be called concurrently, are strongly
+  consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`
+  (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
+  the metadata from the same snapshot as the bytes and picks the range or fails. Listing: keys in UTF-8 byte
+  order, `after` exclusive, and an `after` containing the delimiter past the prefix skips its whole group (rgw)
+- Buckets (`BucketOperations`; owner = the requester's access key id, Phase 1's only identity):
+  - CreateBucket checks the name (`BucketName`: 3-63 of `a-z0-9.-`, letter/digit at both ends, no `..` `.-` `-.`,
+    not an IPv4 form, AWS's reserved prefixes `xn--` `sthree-` `amzn-s3-demo-` and suffixes `-s3alias` `--ol-s3`
+    `.mrap` `--x-s3` `--table-s3` → `InvalidBucketName`); `x-amz-bucket-object-lock-enabled: true` →
+    `NotImplemented`; ACL headers are ignored. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
+    read and verified before the backend is called: empty, or `CreateBucketConfiguration` (namespace optional)
+    whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
+    roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
+    `200` in `us-east-1`, else `409 BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`
+  - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
+  - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
+    with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`)
+  - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the access key id, `CreationDate`
+    `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; pagination parameters ignored
+  - Every other operation → `NotImplemented`
 
 ## Netty adapter behavior
 
@@ -131,4 +153,5 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 sbt test          # all modules
 sbt core/test     # core only
 sbt netty/test    # netty only
+sbt testkit/test  # conformance suite against InMemoryBackend
 ```

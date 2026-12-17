@@ -3,6 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
+import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.time.{Clock, Instant, ZoneOffset}
@@ -10,32 +11,15 @@ import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future}
 
-class S3HandlerSuite extends AnyFunSuite:
+class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
 
-  given ExecutionContext = ExecutionContext.global
+  /** A backend holding bucket `b`, owned by `Creds`. */
+  private def withBucket(): InMemoryBackend =
+    val backend = InMemoryBackend(clock)
+    Await.result(backend.createBucket("b", Creds.accessKeyId), 5.seconds)
+    backend
 
-  private val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10Z"), ZoneOffset.UTC)
-
-  private val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
-  private val provider = CredentialProvider.static(Creds)
-
-  /** A request signed with `Creds`. A path that cannot be decoded is signed as `/` and then put back. */
-  private def signed(method: String, path: String, query: String = "", region: String = "us-east-1",
-    at: Instant = clock.instant(), payload: String = SigV4.UnsignedPayload,
-    body: ByteStream = ByteStream.empty, headers: Headers = Headers.empty): HttpRequest =
-    val canSign = SigV4.canonicalUri(path).isDefined
-    val r = HttpRequest(method, if canSign then path else "/", query, headers, body)
-    TestSigner.sign(r, Creds, region, at, payload).copy(rawPath = path)
-
-  private def send(handler: S3Handler, request: HttpRequest): (HttpResponse, Array[Byte]) =
-    val r = Await.result(handler.handle(request), 5.seconds)
-    (r, Await.result(ByteStream.readAll(r.body, 1 << 20), 5.seconds))
-
-  private def run(handler: S3Handler, method: String, path: String, query: String = "",
-    region: String = "us-east-1"): (HttpResponse, Array[Byte]) =
-    send(handler, signed(method, path, query, region))
-
-  private val default = new S3Handler(S3Config(), provider, clock)
+  private val default = new S3Handler(S3Config(), provider, withBucket(), clock)
 
   /** Runs `f` with System.err captured, so expected stack traces do not clutter the test output. */
   private def quietly[T](f: => T): T =
@@ -44,7 +28,7 @@ class S3HandlerSuite extends AnyFunSuite:
     try f
     finally System.setErr(saved)
 
-  private class Failing(failure: => Future[HttpResponse]) extends S3Handler(S3Config(), provider, clock):
+  private class Failing(failure: => Future[HttpResponse]) extends S3Handler(S3Config(), provider, withBucket(), clock):
     override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] = failure
 
   test("GetBucketLocation in us-east-1 is an empty constraint"):
@@ -58,7 +42,7 @@ class S3HandlerSuite extends AnyFunSuite:
     assert(doc.getTextContent == "")
 
   test("GetBucketLocation in another region names it"):
-    val (_, body) = run(new S3Handler(S3Config("eu-west-3"), provider, clock), "GET", "/b", "location", region = "eu-west-3")
+    val (_, body) = run(new S3Handler(S3Config("eu-west-3"), provider, withBucket(), clock), "GET", "/b", "location", region = "eu-west-3")
     assert(TestXml.parse(body).getTextContent == "eu-west-3")
 
   test("every response has a request id, id-2 and Date"):
@@ -145,7 +129,7 @@ class S3HandlerSuite extends AnyFunSuite:
 
   test("dispatch receives the access key id and the request id"):
     @volatile var seen: Option[RequestContext] = None
-    val h = new S3Handler(S3Config(), provider, clock):
+    val h = new S3Handler(S3Config(), provider, withBucket(), clock):
       override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
         seen = Some(context)
         Future.successful(HttpResponse(200))
@@ -154,7 +138,7 @@ class S3HandlerSuite extends AnyFunSuite:
     assert(seen.map(_.accessKeyId).contains(Creds.accessKeyId))
     assert(seen.map(_.requestId) == r.headers.get("x-amz-request-id"))
 
-  private class ReadsBody extends S3Handler(S3Config(), provider, clock):
+  private class ReadsBody extends S3Handler(S3Config(), provider, withBucket(), clock):
     @volatile var body: Option[String] = None
     override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
       ByteStream.readAll(request.http.body, 1024).map: bytes =>
@@ -179,7 +163,7 @@ class S3HandlerSuite extends AnyFunSuite:
     assert(code(body).contains("AccessDenied"))
 
   /** Reads the body to its end and answers with what `context` says about it. */
-  private class Digests extends S3Handler(S3Config(), provider, clock):
+  private class Digests extends S3Handler(S3Config(), provider, withBucket(), clock):
     override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
       for
         bytes <- ByteStream.readAll(request.http.body, 1 << 20)

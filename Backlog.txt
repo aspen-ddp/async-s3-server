@@ -14,3 +14,7 @@ Follow-ups from L4 (2026-12-16)
 - L6/L9: PUT handlers read the body to its end before committing, take MD5 and the checksum from
   `RequestContext.digests`, and return the checksum as an `x-amz-checksum-*` response header
 - S3's 8 KiB minimum size for signed non-final chunks (`InvalidChunkSizeError`) is not enforced, as in rgw
+
+Follow-ups from L5 (2026-12-16)
+- L6: add the BucketNotEmpty conformance test (deleteBucket of a bucket holding an object) once objects exist
+- ListBuckets ignores max-buckets, continuation-token, prefix and bucket-region (returns the whole list)

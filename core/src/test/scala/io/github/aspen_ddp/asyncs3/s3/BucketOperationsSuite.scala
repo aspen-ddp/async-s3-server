@@ -1,0 +1,184 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.atomic.AtomicInteger
+import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.Future
+
+class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
+
+  private def handler(region: String = "us-east-1"): S3Handler =
+    new S3Handler(S3Config(region), provider, InMemoryBackend(clock), clock)
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  private def configuration(constraint: String, namespace: Boolean = true): Array[Byte] =
+    val ns = if namespace then s""" xmlns="${XmlWriter.S3Namespace}"""" else ""
+    s"""<?xml version="1.0" encoding="UTF-8"?><CreateBucketConfiguration$ns>$constraint</CreateBucketConfiguration>"""
+      .getBytes(UTF_8)
+
+  /** A CreateBucket with `body`, its payload hash signed. */
+  private def create(h: S3Handler, bucket: String, body: Array[Byte] = Array.emptyByteArray,
+    region: String = "us-east-1", headers: Headers = Headers.empty,
+    creds: io.github.aspen_ddp.asyncs3.auth.Credentials = Creds): (HttpResponse, Array[Byte]) =
+    send(h, signed("PUT", s"/$bucket", region = region, payload = SigV4.sha256Hex(body), body = ByteStream(body),
+      headers = headers, creds = creds))
+
+  private def status(h: S3Handler, method: String, path: String, region: String = "us-east-1"): Int =
+    run(h, method, path, region = region)._1.status
+
+  test("CreateBucket answers 200 with Location, and HeadBucket then finds it"):
+    val h = handler()
+    val (r, body) = create(h, "bkt1")
+    assert(r.status == 200, new String(body, UTF_8))
+    assert(r.headers.get("Location").contains("/bkt1"))
+    assert(body.isEmpty)
+    val (head, _) = run(h, "HEAD", "/bkt1")
+    assert(head.status == 200)
+    assert(head.headers.get("x-amz-bucket-region").contains("us-east-1"))
+
+  test("CreateBucket with the handler's region as LocationConstraint, and GetBucketLocation names it"):
+    val h = handler("eu-west-3")
+    val (r, body) = create(h, "bkt1", configuration("<LocationConstraint> eu-west-3 </LocationConstraint>"),
+      region = "eu-west-3")
+    assert(r.status == 200, new String(body, UTF_8))
+    val (_, location) = run(h, "GET", "/bkt1", "location", region = "eu-west-3")
+    assert(TestXml.parse(location).getTextContent == "eu-west-3")
+
+  test("CreateBucket accepts an empty LocationConstraint and a configuration without a namespace in us-east-1"):
+    val h = handler()
+    assert(create(h, "bkt1", configuration("<LocationConstraint/>"))._1.status == 200)
+    assert(create(h, "bkt2", configuration("<LocationConstraint>us-east-1</LocationConstraint>", namespace = false))
+      ._1.status == 200)
+    assert(create(h, "bkt3", configuration(""))._1.status == 200)
+
+  test("CreateBucket with another region is IllegalLocationConstraintException"):
+    val h = handler()
+    val (r, body) = create(h, "bkt1", configuration("<LocationConstraint>eu-west-3</LocationConstraint>"))
+    assert(r.status == 400)
+    assert(code(body).contains("IllegalLocationConstraintException"))
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket with malformed XML, another root element or a DOCTYPE is MalformedXML"):
+    val h = handler()
+    val bodies = Seq(
+      "<CreateBucketConfiguration>",
+      """<Other xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint/></Other>""",
+      """<!DOCTYPE C [<!ENTITY e "us-east-1">]><CreateBucketConfiguration><LocationConstraint>&e;</LocationConstraint></CreateBucketConfiguration>""")
+    for b <- bodies do
+      val (r, body) = create(h, "bkt1", b.getBytes(UTF_8))
+      assert(r.status == 400, b)
+      assert(code(body).contains("MalformedXML"), b)
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket with a body over 1 MiB is MalformedXML and the body is cancelled"):
+    val reads = AtomicInteger()
+    @volatile var cancelled = false
+    val big = new ByteStream:
+      def read(): Future[Option[ByteBuffer]] =
+        if cancelled then Future.failed(new io.github.aspen_ddp.asyncs3.http.StreamAborted("cancelled"))
+        else if reads.incrementAndGet() > 17 then Future.successful(None)
+        else Future.successful(Some(ByteBuffer.wrap(new Array[Byte](64 * 1024))))
+      def cancel(): Unit = cancelled = true
+    val h = handler()
+    val (r, body) = send(h, signed("PUT", "/bkt1", body = big))
+    assert(r.status == 400)
+    assert(code(body).contains("MalformedXML"))
+    assert(cancelled)
+    assert(reads.get <= 17)
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket whose body fails verification creates nothing"):
+    val h = handler()
+    val sent = configuration("")
+    val (r, body) = send(h, signed("PUT", "/bkt1", payload = SigV4.sha256Hex("other".getBytes(UTF_8)),
+      body = ByteStream(sent)))
+    assert(r.status == 400)
+    assert(code(body).contains("XAmzContentSHA256Mismatch"))
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("CreateBucket with an invalid name is InvalidBucketName"):
+    val (r, body) = create(handler(), "Bad_Name")
+    assert(r.status == 400)
+    assert(code(body).contains("InvalidBucketName"))
+    assert(TestXml.child(TestXml.parse(body), "BucketName").contains("Bad_Name"))
+
+  test("re-creating your own bucket is 200 in us-east-1 and BucketAlreadyOwnedByYou elsewhere"):
+    val east = handler()
+    assert(create(east, "bkt1")._1.status == 200)
+    assert(create(east, "bkt1")._1.status == 200)
+    val paris = handler("eu-west-3")
+    assert(create(paris, "bkt1", region = "eu-west-3")._1.status == 200)
+    val (r, body) = create(paris, "bkt1", region = "eu-west-3")
+    assert(r.status == 409)
+    assert(code(body).contains("BucketAlreadyOwnedByYou"))
+    assert(TestXml.child(TestXml.parse(body), "BucketName").contains("bkt1"))
+
+  test("creating another owner's bucket is BucketAlreadyExists"):
+    val h = handler()
+    assert(create(h, "bkt1")._1.status == 200)
+    val (r, body) = create(h, "bkt1", creds = Other)
+    assert(r.status == 409)
+    assert(code(body).contains("BucketAlreadyExists"))
+    val (_, list) = run(h, "GET", "/")
+    assert(new String(list, UTF_8).contains("<Name>bkt1</Name>"))
+
+  test("CreateBucket with Object Lock is NotImplemented"):
+    val h = handler()
+    val (r, _) = create(h, "bkt1", headers = Headers("x-amz-bucket-object-lock-enabled" -> "true"))
+    assert(r.status == 501)
+    assert(status(h, "HEAD", "/bkt1") == 404)
+
+  test("DeleteBucket answers 204, then NoSuchBucket"):
+    val h = handler()
+    create(h, "bkt1")
+    assert(status(h, "DELETE", "/bkt1") == 204)
+    val (r, body) = run(h, "DELETE", "/bkt1")
+    assert(r.status == 404)
+    assert(code(body).contains("NoSuchBucket"))
+    assert(TestXml.child(TestXml.parse(body), "BucketName").contains("bkt1"))
+
+  test("HEAD, DELETE and GetBucketLocation of a missing or invalid name are NoSuchBucket"):
+    val h = handler()
+    val (head, headBody) = run(h, "HEAD", "/bkt1")
+    assert(head.status == 404)
+    assert(headBody.isEmpty)
+    val (del, delBody) = run(h, "DELETE", "/Bad_Name")
+    assert(del.status == 404)
+    assert(code(delBody).contains("NoSuchBucket"))
+    val (loc, locBody) = run(h, "GET", "/bkt1", "location")
+    assert(loc.status == 404)
+    assert(code(locBody).contains("NoSuchBucket"))
+
+  test("ListBuckets lists the requester's buckets by name with owner and creation date"):
+    val h = handler()
+    create(h, "bkt3")
+    create(h, "bkt2", creds = Other)
+    create(h, "bkt1")
+    val (r, body) = run(h, "GET", "/")
+    assert(r.status == 200)
+    assert(r.headers.get("Content-Type").contains("application/xml"))
+    val doc = TestXml.parse(body)
+    assert(doc.getLocalName == "ListAllMyBucketsResult")
+    assert(doc.getNamespaceURI == XmlWriter.S3Namespace)
+    val owner = doc.getElementsByTagName("Owner").item(0).asInstanceOf[org.w3c.dom.Element]
+    assert(TestXml.child(owner, "ID").contains(Creds.accessKeyId))
+    assert(TestXml.child(owner, "DisplayName").contains(Creds.accessKeyId))
+    val buckets = doc.getElementsByTagName("Bucket")
+    val entries = (0 until buckets.getLength).map(i => buckets.item(i).asInstanceOf[org.w3c.dom.Element])
+    assert(entries.map(e => TestXml.child(e, "Name").get) == Seq("bkt1", "bkt3"))
+    for e <- entries do
+      assert(TestXml.child(e, "CreationDate").contains("2026-12-06T08:09:10.000Z"))
+      assert(TestXml.child(e, "BucketRegion").contains("us-east-1"))
+
+  test("ListBuckets with no buckets has an empty Buckets element"):
+    val (r, body) = run(handler(), "GET", "/")
+    assert(r.status == 200)
+    val doc = TestXml.parse(body)
+    assert(doc.getElementsByTagName("Buckets").getLength == 1)
+    assert(doc.getElementsByTagName("Bucket").getLength == 0)

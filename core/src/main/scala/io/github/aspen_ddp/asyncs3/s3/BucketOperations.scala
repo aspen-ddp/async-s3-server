@@ -1,0 +1,92 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.StorageBackend
+import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import scala.concurrent.{ExecutionContext, Future}
+
+/** The bucket operations: CreateBucket, DeleteBucket, HeadBucket, ListBuckets and GetBucketLocation. Phase 1:
+  * the owner is the requester's access key id.
+  */
+final class BucketOperations(config: S3Config, backend: StorageBackend)(using ExecutionContext):
+  import BucketOperations.*
+
+  private def bucketName(request: S3Request): String = request.resource match
+    case Resource.Bucket(name) => name
+    case other => throw IllegalArgumentException(s"not a bucket: $other")
+
+  def createBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val name = bucketName(request)
+    val headers = request.http.headers
+    def validated: Either[S3Error, Unit] =
+      for
+        _ <- BucketName.validate(name)
+        _ <- Either.cond(
+          !headers.get("x-amz-bucket-object-lock-enabled").exists(_.trim.equalsIgnoreCase("true")), (),
+          S3Error.NotImplemented("Object Lock is not implemented"))
+      yield ()
+    validated match
+      case Left(error) =>
+        request.http.body.cancel()
+        Future.failed(error)
+      case Right(()) =>
+        ByteStream.readAll(request.http.body, MaxConfigurationBytes)
+          .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
+          .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
+          .flatMap(_ => backend.createBucket(name, context.accessKeyId).map(_ => ()))
+          .recover:
+            // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
+            case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
+          .map(_ => HttpResponse(200, Headers("Location" -> s"/$name")))
+
+  /** An empty body, or a `CreateBucketConfiguration` whose `LocationConstraint` (if any) is the handler's region. */
+  private def checkConfiguration(body: Array[Byte]): Either[S3Error, Unit] =
+    if body.isEmpty then Right(())
+    else
+      XmlReader.parse(body).flatMap: root =>
+        if root.name != "CreateBucketConfiguration" then Left(S3Error.MalformedXML())
+        else
+          root.child("LocationConstraint").map(_.text.trim).filter(_.nonEmpty) match
+            case Some(location) if location != config.region =>
+              Left(S3Error.IllegalLocationConstraintException(location))
+            case _ => Right(())
+
+  def deleteBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    backend.deleteBucket(bucketName(request)).map(_ => HttpResponse(204))
+
+  def headBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    backend.headBucket(bucketName(request)).map: _ =>
+      HttpResponse(200, Headers("x-amz-bucket-region" -> config.region))
+
+  def listBuckets(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    backend.listBuckets(context.accessKeyId).map: buckets =>
+      val w = XmlWriter()
+      w.open("ListAllMyBucketsResult", "xmlns" -> XmlWriter.S3Namespace)
+      w.open("Owner").leaf("ID", context.accessKeyId).leaf("DisplayName", context.accessKeyId).close()
+      w.open("Buckets")
+      for b <- buckets do
+        w.open("Bucket")
+          .leaf("Name", b.name)
+          .leaf("CreationDate", IsoDate.format(b.created))
+          .leaf("BucketRegion", config.region)
+          .close()
+      w.close().close()
+      S3Handler.xmlResponse(200, w.toBytes)
+
+  def getBucketLocation(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    backend.headBucket(bucketName(request)).map: _ =>
+      val w = XmlWriter()
+      val ns = "xmlns" -> XmlWriter.S3Namespace
+      // S3 answers us-east-1 with an empty constraint.
+      if config.region == "us-east-1" then w.empty("LocationConstraint", ns)
+      else w.open("LocationConstraint", ns).text(config.region).close()
+      S3Handler.xmlResponse(200, w.toBytes)
+
+object BucketOperations:
+  /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
+  val MaxConfigurationBytes: Long = 1L << 20
+
+  private val IsoDate = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)

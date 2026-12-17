@@ -7,9 +7,11 @@ import io.github.aspen_ddp.asyncs3.s3.{RequestContext, Resource, S3Config, S3Err
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, ExecutionContext, Future}
 
 class NettyS3Suite extends AnyFunSuite:
 
@@ -33,7 +35,13 @@ class NettyS3Suite extends AnyFunSuite:
     val target = if rawQuery.isEmpty then rawPath else s"$rawPath?$rawQuery"
     r.headers.entries.map((n, v) => s"$n: $v\r\n").mkString(s"$method $target HTTP/1.1\r\n", "", "\r\n")
 
-  private def withServer[T](f: NettyServer => T): T = withHandler(new S3Handler(S3Config(), provider))(f)
+  /** A backend holding buckets `b` and `bucket`, owned by `Creds`. */
+  private def backend(): InMemoryBackend =
+    val backend = InMemoryBackend()
+    for name <- Seq("b", "bucket") do Await.result(backend.createBucket(name, Creds.accessKeyId), 5.seconds)
+    backend
+
+  private def withServer[T](f: NettyServer => T): T = withHandler(new S3Handler(S3Config(), provider, backend()))(f)
 
   private def withHandler[T](handler: S3Handler)(f: NettyServer => T): T =
     val server = NettyServer.start(handler)
@@ -49,6 +57,24 @@ class NettyS3Suite extends AnyFunSuite:
         assert(r.bodyString == EmptyConstraint)
         assert(r.header("Content-Length").contains(r.body.length.toString))
         assert(r.header("x-amz-request-id").isDefined)
+
+  test("buckets over a socket: create, list, head, delete"):
+    withServer: server =>
+      TestClient.using(server.port): c =>
+        c.send(signed("PUT", "/sock-bucket"))
+        val created = c.readResponse()
+        assert(created.status == 200, created.bodyString)
+        assert(created.header("Location").contains("/sock-bucket"))
+        c.send(signed("GET", "/"))
+        val list = c.readResponse()
+        assert(list.status == 200)
+        assert(list.bodyString.contains("<Name>sock-bucket</Name>"), list.bodyString)
+        c.send(signed("HEAD", "/sock-bucket"))
+        assert(c.readHead().status == 200)
+        c.send(signed("DELETE", "/sock-bucket"))
+        assert(c.readHead().status == 204)
+        c.send(signed("HEAD", "/sock-bucket"))
+        assert(c.readHead().status == 404)
 
   test("an unsigned request is 403 AccessDenied over HTTP"):
     withServer: server =>
@@ -79,7 +105,7 @@ class NettyS3Suite extends AnyFunSuite:
         assert(r.bodyString == EmptyConstraint)
 
   test("a key sent as raw UTF-8 bytes is decoded like its escaped form"):
-    val echoKey = new S3Handler(S3Config(), provider):
+    val echoKey = new S3Handler(S3Config(), provider, backend()):
       override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
         request.resource match
           case Resource.Object(_, key) => Future.failed(S3Error.NoSuchKey(key))
@@ -92,7 +118,7 @@ class NettyS3Suite extends AnyFunSuite:
         assert(r.bodyString.contains("<Key>éé</Key>"), r.bodyString)
 
   /** Reads the body to its end and answers `md5Hex checksum`. */
-  private val digests = new S3Handler(S3Config(), provider):
+  private val digests = new S3Handler(S3Config(), provider, backend()):
     override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
       for
         _ <- ByteStream.readAll(request.http.body, 1 << 20)

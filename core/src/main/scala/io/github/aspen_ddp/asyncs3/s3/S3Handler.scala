@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
-import io.github.aspen_ddp.asyncs3.xml.XmlWriter
+import io.github.aspen_ddp.asyncs3.storage.StorageBackend
 import java.time.format.DateTimeFormatter
 import java.time.{Clock, ZoneOffset}
 import java.util.{Base64, Locale}
@@ -23,14 +23,18 @@ final case class RequestContext(
   contentLength: Option[Long],
   digests: Future[BodyDigests])
 
-/** Serves the S3 protocol: authenticates each request (SigV4), routes it, dispatches it, and renders every failure
-  * as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
+/** Serves the S3 protocol over `backend`: authenticates each request (SigV4), routes it, dispatches it, and
+  * renders every failure as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
   */
-class S3Handler(config: S3Config, credentials: CredentialProvider, clock: Clock = Clock.systemUTC())(using
-  ExecutionContext) extends HttpHandler:
+class S3Handler(
+  config: S3Config,
+  credentials: CredentialProvider,
+  backend: StorageBackend,
+  clock: Clock = Clock.systemUTC())(using ExecutionContext) extends HttpHandler:
   import S3Handler.*
 
   private val authenticator = SigV4Authenticator(config.region, credentials, clock)
+  private val buckets = BucketOperations(config, backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -59,16 +63,12 @@ class S3Handler(config: S3Config, credentials: CredentialProvider, clock: Clock 
   /** Performs a routed operation. Later chunks and tests override it to plug in operations. */
   protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
     request.operation match
-      case Operation.GetBucketLocation => Future.successful(bucketLocation)
+      case Operation.CreateBucket => buckets.createBucket(request, context)
+      case Operation.DeleteBucket => buckets.deleteBucket(request, context)
+      case Operation.HeadBucket => buckets.headBucket(request, context)
+      case Operation.ListBuckets => buckets.listBuckets(request, context)
+      case Operation.GetBucketLocation => buckets.getBucketLocation(request, context)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
-
-  private def bucketLocation: HttpResponse =
-    val w = XmlWriter()
-    val ns = "xmlns" -> XmlWriter.S3Namespace
-    // S3 answers us-east-1 with an empty constraint.
-    if config.region == "us-east-1" then w.empty("LocationConstraint", ns)
-    else w.open("LocationConstraint", ns).text(config.region).close()
-    xmlResponse(200, w.toBytes)
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")
