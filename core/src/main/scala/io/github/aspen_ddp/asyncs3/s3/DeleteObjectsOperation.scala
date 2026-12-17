@@ -1,8 +1,9 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{DeleteObjectsRequest, DeleteResult, ObjectIdentifier, StorageBackend}
-import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
+import io.github.aspen_ddp.asyncs3.storage.{DeleteObjectsRequest, DeleteResult, HeadBucketRequest, ObjectIdentifier,
+  StorageBackend}
+import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -16,22 +17,29 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
     val bucket = request.resource match
       case Resource.Bucket(name) => name
       case other => throw IllegalArgumentException(s"not a bucket: $other")
-    // A body declared too long is refused before any of it is read (S3Handler cancels it).
-    if context.contentLength.exists(_ > MaxDeleteBytes) then Future.failed(S3Error.MalformedXML())
-    else
-      for
-        body <- ByteStream.readAll(request.http.body, MaxDeleteBytes)
-          .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
-        _ <- context.digests // a body that did not verify deletes nothing
-        (quiet, entries) <- parse(body).fold(Future.failed, Future.successful)
-        checked = entries.map(identify)
-        results <- backend.deleteObjects(DeleteObjectsRequest(bucket, checked.collect { case Right(id) => id }))
-      yield
-        val fromBackend = results.iterator.map(_._2)
-        val outcomes = checked.map:
-          case Left(error) => Left(error)
-          case Right(_) => fromBackend.next()
-        S3Handler.xmlResponse(200, render(quiet, entries.zip(outcomes)))
+    for
+      // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
+      _ <- backend.headBucket(HeadBucketRequest(bucket))
+      // A body declared too long is refused before any of it is read.
+      _ <- if context.contentLength.exists(_ > MaxDeleteBytes) then Future.failed(S3Error.MalformedXML())
+        else Future.unit
+      body <- ByteStream.readAll(request.http.body, MaxDeleteBytes)
+        .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
+      _ <- context.digests // a body that did not verify deletes nothing
+      (quiet, entries) <- parse(body).fold(Future.failed, Future.successful)
+      checked = entries.map(identify)
+      sent = checked.collect { case Right(id) => id }
+      results <- backend.deleteObjects(DeleteObjectsRequest(bucket, sent))
+      _ <- if results.map(_._1) == sent then Future.unit
+        else Future.failed(IllegalStateException(
+          s"backend deleteObjects broke its contract: ${sent.size} identifiers sent, ${results.size} results " +
+            "not one per identifier in order"))
+    yield
+      val fromBackend = results.iterator.map(_._2)
+      val outcomes = checked.map:
+        case Left(error) => Left(error)
+        case Right(_) => fromBackend.next()
+      S3Handler.xmlResponse(200, render(quiet, entries.zip(outcomes)))
 
 object DeleteObjectsOperation:
   /** The most DeleteObjects body read: 1000 keys of 1024 bytes, with room for XML escaping. */
@@ -51,15 +59,25 @@ object DeleteObjectsOperation:
       val objects = root.childrenNamed("Object")
       if root.name != "Delete" || objects.isEmpty || objects.size > MaxObjects then Left(S3Error.MalformedXML())
       else
-        val keys = objects.map(_.child("Key").map(_.text).filter(_.nonEmpty))
-        if keys.exists(_.isEmpty) then Left(S3Error.MalformedXML())
+        val parsed = objects.map: o =>
+          for
+            key <- textOf(o, "Key")
+            versionId <- textOf(o, "VersionId")
+          yield (key.filter(_.nonEmpty), versionId.filter(_.nonEmpty))
+        if parsed.exists(p => p.isLeft || p.exists(_._1.isEmpty)) then Left(S3Error.MalformedXML())
         else if objects.exists(o => Conditions.exists(o.child(_).isDefined)) then
           Left(S3Error.NotImplemented("Conditional deletes are not implemented"))
         else
           val quiet = root.child("Quiet").exists(_.text.trim.equalsIgnoreCase("true"))
-          val entries = objects.zip(keys).map: (o, key) =>
-            Entry(key.get, o.child("VersionId").map(_.text).filter(_.nonEmpty))
+          val entries = parsed.collect { case Right((Some(key), versionId)) => Entry(key, versionId) }
           Right((quiet, entries))
+
+  /** The text of `parent`'s child `name`, if any. Given twice, or holding elements → `MalformedXML`. */
+  private def textOf(parent: XmlElement, name: String): Either[S3Error, Option[String]] =
+    parent.childrenNamed(name) match
+      case Vector() => Right(None)
+      case Vector(e) if e.children.isEmpty => Right(Some(e.text))
+      case _ => Left(S3Error.MalformedXML())
 
   /** The core's own per-key checks: key length and version id (`null` is the current object). */
   private def identify(entry: Entry): Either[S3Error, ObjectIdentifier] =

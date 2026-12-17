@@ -166,17 +166,19 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `CommonPrefixes/Prefix`, and V1's `Marker`/`NextMarker` or V2's `StartAfter`; tokens are already URL-safe.
     Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
 - DeleteObjects (`DeleteObjectsOperation`, `POST /<bucket>?delete`):
+  - The bucket is checked first (`headBucket`, as rgw): a missing one is `NoSuchBucket` whatever the body
   - Body at most 8 MiB (`MaxDeleteBytes`; a larger `Content-Length` is refused unread, a longer stream too:
     `MalformedXML`). The whole body is read and `digests` awaited before parsing, so a wrong `Content-MD5`,
     checksum or payload hash deletes nothing. `Content-MD5`/a checksum is not required (rgw; AWS requires one)
   - Whole-request `MalformedXML` (nothing deleted): root not `Delete` (any namespace), no `Object` or more than
-    1000, an `Object` without a non-empty `Key`, more than 8000 elements (`MaxElements`, bounding the parse
+    1000, an `Object` without a non-empty `Key`, a `Key` or `VersionId` given twice or holding elements, more than 8000 elements (`MaxElements`, bounding the parse
     tree's memory), bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an
     `Object` (conditional delete) → `NotImplemented`. `Quiet` is on when its trimmed text is `true` in any case.
     Keys are taken untrimmed; an empty `VersionId` is none
   - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`, a
     `VersionId` other than `null` → `InvalidArgument` (`null` is the current object). The backend gets the rest
-    in one `deleteObjects` call, even when none remain, so a missing bucket is always `NoSuchBucket`
+    in one `deleteObjects` call, even when none remain. Results not matching the identifiers sent, one each in
+    order, are a broken backend contract → `InternalError`
   - `200` `DeleteResult`, one entry per `Object` in request order: `Deleted` (`Key`, `VersionId` when sent,
     `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
     (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,

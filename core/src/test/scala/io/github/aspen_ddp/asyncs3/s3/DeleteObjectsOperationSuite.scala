@@ -2,7 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse, StreamAborted}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.storage.*
+import java.io.{ByteArrayOutputStream, PrintStream}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -11,7 +12,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funsuite.AnyFunSuite
 import org.w3c.dom.Element
-import scala.concurrent.{Await, Future}
+import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.concurrent.duration.*
 
 class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
@@ -194,3 +195,63 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     for xml <- Seq(doc("a"), doc("k" * 1025)) do
       val (r, body) = post(h, xml, bucket = "nobkt")
       assert(r.status == 404 && code(body).contains("NoSuchBucket"))
+
+  test("a missing bucket is NoSuchBucket before the body is looked at"):
+    val h = handler()
+    for xml <- Seq("garbage", "<Delete/>", "") do
+      val (r, body) = post(h, xml, bucket = "nobkt")
+      assert(r.status == 404 && code(body).contains("NoSuchBucket"), xml)
+    val (r, body) = post(h, doc("a"), Headers("Content-MD5" -> "1B2M2Y8AsgTpgAmY7PhCfg=="), bucket = "nobkt")
+    assert(r.status == 404 && code(body).contains("NoSuchBucket"))
+
+  test("a Key or VersionId holding elements, or given twice, is MalformedXML"):
+    val h = handler()
+    put(h, "a"); put(h, "ac")
+    for o <- Seq("<Key>a<b/>c</Key>", "<Key>a</Key><Key>ac</Key>", "<Key>a</Key><VersionId>n<b/>ull</VersionId>",
+        "<Key>a</Key><VersionId>null</VersionId><VersionId>null</VersionId>") do
+      val (r, body) = post(h, s"<Delete><Object>$o</Object></Delete>")
+      assert(r.status == 400 && code(body).contains("MalformedXML"), o)
+      assert(exists(h, "a") && exists(h, "ac"))
+
+  /** Forwards to `inner`, rewriting deleteObjects' results with `rewrite`. */
+  private final class Rewriting(inner: StorageBackend,
+    rewrite: Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])] => Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])])
+    (using ExecutionContext) extends StorageBackend:
+    def createBucket(r: CreateBucketRequest) = inner.createBucket(r)
+    def deleteBucket(r: DeleteBucketRequest) = inner.deleteBucket(r)
+    def headBucket(r: HeadBucketRequest) = inner.headBucket(r)
+    def listBuckets(r: ListBucketsRequest) = inner.listBuckets(r)
+    def putObject(r: PutObjectRequest) = inner.putObject(r)
+    def getObject(r: GetObjectRequest) = inner.getObject(r)
+    def headObject(r: HeadObjectRequest) = inner.headObject(r)
+    def deleteObject(r: DeleteObjectRequest) = inner.deleteObject(r)
+    def deleteObjects(r: DeleteObjectsRequest) = inner.deleteObjects(r).map(rewrite)
+    def listObjects(r: ListObjectsRequest) = inner.listObjects(r)
+    def createMultipartUpload(r: CreateUploadRequest) = inner.createMultipartUpload(r)
+    def uploadPart(r: UploadPartRequest) = inner.uploadPart(r)
+    def completeMultipartUpload(r: CompleteUploadRequest) = inner.completeMultipartUpload(r)
+    def abortMultipartUpload(r: AbortUploadRequest) = inner.abortMultipartUpload(r)
+    def listParts(r: ListPartsRequest) = inner.listParts(r)
+    def listMultipartUploads(r: ListUploadsRequest) = inner.listMultipartUploads(r)
+
+  private def quietly[T](f: => T): T =
+    val saved = System.err
+    System.setErr(new PrintStream(new ByteArrayOutputStream()))
+    try f
+    finally System.setErr(saved)
+
+  test("a backend breaking the deleteObjects contract is InternalError, never misattributed results"):
+    import scala.concurrent.ExecutionContext.Implicits.global
+    val Failed: Either[S3Error, DeleteResult] = Left(S3Error.AccessDenied())
+    val rewrites: Seq[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])] =>
+        Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] = Seq(
+      _.dropRight(1),
+      rs => rs :+ rs.head,
+      rs => rs.reverse.zipWithIndex.map { case ((id, _), i) => id -> (if i == 0 then Failed else Right(DeleteResult())) })
+    for rewrite <- rewrites do
+      val inner = InMemoryBackend(clock)
+      Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+      val h = new S3Handler(S3Config(), provider, Rewriting(inner, rewrite), clock)
+      val (r, body) = quietly(post(h, doc("a", "b")))
+      assert(r.status == 500 && code(body).contains("InternalError"), new String(body, UTF_8))
+
