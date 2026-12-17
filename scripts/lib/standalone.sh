@@ -4,17 +4,25 @@
 #   standalone_mktemp work                                         # sets $work
 #   standalone_start --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"   # sets S3_PORT and S3_ENDPOINT
 #
-# On exit, however the script ends, the server is stopped and every directory from standalone_mktemp is removed.
+# On exit, however the script ends, the server is stopped and every directory from standalone_mktemp is removed. The
+# server's output is kept (and its path printed) when the script exits with a non-zero status. A script that sources
+# this library must not set its own EXIT trap: it would replace this one.
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SMOKE_ACCESS_KEY=smoke-access-key
 SMOKE_SECRET_KEY='smoke/secret+key='
 
 _standalone_pid=""
+_standalone_log=""
 _standalone_dirs=()
 
 _standalone_exit() {
+  local status=$?
   standalone_stop
+  if [[ -n "$_standalone_log" && -f "$_standalone_log" ]]; then
+    if (( status != 0 )); then echo "standalone.sh: server log kept at $_standalone_log" >&2
+    else rm -f "$_standalone_log"; fi
+  fi
   local d
   for d in "${_standalone_dirs[@]}"; do rm -rf "$d"; done
 }
@@ -28,35 +36,59 @@ standalone_mktemp() {
   printf -v "$1" '%s' "$d"
 }
 
-# Prints the netty module's runtime classpath, compiling first. Cached in target/standalone.classpath and rebuilt when
-# a Scala source or build.sbt is newer than the cache.
+# Prints the netty module's runtime classpath, compiling first. Cached in target/standalone.classpath; rebuilt when a
+# source or build file (build.sbt, project/) is newer than the cache, or when an entry of the cached classpath is gone
+# (after `sbt clean`).
 standalone_classpath() {
   local cache="$REPO_ROOT/target/standalone.classpath"
-  if [[ ! -s "$cache" ]] || [[ -n "$(find "$REPO_ROOT/build.sbt" "$REPO_ROOT/core/src/main" "$REPO_ROOT/netty/src/main" \
-      -newer "$cache" \( -name '*.scala' -o -name build.sbt \) -print -quit)" ]]; then
+  if ! _standalone_cache_fresh "$cache"; then
     mkdir -p "$REPO_ROOT/target"
-    local out
+    local out tmp
     out=$(cd "$REPO_ROOT" && sbt -batch -error netty/compile "export netty/Runtime/fullClasspath") || {
       echo "standalone.sh: sbt failed:" >&2; echo "$out" >&2; return 1; }
-    tail -n 1 <<<"$out" > "$cache"
+    # Written whole and renamed, so that a concurrent run never reads half a classpath.
+    tmp=$(mktemp "$cache.XXXXXX")
+    tail -n 1 <<<"$out" > "$tmp"
+    mv -f "$tmp" "$cache"
   fi
   cat "$cache"
+}
+
+_standalone_cache_fresh() {
+  local cache=$1 entry
+  [[ -s "$cache" ]] || return 1
+  [[ -z "$(find "$REPO_ROOT/build.sbt" "$REPO_ROOT/project" "$REPO_ROOT/core/src/main" "$REPO_ROOT/netty/src/main" \
+      -path "$REPO_ROOT/project/target" -prune -o -path "$REPO_ROOT/project/project" -prune -o \
+      -type f -newer "$cache" -print -quit)" ]] || return 1
+  local -a entries
+  IFS=: read -r -a entries < "$cache"
+  for entry in "${entries[@]}"; do [[ -e "$entry" ]] || return 1; done
 }
 
 # Starts the server on a free port with the given extra flags (at least one --key), waits until it listens, and
 # exports S3_PORT and S3_ENDPOINT. Fails, printing the server's output, if it exits or is not listening within 60 s.
 standalone_start() {
+  if [[ -n "$_standalone_pid" ]]; then
+    echo "standalone.sh: a server is already running (pid $_standalone_pid)" >&2
+    return 1
+  fi
   local cp log
   cp=$(standalone_classpath) || return 1
   log="$REPO_ROOT/target/standalone-$$.log"
+  _standalone_log=$log
   java -cp "$cp" io.github.aspen_ddp.asyncs3.netty.StandaloneServer --port 0 "$@" > "$log" 2>&1 &
   _standalone_pid=$!
   local deadline=$((SECONDS + 60)) line
   while :; do
-    line=$(grep -m1 -E '^listening on 127\.0\.0\.1:[0-9]+$' "$log" || true)
+    line=$(grep -m1 -E '^listening on .+:[0-9]+$' "$log" || true)
     if [[ -n "$line" ]]; then
+      local host=${line#listening on }
+      host=${host%:*}
+      # A wildcard listener is reached through the loopback address.
+      [[ "$host" == 0.0.0.0 || "$host" == :: ]] && host=127.0.0.1
+      [[ "$host" == *:* ]] && host="[$host]"
       S3_PORT=${line##*:}
-      S3_ENDPOINT="http://127.0.0.1:$S3_PORT"
+      S3_ENDPOINT="http://$host:$S3_PORT"
       export S3_PORT S3_ENDPOINT
       return 0
     fi
@@ -84,5 +116,4 @@ standalone_stop() {
     wait "$_standalone_pid" 2>/dev/null || true
     _standalone_pid=""
   fi
-  rm -f "$REPO_ROOT/target/standalone-$$.log"
 }

@@ -29,13 +29,16 @@ object StandaloneServer:
   val Usage: String =
     "usage: StandaloneServer [--host H] [--port N] [--region R] --key ACCESS:SECRET [--key ACCESS:SECRET ...]"
 
+  private val Flags = Set("--host", "--port", "--region", "--key")
+
+  /** The settings `args` give, or what is wrong with them. Each access key id may be given once. */
   def parseArgs(args: Seq[String]): Either[String, StandaloneConfig] =
     @tailrec
     def loop(rest: List[String], config: StandaloneConfig): Either[String, StandaloneConfig] =
       rest match
         case Nil =>
           if config.credentials.isEmpty then Left("at least one --key ACCESS:SECRET is required") else Right(config)
-        case flag :: Nil if flag.startsWith("--") => Left(s"$flag needs a value")
+        case flag :: Nil if Flags.contains(flag) => Left(s"$flag needs a value")
         case "--host" :: host :: tail => loop(tail, config.copy(host = host))
         case "--region" :: region :: tail => loop(tail, config.copy(region = region))
         case "--port" :: port :: tail =>
@@ -48,7 +51,9 @@ object StandaloneServer:
             case -1 => Left(s"--key $key is not ACCESS:SECRET")
             case 0 => Left("--key has an empty access key id")
             case i =>
-              loop(tail, config.copy(credentials = config.credentials :+ Credentials(key.take(i), key.drop(i + 1))))
+              val id = key.take(i)
+              if config.credentials.exists(_.accessKeyId == id) then Left(s"access key id $id is given twice")
+              else loop(tail, config.copy(credentials = config.credentials :+ Credentials(id, key.drop(i + 1))))
         case other :: _ => Left(s"unknown argument $other")
     loop(args.toList, StandaloneConfig(credentials = Nil))
 

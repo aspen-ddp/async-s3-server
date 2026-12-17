@@ -110,6 +110,13 @@ class ReportTest(unittest.TestCase):
         with open(plist) as f:
             self.assertEqual(f.read(), "".join(f"{nid(n)}\n" for n in ("a", "b", "c", "not_run")))
 
+    def test_pass_list_comments_and_blank_lines_are_ignored_even_indented(self):
+        path = self.write("j.xml", junit(("a", None)))
+        plist = self.write("pass.txt", f"# a comment\n   # indented comment\n\n  {nid('a')}  \n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist)
+        self.assertEqual(status, 0, out)
+        self.assertIn("regressions: 0", out)
+
     def test_an_empty_run_reports_zero_percent(self):
         self.assertTrue(format_report(Report(0, 0, [], [])).startswith("s3-tests: 0 passed of 0 (0.0%)"))
 

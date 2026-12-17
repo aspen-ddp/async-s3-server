@@ -47,8 +47,12 @@ class StandaloneServerSuite extends AnyFunSuite:
   test("a flag missing its value is refused"):
     refused(Seq("--key", "a:b", "--port"), "--port")
 
-  test("an unknown flag is refused"):
-    refused(Seq("--key", "a:b", "--bogus"), "--bogus")
+  test("an unknown flag is refused as unknown, wherever it is"):
+    refused(Seq("--key", "a:b", "--bogus"), "unknown argument --bogus")
+    refused(Seq("--bogus", "x", "--key", "a:b"), "unknown argument --bogus")
+
+  test("the same access key id given twice is refused"):
+    refused(Seq("--key", "a:x", "--key", "a:y"), "access key id a is given twice")
 
   private def signed(method: String, path: String, creds: Credentials, body: String = ""): String =
     val headers = if method == "PUT" then Seq("Content-Length" -> body.length.toString) else Nil

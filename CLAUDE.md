@@ -310,14 +310,15 @@ sbt netty/test    # netty only
 sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test and staged)
 scripts/smoke/aws-cli.sh   # also boto3.sh, rclone.sh, restic.sh: real clients against StandaloneServer (77 = tool missing)
 scripts/s3-tests/run.sh    # ceph/s3-tests vs scripts/s3-tests/phase1-pass-list.txt (exit 1 = a listed test regressed)
-python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report
+python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report and cleanup shim
+scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orphan JVM, log kept on failure, cache)
 ```
 
 ## External validation (scripts/)
 
 - `scripts/lib/standalone.sh` starts `StandaloneServer` on a free port (`standalone_start`, which sets `S3_PORT` and
-  `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories: scripts that source
-  it must not set their own EXIT trap
+  `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories (the server log is kept, and its path
+  printed, when the script fails): scripts that source it must not set their own EXIT trap
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
   pytest plugin, swaps in a ListObjectsV2 listing for cleanup only
 - The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its access key, because owner identity

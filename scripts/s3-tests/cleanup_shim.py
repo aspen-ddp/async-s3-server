@@ -11,8 +11,14 @@ import sys
 
 def list_versions(client, bucket, batch_size):
     """Batches of `{'Key': key}` for every object in `bucket`, as `delete_objects` takes them."""
-    for upload in client.list_multipart_uploads(Bucket=bucket).get("Uploads", []):
-        client.abort_multipart_upload(Bucket=bucket, Key=upload["Key"], UploadId=upload["UploadId"])
+    markers = {}
+    while True:
+        uploads = client.list_multipart_uploads(Bucket=bucket, **markers)
+        for upload in uploads.get("Uploads", []):
+            client.abort_multipart_upload(Bucket=bucket, Key=upload["Key"], UploadId=upload["UploadId"])
+        if not uploads.get("IsTruncated"):
+            break
+        markers = {"KeyMarker": uploads["NextKeyMarker"], "UploadIdMarker": uploads["NextUploadIdMarker"]}
     kwargs = {"Bucket": bucket, "MaxKeys": batch_size}
     while True:
         listing = client.list_objects_v2(**kwargs)
