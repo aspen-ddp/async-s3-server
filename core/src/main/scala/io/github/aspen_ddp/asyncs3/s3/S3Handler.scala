@@ -36,6 +36,7 @@ class S3Handler(
   private val buckets = BucketOperations(config, backend)
   private val objects = ObjectOperations(backend)
   private val lists = ListOperations(backend)
+  private val batchDeletes = DeleteObjectsOperation(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -78,6 +79,7 @@ class S3Handler(
       case Operation.GetObject => objects.getObject(request, context)
       case Operation.HeadObject => objects.headObject(request, context)
       case Operation.DeleteObject => objects.deleteObject(request, context)
+      case Operation.DeleteObjects => batchDeletes.deleteObjects(request, context)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =

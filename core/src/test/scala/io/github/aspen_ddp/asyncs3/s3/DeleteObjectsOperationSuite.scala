@@ -1,0 +1,188 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse, StreamAborted}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
+import org.scalatest.funsuite.AnyFunSuite
+import org.w3c.dom.Element
+import scala.concurrent.{Await, Future}
+import scala.concurrent.duration.*
+
+class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
+
+  private def handler(): S3Handler =
+    val backend = InMemoryBackend(clock)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    new S3Handler(S3Config(), provider, backend, clock)
+
+  private def path(key: String): String = "/bkt1/" + SigV4.uriEncode(key.getBytes(UTF_8), encodeSlash = true)
+
+  private def put(h: S3Handler, key: String): Unit =
+    val body = "x".getBytes(UTF_8)
+    val (r, b) = send(h, signed("PUT", path(key), payload = SigV4.sha256Hex(body), body = ByteStream(body),
+      headers = Headers("Content-Length" -> "1")))
+    assert(r.status == 200, new String(b, UTF_8))
+
+  private def exists(h: S3Handler, key: String): Boolean = run(h, "HEAD", path(key))._1.status == 200
+
+  private def postBytes(h: S3Handler, bytes: Array[Byte], headers: Headers = Headers.empty,
+    bucket: String = "bkt1", payload: Option[String] = None): (HttpResponse, Array[Byte]) =
+    send(h, signed("POST", s"/$bucket", "delete", payload = payload.getOrElse(SigV4.sha256Hex(bytes)),
+      body = ByteStream(bytes), headers = headers.add("Content-Length", bytes.length.toString)))
+
+  private def post(h: S3Handler, xml: String, headers: Headers = Headers.empty,
+    bucket: String = "bkt1"): (HttpResponse, Array[Byte]) =
+    postBytes(h, xml.getBytes(UTF_8), headers, bucket)
+
+  private def objects(keys: Seq[String]): String =
+    keys.map(k => s"<Object><Key>${XmlWriter.escape(k)}</Key></Object>").mkString
+
+  private def doc(keys: String*): String =
+    s"""<Delete xmlns="${XmlWriter.S3Namespace}">${objects(keys)}</Delete>"""
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  private def entries(doc: Element, name: String): Vector[Element] =
+    val nodes = doc.getChildNodes
+    (0 until nodes.getLength).map(nodes.item).collect { case c: Element if c.getLocalName == name => c }.toVector
+
+  private def keysOf(doc: Element, name: String): Vector[String] = entries(doc, name).flatMap(TestXml.child(_, "Key"))
+
+  private def ok(response: (HttpResponse, Array[Byte])): Element =
+    val (r, body) = response
+    assert(r.status == 200, new String(body, UTF_8))
+    TestXml.parse(body)
+
+  test("DeleteObjects deletes the keys and answers Deleted for each, in request order"):
+    val h = handler()
+    Seq("a", "b", "c").foreach(put(h, _))
+    val (r, body) = post(h, doc("c", "nokey", "a"))
+    assert(r.status == 200 && r.headers.get("Content-Type").contains("application/xml"))
+    val result = TestXml.parse(body)
+    assert(result.getLocalName == "DeleteResult" && result.getNamespaceURI == XmlWriter.S3Namespace)
+    assert(keysOf(result, "Deleted") == Vector("c", "nokey", "a"))
+    assert(entries(result, "Deleted").forall(TestXml.child(_, "VersionId").isEmpty))
+    assert(entries(result, "Error").isEmpty)
+    assert(!exists(h, "a") && exists(h, "b") && !exists(h, "c"))
+
+  test("quiet mode leaves out Deleted but keeps Error entries"):
+    val h = handler()
+    put(h, "a")
+    val long = "k" * 1025
+    val result = ok(post(h, s"<Delete><Quiet> TRUE </Quiet>${objects(Seq("a", long))}</Delete>"))
+    assert(entries(result, "Deleted").isEmpty)
+    val errors = entries(result, "Error")
+    assert(errors.size == 1)
+    assert(TestXml.child(errors.head, "Key").contains(long))
+    assert(TestXml.child(errors.head, "Code").contains("KeyTooLongError"))
+    assert(TestXml.child(errors.head, "Message").exists(_.nonEmpty))
+    assert(!exists(h, "a"))
+    val again = ok(post(h, s"<Delete><Quiet>yes</Quiet>${objects(Seq("a"))}</Delete>"))
+    assert(keysOf(again, "Deleted") == Vector("a"))
+
+  test("VersionId null is the current object and is echoed; any other version is a per-key InvalidArgument"):
+    val h = handler()
+    put(h, "a"); put(h, "b")
+    val result = ok(post(h, "<Delete><Object><Key>a</Key><VersionId>null</VersionId></Object>" +
+      "<Object><Key>b</Key><VersionId>v1</VersionId></Object></Delete>"))
+    val deleted = entries(result, "Deleted")
+    assert(deleted.size == 1)
+    assert(TestXml.child(deleted.head, "Key").contains("a") && TestXml.child(deleted.head, "VersionId").contains("null"))
+    val errors = entries(result, "Error")
+    assert(errors.size == 1)
+    assert(TestXml.child(errors.head, "Key").contains("b") && TestXml.child(errors.head, "VersionId").contains("v1"))
+    assert(TestXml.child(errors.head, "Code").contains("InvalidArgument"))
+    assert(!exists(h, "a") && exists(h, "b"))
+
+  test("keys are taken exactly as sent"):
+    val h = handler()
+    val key = " a&b<ü "
+    put(h, key)
+    val result = ok(post(h, doc(key)))
+    assert(keysOf(result, "Deleted") == Vector(key))
+    assert(!exists(h, key))
+
+  test("malformed requests are MalformedXML and delete nothing"):
+    val h = handler()
+    put(h, "a")
+    val bad = Seq(
+      "",
+      "not xml",
+      "<Remove><Object><Key>a</Key></Object></Remove>",
+      "<Delete/>",
+      "<Delete><Object/></Delete>",
+      "<Delete><Object><Key></Key></Object><Object><Key>a</Key></Object></Delete>",
+      "<!DOCTYPE Delete [<!ENTITY x \"a\">]>" + doc("a"),
+      doc(("a" +: (1 to 1000).map(i => s"k$i"))*))
+    for xml <- bad do
+      val (r, body) = post(h, xml)
+      assert(r.status == 400, xml.take(80))
+      assert(code(body).contains("MalformedXML"), xml.take(80))
+      assert(exists(h, "a"))
+    val result = ok(post(h, doc(("a" +: (1 to 999).map(i => s"k$i"))*)))
+    assert(keysOf(result, "Deleted").size == 1000)
+    assert(!exists(h, "a"))
+
+  /** A body that records reads and cancel(), yielding 64 KiB buffers forever. */
+  private class Recorded extends ByteStream:
+    val reads = AtomicInteger()
+    @volatile var cancelled = false
+    def read(): Future[Option[ByteBuffer]] =
+      reads.incrementAndGet()
+      if cancelled then Future.failed(StreamAborted("cancelled"))
+      else Future.successful(Some(ByteBuffer.wrap(new Array[Byte](64 * 1024))))
+    def cancel(): Unit = cancelled = true
+
+  test("a body over 8 MiB is MalformedXML"):
+    val h = handler()
+    put(h, "a")
+    val stream = Recorded()
+    val (r1, b1) = send(h, signed("POST", "/bkt1", "delete", body = stream,
+      headers = Headers("Content-Length" -> (DeleteObjectsOperation.MaxDeleteBytes + 1).toString)))
+    assert(r1.status == 400 && code(b1).contains("MalformedXML"))
+    assert(stream.cancelled && stream.reads.get == 0)
+    assert(exists(h, "a"))
+    val head = doc("a").stripSuffix("</Delete>")
+    val padding = " " * (DeleteObjectsOperation.MaxDeleteBytes.toInt + 1 - head.length - "</Delete>".length)
+    val big = (head + padding + "</Delete>").getBytes(UTF_8)
+    assert(big.length == DeleteObjectsOperation.MaxDeleteBytes + 1)
+    val (r2, b2) = postBytes(h, big)
+    assert(r2.status == 400 && code(b2).contains("MalformedXML"))
+    assert(exists(h, "a"))
+
+  test("conditional deletes are NotImplemented and delete nothing"):
+    val h = handler()
+    put(h, "a")
+    for condition <- Seq("<ETag>x</ETag>", "<LastModifiedTime>2026-12-06T08:09:10.000Z</LastModifiedTime>",
+        "<Size>1</Size>") do
+      val (r, body) = post(h, s"<Delete><Object><Key>a</Key></Object><Object><Key>a</Key>$condition</Object></Delete>")
+      assert(r.status == 501 && code(body).contains("NotImplemented"), condition)
+      assert(exists(h, "a"))
+
+  test("a body that fails verification deletes nothing"):
+    val h = handler()
+    put(h, "a")
+    val bytes = doc("a").getBytes(UTF_8)
+    val (r1, b1) = postBytes(h, bytes, Headers("Content-MD5" -> "1B2M2Y8AsgTpgAmY7PhCfg=="))
+    assert(r1.status == 400 && code(b1).contains("BadDigest"))
+    val (r2, b2) = postBytes(h, bytes, Headers("x-amz-checksum-crc32" -> "AAAAAA=="))
+    assert(r2.status == 400 && code(b2).contains("BadDigest"))
+    val (r3, b3) = postBytes(h, bytes, payload = Some(SigV4.sha256Hex("other".getBytes(UTF_8))))
+    assert(r3.status == 400 && code(b3).contains("XAmzContentSHA256Mismatch"))
+    assert(exists(h, "a"))
+    val md5 = Base64.getEncoder.encodeToString(MessageDigest.getInstance("MD5").digest(bytes))
+    val result = ok(postBytes(h, bytes, Headers("Content-MD5" -> md5)))
+    assert(keysOf(result, "Deleted") == Vector("a"))
+    assert(!exists(h, "a"))
+
+  test("a missing bucket is NoSuchBucket"):
+    val h = handler()
+    for xml <- Seq(doc("a"), doc("k" * 1025)) do
+      val (r, body) = post(h, xml, bucket = "nobkt")
+      assert(r.status == 404 && code(body).contains("NoSuchBucket"))

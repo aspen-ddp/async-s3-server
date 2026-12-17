@@ -12,7 +12,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
@@ -165,6 +165,21 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `encoding-type=url` percent-encodes (`SigV4.uriEncode`, `/` kept) `Key`, `Prefix`, `Delimiter`,
     `CommonPrefixes/Prefix`, and V1's `Marker`/`NextMarker` or V2's `StartAfter`; tokens are already URL-safe.
     Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
+- DeleteObjects (`DeleteObjectsOperation`, `POST /<bucket>?delete`):
+  - Body at most 8 MiB (`MaxDeleteBytes`; a larger `Content-Length` is refused unread, a longer stream too:
+    `MalformedXML`). The whole body is read and `digests` awaited before parsing, so a wrong `Content-MD5`,
+    checksum or payload hash deletes nothing. `Content-MD5`/a checksum is not required (rgw; AWS requires one)
+  - Whole-request `MalformedXML` (nothing deleted): root not `Delete` (any namespace), no `Object` or more than
+    1000, an `Object` without a non-empty `Key`, bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an
+    `Object` (conditional delete) → `NotImplemented`. `Quiet` is on when its trimmed text is `true` in any case.
+    Keys are taken untrimmed; an empty `VersionId` is none
+  - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`, a
+    `VersionId` other than `null` → `InvalidArgument` (`null` is the current object). The backend gets the rest
+    in one `deleteObjects` call, even when none remain, so a missing bucket is always `NoSuchBucket`
+  - `200` `DeleteResult`, one entry per `Object` in request order: `Deleted` (`Key`, `VersionId` when sent,
+    `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
+    (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,
+    `x-amz-bypass-governance-retention`, `x-amz-expected-bucket-owner`, `x-amz-request-payer`
 - Every other operation → `NotImplemented`
 
 ## Netty adapter behavior

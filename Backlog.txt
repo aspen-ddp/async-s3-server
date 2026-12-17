@@ -25,3 +25,7 @@ Follow-ups from L6 (2026-12-16)
 Follow-ups from L7 (2026-12-16)
 - Listing ignores rgw's `allow-unordered` and `x-amz-optional-object-attributes` (RestoreStatus)
 - Unencoded listings of keys with characters below U+0020 are not well-formed XML 1.0 (`&#xH;`), as in S3
+
+Follow-ups from L8 (2026-12-16)
+- DeleteObjects does not require `Content-MD5` or a checksum (AWS: `InvalidRequest`; rgw: accepted)
+- Conditional deletes (`ETag`, `LastModifiedTime`, `Size` in `Object`) are NotImplemented until Phase 2
