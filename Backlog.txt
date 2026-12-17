@@ -5,7 +5,6 @@ Small test and robustness gaps
   FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF
 
 Follow-ups from L6 (2026-12-16)
-- AWS computes a CRC64NVME checksum for objects sent without one; we store none
 
 Follow-ups from L7 (2026-12-16)
 - Listing ignores `x-amz-optional-object-attributes` (RestoreStatus)

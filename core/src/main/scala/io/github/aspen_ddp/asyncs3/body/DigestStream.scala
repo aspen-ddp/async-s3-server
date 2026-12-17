@@ -9,8 +9,12 @@ import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.util.control.NonFatal
 import scala.util.{Failure, Success}
 
-/** What a body's digests came to: its length, its MD5 (for the ETag) and the checksum the client asked for. */
-final case class BodyDigests(length: Long, md5: Array[Byte], checksum: Option[(ChecksumAlgorithm, Array[Byte])]):
+/** What a body's digests came to: its length, its MD5 (for the ETag) and its checksum: the one the client sent or
+  * asked for, or, with `checksumDefaulted`, one the server chose because the client sent none (CRC64NVME for
+  * PutObject and UploadPart, as S3 does).
+  */
+final case class BodyDigests(length: Long, md5: Array[Byte], checksum: Option[(ChecksumAlgorithm, Array[Byte])],
+  checksumDefaulted: Boolean = false):
   def md5Hex: String = md5.map(b => f"${b & 0xFF}%02x").mkString
   def checksumBase64: Option[String] = checksum.map((alg, d) => alg.encode(d))
 
@@ -27,7 +31,8 @@ final class DigestStream(
   inner: ByteStream,
   contentMd5: Option[Array[Byte]],
   checksum: Option[ChecksumAlgorithm],
-  expected: Option[DigestStream.Expected])(using ExecutionContext) extends ByteStream:
+  expected: Option[DigestStream.Expected],
+  defaulted: Boolean = false)(using ExecutionContext) extends ByteStream:
   import DigestStream.Expected
 
   private val md5 = MessageDigest.getInstance("MD5")
@@ -93,7 +98,7 @@ final class DigestStream(
         case (Some(alg), Some(c), Some(s)) if !same(c, s) =>
           Left(S3Error.BadDigest(s"The ${alg.name} you specified did not match the calculated checksum."))
         case _ => Right(())
-    yield BodyDigests(length, md5Result, checksum.zip(computed))
+    yield BodyDigests(length, md5Result, checksum.zip(computed), defaulted && computed.isDefined)
 
 object DigestStream:
   /** The checksum the client sent: in a header (already decoded), or in a trailer read at end of stream. */
@@ -104,7 +109,8 @@ object DigestStream:
 /** Builds a request body's [[DigestStream]] from its checksum headers (and trailer, if any). With
   * `bodyChecksumHeaders` false (CompleteMultipartUpload, whose `x-amz-checksum-*` header is the whole object's),
   * the `x-amz-checksum-*` and `x-amz-sdk-checksum-algorithm` headers are not applied to the body; `Content-MD5` and
-  * a trailer still are.
+  * a trailer still are. `defaultChecksum` is computed (unchecked, and marked defaulted) when the request names no
+  * checksum.
   */
 object RequestBody:
   import S3Error.*
@@ -112,7 +118,8 @@ object RequestBody:
   private val SdkAlgorithm = "x-amz-sdk-checksum-algorithm"
 
   def prepare(headers: Headers, body: ByteStream, trailing: Option[TrailingChecksum],
-    bodyChecksumHeaders: Boolean = true)(using ExecutionContext): Either[S3Error, DigestStream] =
+    bodyChecksumHeaders: Boolean = true, defaultChecksum: Option[ChecksumAlgorithm] = None)(using ExecutionContext)
+    : Either[S3Error, DigestStream] =
     val checksumHeaders =
       if !bodyChecksumHeaders then Nil
       else ChecksumAlgorithm.values.toSeq.flatMap(a => headers.get(a.headerName).map(a -> _))
@@ -144,4 +151,6 @@ object RequestBody:
             case Some(_) =>
               Left(InvalidRequest("x-amz-sdk-checksum-algorithm specified, but no corresponding x-amz-checksum-* " +
                 "or x-amz-trailer headers were found."))
-    yield DigestStream(body, md5, chosen.map(_._1), chosen.map(_._2))
+    yield chosen match
+      case Some((alg, expected)) => DigestStream(body, md5, Some(alg), Some(expected))
+      case None => DigestStream(body, md5, defaultChecksum, None, defaulted = defaultChecksum.isDefined)

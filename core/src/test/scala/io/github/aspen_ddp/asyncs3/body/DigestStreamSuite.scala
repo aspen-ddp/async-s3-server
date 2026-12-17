@@ -197,6 +197,21 @@ class DigestStreamSuite extends AnyFunSuite:
     val d = await(s.digests)
     assert(d.checksum.isEmpty && d.md5.toSeq == md5Digits.toSeq)
 
+  test("prepare: a default checksum is computed, marked defaulted, when the request sends none"):
+    def run(headers: Headers, trailing: Option[TrailingChecksum] = None) =
+      val s = RequestBody.prepare(headers, ByteStream(b("123456789")), trailing, defaultChecksum = Some(CRC64NVME))
+        .toOption.get
+      assert(drain(s)._2.isSuccess)
+      await(s.digests)
+    val d = run(Headers("Content-MD5" -> "JfnnlDI7RTiF9RgfG2JNCw=="))
+    assert(d.checksumBase64 == Some("rosUhgp5mIg=") && d.checksum.map(_._1) == Some(CRC64NVME) && d.checksumDefaulted)
+    val sent = run(Headers("x-amz-checksum-crc32" -> "y/Q5Jg=="))
+    assert(sent.checksumBase64 == Some("y/Q5Jg==") && !sent.checksumDefaulted)
+    val trailer = run(Headers.empty, Some(TrailingChecksum(CRC32C, () => Some("4waSgw=="))))
+    assert(trailer.checksumBase64 == Some("4waSgw==") && !trailer.checksumDefaulted)
+    val asked = run(Headers("x-amz-checksum-crc64nvme" -> "rosUhgp5mIg="))
+    assert(asked.checksumBase64 == Some("rosUhgp5mIg=") && !asked.checksumDefaulted)
+
   /** An inner stream whose first read stays pending on `pending`; cancel() completes nothing. */
   private class Pending(pending: Promise[Option[ByteBuffer]]) extends ByteStream:
     def read(): Future[Option[ByteBuffer]] = pending.future

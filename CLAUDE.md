@@ -90,7 +90,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `InvalidRequest`; an invalid header value → `BadDigest` (as rgw; AWS does not document it);
   `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.
   `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512, MD5, XXHASH64, XXHASH3,
-  XXHASH128; the xxHash ones in `body/XxHash.scala`, no dependency) as the body
+  XXHASH128; the xxHash ones in `body/XxHash.scala`, no dependency; CRC64NVME sliced by 8, about 1.7 GiB/s, MD5
+  about 1 GiB/s) as the body
   streams and checks them at its end: a mismatch or an invalid trailer value → `BadDigest`.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
@@ -143,8 +144,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `MetadataTooLarge`. `NotImplemented`:
     `x-amz-server-side-encryption*`, `x-amz-tagging`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
     `If-None-Match` other than `*`; `If-Match`/`If-None-Match: *` go to the backend as a `precondition`, which
-    Phase 1 backends refuse. Ignored: ACL headers, `x-amz-storage-class`. Answer `200` with `ETag` and, when the body
-    carried one, `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`
+    Phase 1 backends refuse. Ignored: ACL headers, `x-amz-storage-class`. Answer `200` with `ETag`,
+    `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`: the checksum the body carried, or S3's default, a
+    CRC64NVME the server computes (`S3Handler.defaultChecksum`, also for UploadPart; `BodyDigests.checksumDefaulted`
+    marks it), stored like a sent one and so shown by checksum mode and listings
   - GetObject/HeadObject: `Last-Modified`, quoted `ETag`, `Content-Type` (default `binary/octet-stream`), the other
     stored content headers, `x-amz-meta-*` (a non-ASCII value as one RFC 2047 `=?UTF-8?B?...?=` word, as S3
     documents), `Accept-Ranges: bytes`; `response-content-type` etc. override; the
@@ -216,7 +219,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `x-amz-server-side-encryption*` → `NotImplemented` (all refused unread, body cancelled). The backend checks
     the upload (`NoSuchUpload`, also for another key's upload) before reading and again at commit; when the
     upload has a checksum algorithm the part must carry that checksum (`InvalidRequest`, "Checksum Type
-    mismatch"). `200` with the quoted `ETag` and the part's `x-amz-checksum-<alg>` (no type)
+    mismatch"; the server's default does not count: `actual checksum Type: null`); without one the part keeps
+    what it carried or the default CRC64NVME (`Multipart.partChecksum`). `200` with the quoted `ETag` and the
+    part's `x-amz-checksum-<alg>` (no type)
   - CompleteMultipartUpload (`POST ?uploadId=`): body at most 8 MiB (`MaxCompleteBytes`; larger declared or
     streamed → `MalformedXML`), read whole and `digests` awaited before parsing. Root `CompleteMultipartUpload` or
     `CompletedMultipartUpload` (old SDK bug, rgw accepts), any namespace. `MalformedXML`: empty or bad XML, more
@@ -230,10 +235,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     row counts once, its last entry winning, as rgw: s3-tests `test_multipart_resend_first_finishes_last`); each part uploaded
     with that ETag and, when sent, that checksum (`InvalidPart`; a subset of the parts may be listed, the rest are
     discarded); all but the last at least 5 MiB (`EntityTooSmall` with ProposedSize/MinSizeAllowed);
-    `x-amz-mp-object-size` = total (`InvalidRequest`); then the checksum. ETag `hex(md5(part MD5s))-N`. Checksum only
-    when the upload has an algorithm: composite = digest of the part digests (shown with `-N`), full object = the
-    parts' CRCs joined (`CrcCombine`, zlib's x^(2^k) table method: a few polynomial products per part); a sent checksum that differs → `BadDigest` (sent for an upload without an
-    algorithm → `InvalidRequest`)
+    `x-amz-mp-object-size` = total (`InvalidRequest`); then the checksum. ETag `hex(md5(part MD5s))-N`. With an
+    algorithm: composite = digest of the part digests (shown with `-N`), full object = the parts' CRCs joined
+    (`CrcCombine`, zlib's x^(2^k) table method: a few polynomial products per part). Without one: S3's default, the
+    parts' CRC64NVMEs joined as a full-object checksum, when every part has one (else none). A sent checksum is
+    checked only against an algorithm chosen at Create: differs → `BadDigest`; sent for an upload without an
+    algorithm → `InvalidRequest`
   - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
     returned (rgw), once `x-amz-mp-object-size`, the checksum and the checksum type agree with it
     (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + rawPath, else `http://<Host><rawPath>`), `Bucket`, `Key`,

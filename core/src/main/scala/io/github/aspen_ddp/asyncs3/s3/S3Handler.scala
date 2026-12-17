@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
-import io.github.aspen_ddp.asyncs3.body.{BodyDigests, RequestBody}
+import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.StorageBackend
 import java.time.Clock
@@ -53,7 +53,8 @@ class S3Handler(
           for
             routedRequest <- Router.route(request)
             body <- RequestBody.prepare(request.headers, auth.body, auth.trailing,
-              bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload)
+              bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,
+              defaultChecksum = defaultChecksum(routedRequest.operation))
           yield (body, routedRequest.copy(http = request.copy(body = body)))
         routed match
           case Left(error) => Future.failed(error)
@@ -106,6 +107,13 @@ class S3Handler(
     response.copy(headers = headers)
 
 object S3Handler:
+  /** S3's default checksum, computed when a PutObject or UploadPart sends none: CRC64NVME (stored as a full-object
+    * checksum; an upload's parts' combine into the object's).
+    */
+  private def defaultChecksum(operation: Operation): Option[ChecksumAlgorithm] = operation match
+    case Operation.PutObject | Operation.UploadPart => Some(ChecksumAlgorithm.CRC64NVME)
+    case _ => None
+
 
   private def newRequestId(): String =
     f"${ThreadLocalRandom.current().nextLong()}%016X"

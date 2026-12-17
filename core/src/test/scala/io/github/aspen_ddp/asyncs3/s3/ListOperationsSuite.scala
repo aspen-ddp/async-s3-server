@@ -61,7 +61,8 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     val c = elements(doc, "Contents").head
     assert(TestXml.child(c, "LastModified").contains("2026-12-06T08:09:10.000Z"))
     assert(TestXml.child(c, "ETag").contains(XEtag) && TestXml.child(c, "Size").contains("1"))
-    assert(TestXml.child(c, "StorageClass").contains("STANDARD") && TestXml.child(c, "ChecksumAlgorithm").isEmpty)
+    assert(TestXml.child(c, "StorageClass").contains("STANDARD"))
+    assert(TestXml.child(c, "ChecksumAlgorithm").contains("CRC64NVME")) // S3's default checksum
     val owner = elements(c, "Owner").head
     assert(TestXml.child(owner, "ID").contains(Creds.accessKeyId))
     assert(TestXml.child(owner, "DisplayName").contains(Creds.accessKeyId))
@@ -184,7 +185,7 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     val (_, encoded) = list(h, "list-type=2&encoding-type=url")
     assert(keysOf(encoded) == Vector("a%01b", "c"))
 
-  test("objects with a checksum list ChecksumAlgorithm and ChecksumType"):
+  test("objects list their ChecksumAlgorithm and ChecksumType: the one sent, or S3's default CRC64NVME"):
     val h = handler()
     val d = ChecksumAlgorithm.CRC32.newDigest()
     d.update(ByteBuffer.wrap("x".getBytes(UTF_8)))
@@ -193,7 +194,8 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     val (_, doc) = list(h, "list-type=2")
     val Vector(k, plain) = elements(doc, "Contents")
     assert(TestXml.child(k, "ChecksumAlgorithm").contains("CRC32") && TestXml.child(k, "ChecksumType").contains("FULL_OBJECT"))
-    assert(TestXml.child(plain, "ChecksumAlgorithm").isEmpty && TestXml.child(plain, "ChecksumType").isEmpty)
+    assert(TestXml.child(plain, "ChecksumAlgorithm").contains("CRC64NVME"))
+    assert(TestXml.child(plain, "ChecksumType").contains("FULL_OBJECT"))
 
   test("listing a missing bucket is 404 NoSuchBucket; an empty delimiter is no delimiter"):
     val h = handler()

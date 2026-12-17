@@ -72,6 +72,16 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(!get(h, "foo", Headers("x-amz-checksum-mode" -> "ENABLED", "Range" -> "bytes=0-0"))._1.headers
       .contains("x-amz-checksum-crc32"))
 
+  test("a PUT without a checksum gets S3's default, a full-object CRC64NVME, answered and kept for checksum mode"):
+    val h = handler()
+    val (p, _) = put(h, "foo", "123456789".getBytes(UTF_8))
+    assert(p.headers.get("x-amz-checksum-crc64nvme").contains("rosUhgp5mIg="))
+    assert(p.headers.get("x-amz-checksum-type").contains("FULL_OBJECT"))
+    val (g, _) = get(h, "foo", Headers("x-amz-checksum-mode" -> "ENABLED"), method = "HEAD")
+    assert(g.headers.get("x-amz-checksum-crc64nvme").contains("rosUhgp5mIg="))
+    assert(g.headers.get("x-amz-checksum-type").contains("FULL_OBJECT"))
+    assert(!get(h, "foo", method = "HEAD")._1.headers.contains("x-amz-checksum-crc64nvme"))
+
   test("a PUT with a wrong Content-MD5 is BadDigest and the old object stays"):
     val h = handler()
     put(h, "foo", "bar".getBytes(UTF_8))

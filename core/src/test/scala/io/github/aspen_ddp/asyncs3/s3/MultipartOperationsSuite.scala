@@ -195,6 +195,45 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     val doc = ok(complete(h, "k", id, parts))
     assert(TestXml.child(doc, "Location").contains("https://s3.public.example:8443/bkt1/k"))
 
+  private def checksumOf(alg: ChecksumAlgorithm, bytes: Array[Byte]): String =
+    val d = alg.newDigest()
+    d.update(ByteBuffer.wrap(bytes))
+    alg.encode(d.result())
+  private def crc64(bytes: Array[Byte]): String = checksumOf(ChecksumAlgorithm.CRC64NVME, bytes)
+  private def crc32(bytes: Array[Byte]): String = checksumOf(ChecksumAlgorithm.CRC32, bytes)
+
+  test("an upload without a checksum algorithm gets S3's default: a full-object CRC64NVME combined from its parts"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val doc = ok(complete(h, "k", id, parts))
+    assert(TestXml.child(doc, "ChecksumCRC64NVME").contains(crc64(big ++ tail)))
+    assert(TestXml.child(doc, "ChecksumType").contains("FULL_OBJECT"))
+    val (r, _) = send(h, signed("HEAD", path("k"), headers = Headers("x-amz-checksum-mode" -> "ENABLED")))
+    assert(r.headers.get("x-amz-checksum-crc64nvme").contains(crc64(big ++ tail)))
+    assert(r.headers.get("x-amz-checksum-type").contains("FULL_OBJECT"))
+
+  test("a whole-object checksum on completing an upload created without an algorithm is InvalidRequest, default or not"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val (r, body) = complete(h, "k", id, parts, Headers("x-amz-checksum-crc64nvme" -> crc64(big ++ tail)))
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+    assert(TestXml.child(TestXml.parse(body), "Message").contains("The upload was created without a checksum algorithm"))
+
+  test("an upload without an algorithm whose parts sent other checksums gets no object checksum"):
+    val h = handler()
+    val (id, parts) = twoParts(h, partHeaders = n =>
+      if n == 1 then Headers("x-amz-checksum-crc32" -> crc32(big)) else Headers.empty)
+    val doc = ok(complete(h, "k", id, parts))
+    assert(Seq("ChecksumCRC64NVME", "ChecksumCRC32", "ChecksumType").forall(TestXml.child(doc, _).isEmpty))
+
+  test("a part without a checksum, in an upload with an algorithm, is refused naming none, not the default"):
+    val h = handler()
+    val id = create(h, "k", Headers("x-amz-checksum-algorithm" -> "CRC32"))
+    val (r, body) = uploadPart(h, "k", id, 1, tail)
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+    assert(TestXml.child(TestXml.parse(body), "Message").contains(
+      "Checksum Type mismatch occurred, expected checksum Type: crc32, actual checksum Type: null"))
+
   test("CompleteMultipartUpload makes the object"):
     val h = handler()
     val (id, parts) = twoParts(h)

@@ -37,15 +37,20 @@ object Multipart:
       upload.checksumType.getOrElse:
         if alg == ChecksumAlgorithm.CRC64NVME then ChecksumType.FullObject else ChecksumType.Composite
 
-  /** The checksum to store with a part: the body's, which must be of the upload's algorithm when it has one. */
+  /** The checksum to store with a part: the body's, which must be of the upload's algorithm when it has one (a
+    * default the server computed is not the client's: it does not count). In an upload without an algorithm the
+    * default is kept, for the object's default checksum.
+    */
   def partChecksum(upload: UploadInfo, digests: BodyDigests): Either[S3Error, Option[Checksum]] =
-    val sent = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d)))
+    val computed = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d)))
+    val sent = if digests.checksumDefaulted then None else computed
     upload.checksumAlgorithm match
       case Some(expected) if !sent.exists(_.algorithm == expected) =>
         def lower(a: ChecksumAlgorithm) = a.name.toLowerCase(Locale.ROOT)
         Left(S3Error.InvalidRequest(s"Checksum Type mismatch occurred, expected checksum Type: ${lower(expected)}, " +
           s"actual checksum Type: ${sent.fold("null")(c => lower(c.algorithm))}"))
-      case _ => Right(sent)
+      case Some(_) => Right(sent)
+      case None => Right(computed)
 
   /** The parts a completion names: a part number repeated in a row counts once, with its last entry (rgw: a
     * client that re-sent a part lists both uploads, the later one last).
@@ -81,7 +86,8 @@ object Multipart:
           _ <- checkSize(request, total)
           _ <- checkType(request, checksumType(upload))
           checksum <- objectChecksum(upload, parts)
-          _ <- verify(checksum, request.checksum)
+          // A whole-object checksum is checked against the algorithm the client chose, never S3's default.
+          _ <- verify(checksum.filter(_ => upload.checksumAlgorithm.isDefined), request.checksum)
           etag <- etag(parts.map(_.etag)).toRight(S3Error.InvalidPart())
         yield Completion(parts, total, etag, checksum)
 
@@ -133,7 +139,17 @@ object Multipart:
               val combined = ds.zip(parts).drop(1).foldLeft(ds.head): (acc, next) =>
                 CrcCombine.combine(alg, acc, next._1, next._2.size)
               Right(Some(Checksum(alg, alg.encode(combined), ChecksumType.FullObject)))
-      case _ => Right(None)
+      // No algorithm: S3's default, a full-object CRC64NVME, when every part has one (each part sent without a
+      // checksum has the server's default).
+      case _ =>
+        val alg = ChecksumAlgorithm.CRC64NVME
+        val digests = parts.map(_.checksum.filter(_.algorithm == alg).flatMap(c => alg.parse(c.base64)))
+        if digests.exists(_.isEmpty) then Right(None)
+        else
+          val ds = digests.flatten
+          val combined = ds.zip(parts).drop(1).foldLeft(ds.head): (acc, next) =>
+            CrcCombine.combine(alg, acc, next._1, next._2.size)
+          Right(Some(Checksum(alg, alg.encode(combined), ChecksumType.FullObject)))
 
   private def verify(computed: Option[Checksum], sent: Option[Checksum]): Either[S3Error, Unit] =
     (computed, sent) match
