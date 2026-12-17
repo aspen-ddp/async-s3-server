@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
 import scala.concurrent.{ExecutionContext, Future, Promise}
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success}
 
 /** What a body's digests came to: its length, its MD5 (for the ETag) and the checksum the client asked for. */
@@ -43,7 +44,12 @@ final class DigestStream(
     failure match
       case Some(e) => Future.failed(e)
       case None =>
-        inner.read().transform:
+        val next =
+          try inner.read()
+          catch case NonFatal(e) => Future.failed(e)
+        next.transform:
+          // cancel() may have come while the inner read was pending: its failure wins over any outcome.
+          case _ if failure.isDefined => Failure(failure.get)
           case Success(Some(buf)) =>
             md5.update(buf.duplicate())
             digest.foreach(_.update(buf))

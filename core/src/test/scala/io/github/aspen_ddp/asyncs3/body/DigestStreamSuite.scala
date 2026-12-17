@@ -191,3 +191,32 @@ class DigestStreamSuite extends AnyFunSuite:
     assert(drain(s)._2.isSuccess)
     val d = await(s.digests)
     assert(d.checksum.isEmpty && d.md5.toSeq == md5Digits.toSeq)
+
+  /** An inner stream whose first read stays pending on `pending`; cancel() completes nothing. */
+  private class Pending(pending: Promise[Option[ByteBuffer]]) extends ByteStream:
+    def read(): Future[Option[ByteBuffer]] = pending.future
+    def cancel(): Unit = ()
+
+  test("a read pending at cancel() fails with StreamAborted even if the inner read then succeeds"):
+    for outcome <- Seq(Some(ByteBuffer.wrap(b("abc"))), None) do
+      val pending = Promise[Option[ByteBuffer]]()
+      val s = DigestStream(Pending(pending), None, None, None)
+      val r = s.read()
+      s.cancel()
+      pending.success(outcome)
+      assert(Try(await(r)).failed.toOption.exists(_.isInstanceOf[StreamAborted]), outcome)
+      assert(Try(await(s.read())).failed.toOption.exists(_.isInstanceOf[StreamAborted]), outcome)
+
+  test("an inner read that throws fails the read, digests and every later read, without escaping"):
+    val boom = new IllegalStateException("boom")
+    @volatile var calls = 0
+    val inner = new ByteStream:
+      def read(): Future[Option[ByteBuffer]] = { calls += 1; throw boom }
+      def cancel(): Unit = ()
+    val s = DigestStream(inner, None, None, None)
+    val first = Try(s.read())
+    assert(first.isSuccess, "read() threw instead of returning a failed future")
+    assert(Try(await(first.get)).failed.get eq boom)
+    assert(Try(await(s.read())).failed.get eq boom)
+    assert(Try(await(s.digests)).failed.get eq boom)
+    assert(calls == 1)

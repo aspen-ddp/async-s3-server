@@ -74,7 +74,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   chunk header); bad framing, a line over 4096 bytes, a bare LF or bytes after the end → `InvalidRequest`; a bad,
   missing, repeated or undeclared trailer line, or more than 16 → `MalformedTrailerError`; a bad signature →
   `SignatureDoesNotMatch` (the chunk's or trailer's string to sign). Tolerated: a missing final empty line,
-  trailer names in any case, spaces around trailer values. Not enforced: S3's 8 KiB minimum chunk size
+  trailer names in any case, spaces around trailer values. The trailer signature verifies over AWS's canonical
+  form (lowercase name, trimmed value) or the lines exactly as sent (as rgw signs them), hashed as ISO-8859-1
+  bytes. Not enforced: S3's 8 KiB minimum chunk size. In `AwsChunkedStream` and `DigestStream`, `cancel()` wins
+  over a pending inner read, and any exception (even a synchronous throw from the inner `read()`) fails that read
+  and every later one
 - Body digests (`RequestBody.prepare`, after authentication, before routing): `Content-MD5` not Base64 of 16 bytes
   → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) or an invalid value → `InvalidRequest`;
   `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.

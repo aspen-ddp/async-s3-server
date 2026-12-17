@@ -259,3 +259,54 @@ class AwsChunkedStreamSuite extends AnyFunSuite:
         case None => ()
     loop()
     assert(out.toByteArray.sameElements(All))
+
+  // A trailer signature over `canonical` exactly as given, hashed byte for byte (one char per byte).
+  private def trailerSig(canonical: String): String =
+    SigV4.signature(Key, s"AWS4-HMAC-SHA256-TRAILER\n$AmzDate\n$Scope\n$SigFinal\n" +
+      SigV4.sha256Hex(canonical.getBytes(ISO_8859_1)))
+
+  test("trailer bytes above 0x7F are signed as the bytes sent"):
+    val o = decode(chunks(s"x-amz-checksum-crc32c:\u00e9\r\nx-amz-trailer-signature:" +
+      trailerSig("x-amz-checksum-crc32c:\u00e9\n") + "\r\n\r\n"), trailer = Some(CRC32C))
+    assertOk(o, All)
+    assert(o.stream.trailerValue == Some("\u00e9"))
+
+  test("a trailer signed as sent verifies, as rgw signs it, as does one signed in canonical form"):
+    val asSent = Seq("x-amz-checksum-crc32c: sOO8/Q==", "X-Amz-Checksum-Crc32c:sOO8/Q==", "x-amz-checksum-crc32c:sOO8/Q== ")
+    for line <- asSent do
+      val o = decode(chunks(s"$line\r\nx-amz-trailer-signature:${trailerSig(line + "\n")}\r\n\r\n"), trailer = Some(CRC32C))
+      assertOk(o, All)
+      assert(o.stream.trailerValue == Some("sOO8/Q=="), line)
+      // The canonical form (lowercase name, trimmed value) verifies too.
+      assertOk(decode(chunks(s"$line\r\nx-amz-trailer-signature:$TrailerSig\r\n\r\n"), trailer = Some(CRC32C)), All)
+
+  /** An inner stream: the first read yields `first`, the second stays pending on `pending`. */
+  private class PendingSecond(first: Array[Byte], pending: Promise[Option[ByteBuffer]]) extends ByteStream:
+    @volatile private var reads = 0
+    def read(): Future[Option[ByteBuffer]] =
+      reads += 1
+      if reads == 1 then Future.successful(Some(ByteBuffer.wrap(first))) else pending.future
+    def cancel(): Unit = () // completes nothing: a third-party stream may let a pending read succeed
+
+  test("a read pending at cancel() fails with StreamAborted even if the inner read then succeeds"):
+    val pending = Promise[Option[ByteBuffer]]()
+    val s = AwsChunkedStream(PendingSecond(b("0\r\n\r\n"), pending), None, None, 0)
+    val r = s.read()
+    Thread.sleep(50)
+    s.cancel()
+    pending.success(None)
+    assert(Try(await(r)).failed.toOption.exists(_.isInstanceOf[StreamAborted]))
+    assert(Try(await(s.read())).failed.toOption.exists(_.isInstanceOf[StreamAborted]))
+
+  test("an inner read that throws fails the read, and every later one, without escaping"):
+    val boom = new IllegalStateException("boom")
+    @volatile var calls = 0
+    val inner = new ByteStream:
+      def read(): Future[Option[ByteBuffer]] = { calls += 1; throw boom }
+      def cancel(): Unit = ()
+    val s = AwsChunkedStream(inner, None, None, 3)
+    val first = Try(s.read())
+    assert(first.isSuccess, "read() threw instead of returning a failed future")
+    assert(Try(await(first.get)).failed.get eq boom)
+    assert(Try(await(s.read())).failed.get eq boom)
+    assert(calls == 1)

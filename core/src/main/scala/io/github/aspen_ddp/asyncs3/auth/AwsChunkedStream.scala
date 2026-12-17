@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.{ExecutionContext, Future}
+import scala.util.control.NonFatal
 import scala.util.{Failure, Success}
 
 /** What verifying an aws-chunked body's signatures needs: the request's signing key, date and scope, its (seed)
@@ -52,7 +53,7 @@ final class AwsChunkedStream(
   @volatile private var result: Option[String] = None
   private val line = new java.lang.StringBuilder
   private val chunkDigest = MessageDigest.getInstance("SHA-256")
-  private val trailers = ArrayBuffer.empty[(String, String)]
+  private val trailers = ArrayBuffer.empty[Trailer]
 
   /** The declared trailer's value (trimmed, as sent) once `read()` has returned `None`; `None` before then. */
   def trailerValue: Option[String] = result
@@ -73,18 +74,18 @@ final class AwsChunkedStream(
         case Some(slice) => Future.successful(Some(slice))
         case None =>
           inner.read().transformWith:
+            // cancel() may have come while the inner read was pending: its failure wins over any outcome.
+            case _ if failure.isDefined => Future.failed(failure.get)
             case Success(Some(b)) =>
-              if failure.isDefined then Future.failed(failure.get)
-              else
-                buf = b
-                pump()
+              buf = b
+              pump()
             case Success(None) =>
               try
                 endOfInput()
                 Future.successful(None)
-              catch case e: S3Error => fail(e)
+              catch case NonFatal(e) => fail(e)
             case Failure(e) => fail(e)
-    catch case e: S3Error => fail(e)
+    catch case NonFatal(e) => fail(e)
 
   private def fail(e: Throwable): Future[Nothing] =
     if failure.isEmpty then failure = Some(e)
@@ -137,7 +138,8 @@ final class AwsChunkedStream(
           if trailers.size >= MaxTrailerLines then throw S3Error.MalformedTrailerError()
           val colon = s.indexOf(':')
           if colon <= 0 then throw S3Error.MalformedTrailerError()
-          trailers += s.substring(0, colon).trim.toLowerCase(Locale.ROOT) -> s.substring(colon + 1).trim
+          val sentName = s.substring(0, colon)
+          trailers += Trailer(sentName.trim.toLowerCase(Locale.ROOT), sentName, s.substring(colon + 1))
       case _ => throw malformed
 
   private def header(s: String): Unit =
@@ -165,19 +167,27 @@ final class AwsChunkedStream(
   /** The expected signature of `sts`, if `sent` matches it (compared in constant time, case-insensitively). */
   private def check(s: ChunkSigning, sts: String, sent: String): String =
     val expected = SigV4.signature(s.signingKey, sts)
-    if !MessageDigest.isEqual(expected.getBytes(US_ASCII), sent.toLowerCase(Locale.ROOT).getBytes(US_ASCII)) then
-      throw S3Error.SignatureDoesNotMatch(s.accessKeyId, sts, sent, s.canonicalRequest)
+    if !matches(expected, sent) then throw S3Error.SignatureDoesNotMatch(s.accessKeyId, sts, sent, s.canonicalRequest)
     expected
+
+  private def matches(expected: String, sent: String): Boolean =
+    MessageDigest.isEqual(expected.getBytes(US_ASCII), sent.toLowerCase(Locale.ROOT).getBytes(US_ASCII))
 
   private def finishTrailers(): Unit =
     val signed = signing.filter(_ => trailer.isDefined)
     val expected = trailer.map(_.headerName).toSeq ++ signed.map(_ => TrailerSignature)
-    if trailers.map(_._1).sorted != expected.sorted then throw S3Error.MalformedTrailerError()
+    if trailers.map(_.name).sorted != expected.sorted then throw S3Error.MalformedTrailerError()
     signed.foreach: s =>
-      val canonical = trailers.filter(_._1 != TrailerSignature).sortBy(_._1).map((n, v) => s"$n:$v\n").mkString
+      // AWS's canonical form (lowercase name, trimmed value) or the lines exactly as sent (as rgw signs them).
+      // SDKs send no spaces and lowercase names, so the two agree; either needs the secret key.
+      val signedLines = trailers.filter(_.name != TrailerSignature).sortBy(_.name)
+      val canonical = signedLines.map(t => s"${t.name}:${t.value}\n").mkString
+      val asSent = signedLines.map(t => s"${t.sentName}:${t.sentValue}\n").mkString
+      val sent = trailers.collectFirst { case t if t.name == TrailerSignature => t.value }.get
       val sts = SigV4.trailerStringToSign(s.amzDate, s.scope, previous, canonical)
-      check(s, sts, trailers.collectFirst { case (TrailerSignature, v) => v }.get)
-    result = trailer.flatMap(t => trailers.collectFirst { case (n, v) if n == t.headerName => v })
+      val asSentSts = SigV4.trailerStringToSign(s.amzDate, s.scope, previous, asSent)
+      if !matches(SigV4.signature(s.signingKey, asSentSts), sent) then check(s, sts, sent)
+    result = trailer.flatMap(t => trailers.collectFirst { case l if l.name == t.headerName => l.value })
 
   private def endOfInput(): Unit =
     state match
@@ -194,6 +204,10 @@ object AwsChunkedStream:
   private val TrailerSignature = "x-amz-trailer-signature"
   private val SignedHeader = "([0-9a-fA-F]{1,16});chunk-signature=([0-9a-fA-F]{64})".r
   private val UnsignedHeader = "([0-9a-fA-F]{1,16})".r
+
+  /** A trailer line: its name lowercased and trimmed, and its name and value exactly as sent. */
+  private final case class Trailer(name: String, sentName: String, sentValue: String):
+    def value: String = sentValue.trim
 
   private enum State:
     case Header, Data, DataCrlf, Trailer, Drain, Ended

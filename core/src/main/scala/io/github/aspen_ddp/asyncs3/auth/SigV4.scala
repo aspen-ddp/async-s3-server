@@ -71,11 +71,11 @@ object SigV4:
 
   /** The string to sign for an aws-chunked trailer. `canonicalTrailers` is one `name:value\n` per trailer but
     * `x-amz-trailer-signature`, names lowercased and values trimmed, sorted by name; `previousSignature` is the
-    * final chunk's.
+    * final chunk's. Like the canonical request, it is a byte string, hashed as ISO-8859-1.
     */
   def trailerStringToSign(amzDate: String, scope: String, previousSignature: String, canonicalTrailers: String)
     : String =
-    s"AWS4-HMAC-SHA256-TRAILER\n$amzDate\n$scope\n$previousSignature\n${sha256Hex(canonicalTrailers.getBytes(UTF_8))}"
+    s"AWS4-HMAC-SHA256-TRAILER\n$amzDate\n$scope\n$previousSignature\n${sha256Hex(canonicalTrailers.getBytes(ISO_8859_1))}"
 
   def signingKey(secret: String, date: String, region: String, service: String): Array[Byte] =
     Seq(date, region, service, "aws4_request").foldLeft(("AWS4" + secret).getBytes(UTF_8))(hmac)
