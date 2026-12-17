@@ -114,6 +114,13 @@ object S3Error:
   final case class MalformedTrailerError(message: String = "The request contained trailing data that was not well-formed or did not conform to our published schema.")
       extends S3Error("MalformedTrailerError", 400, message)
 
+  final case class MetadataTooLarge(
+    size: Long,
+    maxSizeAllowed: Long = 2048,
+    message: String = "Your metadata headers exceed the maximum allowed metadata size.")
+      extends S3Error("MetadataTooLarge", 400, message):
+    override def extraFields = Seq("Size" -> size.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)
+
   final case class MethodNotAllowed(
     method: String,
     resourceType: String,
