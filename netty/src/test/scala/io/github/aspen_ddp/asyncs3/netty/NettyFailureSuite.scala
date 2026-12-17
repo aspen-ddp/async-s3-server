@@ -326,6 +326,10 @@ class NettyFailureSuite extends AnyFunSuite:
       "PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5, 5\r\n\r\nhello"))
 
   test("the decoder rejects ambiguous framing whatever Netty's system properties say"):
-    val dc = NettyServer.decoderConfig(NettyServerConfig())
+    val config = NettyServerConfig(maxInitialLineBytes = 1234, maxHeaderBytes = 5678, maxChunkBytes = 4321)
+    val dc = NettyServer.decoderConfig(config)
     assert(dc.isUseRfc9112TransferEncoding)
     assert(!dc.isAllowDuplicateContentLengths)
+    assert(dc.getMaxChunkSize == 4321)
+    assert(dc.getMaxInitialLineLength == 1234)
+    assert(dc.getMaxHeaderSize == 5678)

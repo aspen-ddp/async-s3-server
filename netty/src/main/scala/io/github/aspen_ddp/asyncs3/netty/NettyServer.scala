@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
 
-/** Listener settings. `ioThreads = 0` uses Netty's default number of event-loop threads.
+/** Listener settings. `maxChunkBytes` bounds the size of each buffer a request body delivers to the handler.
+  * `ioThreads = 0` uses Netty's default number of event-loop threads.
   *
   * Timeouts:
   *  - `idleTimeout`: a connection with no request in progress and no bytes of a new one is closed silently.
@@ -34,6 +35,7 @@ final case class NettyServerConfig(
   port: Int = 0,
   maxInitialLineBytes: Int = 8192,
   maxHeaderBytes: Int = 16384,
+  maxChunkBytes: Int = 65536,
   ioThreads: Int = 0,
   idleTimeout: FiniteDuration = 60.seconds,
   headerTimeout: FiniteDuration = 30.seconds,
@@ -88,8 +90,6 @@ final class NettyServer private (channel: Channel, groups: Seq[EventLoopGroup]):
 
 object NettyServer:
 
-  private val ChunkBytes = 8192
-
   /** Binds synchronously and starts serving; handler code runs on the given `ExecutionContext`. */
   def start(handler: HttpHandler, config: NettyServerConfig = NettyServerConfig())(using ExecutionContext): NettyServer =
     val factory = NioIoHandler.newFactory()
@@ -121,7 +121,7 @@ object NettyServer:
     new HttpDecoderConfig()
       .setMaxInitialLineLength(config.maxInitialLineBytes)
       .setMaxHeaderSize(config.maxHeaderBytes)
-      .setMaxChunkSize(ChunkBytes)
+      .setMaxChunkSize(config.maxChunkBytes)
       .setUseRfc9112TransferEncoding(true)
       .setAllowDuplicateContentLengths(false)
 

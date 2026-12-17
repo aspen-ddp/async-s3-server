@@ -27,7 +27,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 ## Netty adapter behavior
 
-- Pipeline: `HttpServerCodec(NettyServer.decoderConfig(...))` (line/header limits, 8192-byte chunks), `ConnectionHandler`; no `HttpObjectAggregator`
+- Pipeline: `HttpServerCodec(NettyServer.decoderConfig(...))` (line/header limits, `maxChunkBytes` chunks), `ConnectionHandler`; no `HttpObjectAggregator`
+- `maxChunkBytes` default 64 KiB, measured with `ThroughputBenchmark` (loopback, 2 GiB): upload 8 KiB 2525 MiB/s, 64 KiB 3506, 256 KiB 3600, 1 MiB 3572; 64 KiB is the smallest within 10% of the best
 - Child channels run with `AUTO_READ` off; all channel state is touched only on the channel's event loop
 - One request at a time per connection; pipelined requests wait in a backlog until the response before them completes
 - Request bodies are pulled: each `HttpContent` is copied to a heap `ByteBuffer` and released at once; `ctx.read()` only while a body `read()` is pending and nothing is queued

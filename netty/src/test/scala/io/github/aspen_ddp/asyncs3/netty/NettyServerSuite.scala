@@ -72,6 +72,26 @@ class NettyServerSuite extends AnyFunSuite:
         assert(r.status == 200)
         assert(r.bodyString == s"$total ${crc.getValue}")
 
+  test("maxChunkBytes bounds the pieces the handler reads"):
+    val total = 1 << 20
+    val maxSeen = new java.util.concurrent.atomic.AtomicInteger
+    val handler: HttpHandler = req =>
+      var count = 0L
+      drain(req.body) { buf =>
+        maxSeen.accumulateAndGet(buf.remaining(), math.max)
+        count += buf.remaining()
+      }.map(_ => textResponse(count.toString))
+    val server = NettyServer.start(handler, NettyServerConfig(maxChunkBytes = 4096))
+    try
+      TestClient.using(server.port): c =>
+        c.send(s"PUT /bkt/k HTTP/1.1\r\nHost: h\r\nContent-Length: $total\r\n\r\n")
+        c.out.write(new Array[Byte](total))
+        c.out.flush()
+        val r = c.readResponse()
+        assert(r.bodyString == total.toString)
+        assert(maxSeen.get() > 0 && maxSeen.get() <= 4096)
+    finally server.close()
+
   test("request body applies backpressure"):
     val total = 256L << 20
     val release = Promise[Unit]()
