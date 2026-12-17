@@ -2,6 +2,7 @@ package io.github.aspen_ddp.asyncs3.netty
 
 import io.github.aspen_ddp.asyncs3.http.*
 import java.io.IOException
+import java.net.{InetSocketAddress, Socket}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import org.scalatest.funsuite.AnyFunSuite
@@ -18,7 +19,7 @@ class NettyTimeoutSuite extends AnyFunSuite:
     bodyReadTimeout = 300.millis,
     writeTimeout = 300.millis)
 
-  private def withServer[T](handler: HttpHandler)(f: NettyServer => T): T =
+  private def withServer[T](handler: HttpHandler, config: NettyServerConfig = config)(f: NettyServer => T): T =
     val server = NettyServer.start(handler, config)
     try f(server)
     finally server.close()
@@ -112,16 +113,78 @@ class NettyTimeoutSuite extends AnyFunSuite:
         Await.result(cancelled.future, 3.seconds)
 
   test("a keep-alive connection's second request is not hit by the first's timers"):
+    // Request 1's header timer (armed at 0 ms, due at 1500) and the idle timer armed after its response (~800 ms,
+    // due ~1800) would both fire inside request 2's header phase (~1300-2000 ms) if left running; every real
+    // deadline has at least 500 ms of slack.
+    val keepAliveConfig = config.copy(idleTimeout = 1.second, headerTimeout = 1500.millis)
     val handler: HttpHandler = req =>
       Future(Thread.sleep(100)).flatMap(_ => countBody.handle(req))
-    withServer(handler): server =>
+    withServer(handler, keepAliveConfig): server =>
       TestClient.using(server.port): c =>
-        for _ <- 1 to 2 do
-          // Each request's head arrives in two parts 100 ms apart, so header phases overlap stale timers' deadlines.
+        for i <- 1 to 2 do
+          if i > 1 then Thread.sleep(500)
           c.send("GET /x HTTP/1.1\r\n")
-          Thread.sleep(100)
+          Thread.sleep(700)
           c.send("Host: h\r\n\r\n")
           val r = c.readResponse()
           assert(r.status == 200)
           assert(r.bodyString == "0")
-          Thread.sleep(250)
+
+  test("a slow but steady download of one large buffer survives"):
+    // The client drains ~5 MB/s, so the 16 MiB buffer takes ~3 s to flush, well past the 1 s writeTimeout. The
+    // timeout is not 300 ms: the kernel send buffer (up to 4 MiB here) only reports writable again once about half
+    // of it has drained, which at this rate can take ~400 ms with no flush progress visible to Netty.
+    val total = 16 << 20
+    val body = ByteStream(new Array[Byte](total))
+    val response = HttpResponse(200, Headers.empty, body, Some(total.toLong))
+    withServer(_ => Future.successful(response), config.copy(writeTimeout = 1.second)): server =>
+      val socket = new Socket()
+      try
+        socket.setReceiveBufferSize(65536)
+        socket.connect(new InetSocketAddress("127.0.0.1", server.port), 5000)
+        socket.setSoTimeout(5000)
+        socket.getOutputStream.write("GET /x HTTP/1.1\r\nHost: h\r\n\r\n".getBytes(UTF_8))
+        val in = socket.getInputStream
+        val buf = new Array[Byte](65536)
+        // The head and the first body bytes go out in one flush, so the first read holds the whole head.
+        val first = in.read(buf)
+        val head = new String(buf, 0, first, UTF_8)
+        assert(head.startsWith("HTTP/1.1 200 "))
+        val headEnd = head.indexOf("\r\n\r\n")
+        assert(headEnd > 0)
+        var received = (first - headEnd - 4).toLong
+        var eof = false
+        while !eof && received < total do
+          Thread.sleep(100)
+          var batch = 0
+          while !eof && batch < (512 << 10) && received + batch < total do
+            val n = in.read(buf)
+            if n < 0 then eof = true else batch += n
+          received += batch
+        assert(!eof, s"connection closed after $received body bytes")
+        assert(received == total)
+      finally socket.close()
+
+  test("a body read timeout after the response started lets the response finish"):
+    val handler: HttpHandler = req =>
+      val readFailed = drain(req.body).failed
+      val body = new ByteStream:
+        private var step = 0
+        def read(): Future[Option[ByteBuffer]] = synchronized:
+          step += 1
+          step match
+            case 1 => Future.successful(Some(ByteBuffer.wrap("start;".getBytes(UTF_8))))
+            case 2 => readFailed.map(e => Some(ByteBuffer.wrap(e.getMessage.getBytes(UTF_8))))
+            case _ => Future.successful(None)
+        def cancel(): Unit = ()
+      Future.successful(HttpResponse(200, Headers.empty, body, None))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.socket.setSoTimeout(3000)
+        c.send("PUT /x HTTP/1.1\r\nHost: h\r\nContent-Length: 1048576\r\n\r\n")
+        c.send(new Array[Byte](1024))
+        val r = c.readResponse()
+        assert(r.status == 200)
+        assert(r.bodyString == "start;body read timed out")
+        assert(r.header("connection").exists(_.equalsIgnoreCase("close")))
+        assertEofWithin(c, 3000)

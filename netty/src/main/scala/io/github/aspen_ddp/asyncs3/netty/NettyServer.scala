@@ -19,9 +19,9 @@ import scala.concurrent.duration.*
   *  - `headerTimeout`: a request's head must be complete this long after its first byte arrived, else `408` with
   *    `Connection: close`.
   *  - `bodyReadTimeout`: a request-body `read()` that sees no bytes arrive for this long fails with
-  *    `StreamAborted("body read timed out")`, and the connection is closed.
-  *  - `writeTimeout`: a response whose queued bytes make no flush progress for this long is abandoned: its body is
-  *    cancelled and the connection closed.
+  *    `StreamAborted("body read timed out")`, and the connection is closed once the response is done.
+  *  - `writeTimeout`: a response whose queued bytes make no flush progress (not even a partial write of a large
+  *    buffer) for this long is abandoned: its body is cancelled and the connection closed.
   */
 final case class NettyServerConfig(
   host: String = "127.0.0.1",

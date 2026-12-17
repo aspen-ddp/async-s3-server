@@ -33,9 +33,10 @@ import scala.util.{Failure, Success, Try}
   * handed to the channel.
   *
   * While response bytes are queued and waiting to be flushed (a write not yet complete, or the channel unwritable),
-  * the connection's `write` timer runs. Each time it expires the bytes still queued are compared with those queued
-  * when it was armed: if fewer, the flush made progress and it is re-armed; if not, the write fails, the body is
-  * cancelled and the connection closed. Time spent waiting for the body's `read()` is not timed.
+  * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: fewer
+  * bytes queued (a whole message flushed), or more of the message at the head of the queue written (a partial
+  * flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled and the
+  * connection closed. Time spent waiting for the body's `read()` is not timed.
   *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
@@ -181,21 +182,26 @@ private[netty] object ResponseWriter:
 
     /** Arms the write timer, remembering how many bytes are queued now. */
     private def armWriteTimer(): Unit =
-      val queued = queuedBytes
-      timers.write.start(writeTimerExpired(queued))
+      val armedAt = flushState
+      timers.write.start(writeTimerExpired(armedAt))
 
-    private def writeTimerExpired(queuedWhenArmed: Long): Unit =
+    private def writeTimerExpired(armedAt: (Long, Long)): Unit =
       if !done then
-        val queued = queuedBytes
-        if queued < queuedWhenArmed then timers.write.start(writeTimerExpired(queued))
+        val now = flushState
+        val (queuedThen, writtenThen) = armedAt
+        val (queuedNow, writtenNow) = now
+        if queuedNow < queuedThen || writtenNow > writtenThen then timers.write.start(writeTimerExpired(now))
         else
           System.err.println(s"Response write timed out, closing connection ${ctx.channel().remoteAddress()}")
           finish(Failure(new StreamAborted("response write timed out")))
           ctx.close()
 
-    private def queuedBytes: Long =
+    /** Bytes queued (drops only when a whole message is flushed) and bytes written of the message at the head of the
+      * queue (grows with each partial flush).
+      */
+    private def flushState: (Long, Long) =
       val b = ctx.channel().unsafe().outboundBuffer()
-      if b == null then 0L else b.totalPendingWriteBytes()
+      if b == null then (0L, 0L) else (b.totalPendingWriteBytes(), b.currentProgress())
 
     /** Runs `f` on the event loop, failing the write if it throws, since Netty would only log the exception. */
     private def guarded(f: => Unit): Unit =
