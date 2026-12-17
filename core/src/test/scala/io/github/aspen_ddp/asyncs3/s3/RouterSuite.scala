@@ -104,3 +104,7 @@ class RouterSuite extends AnyFunSuite:
     assert(route("PUT", "/b/k", "", copy).left.toOption.get.getMessage.contains("CopyObject"))
     val partCopy = route("PUT", "/b/k", "partNumber=1&uploadId=u", copy)
     assert(partCopy.left.toOption.get.getMessage.contains("UploadPartCopy"))
+
+  test("a PUT with uploadId is UploadPart even without partNumber, so it never overwrites the object"):
+    assert(route("PUT", "/b/k", "uploadId=u").map(_.operation) == Right(Operation.UploadPart))
+    assert(route("PUT", "/b/k", "partNumber=1").map(_.operation) == Right(Operation.PutObject))

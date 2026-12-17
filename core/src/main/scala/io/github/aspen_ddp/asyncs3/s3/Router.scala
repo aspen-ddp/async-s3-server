@@ -113,7 +113,9 @@ object Router:
             case "PUT" if req.headers.contains("x-amz-copy-source") =>
               if q.contains("uploadId") then Left(NotImplemented("UploadPartCopy is not implemented"))
               else Left(NotImplemented("CopyObject is not implemented"))
-            case "PUT" if q.contains("partNumber") && q.contains("uploadId") => Right(UploadPart)
+            // Any uploadId means UploadPart: its handler rejects a missing partNumber, where PutObject would
+            // overwrite the whole object with one part.
+            case "PUT" if q.contains("uploadId") => Right(UploadPart)
             case "PUT" => Right(PutObject)
             case "DELETE" if q.contains("uploadId") => Right(AbortMultipartUpload)
             case "DELETE" => Right(DeleteObject)

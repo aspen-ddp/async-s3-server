@@ -31,11 +31,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 - Path-style addressing only. `Router.route` splits the raw path at its first `/` after the leading one (bucket,
   then key) before percent-decoding each part once: `/b/a%2Fb` is key `a/b`, `/b//k` is key `/k`, `+` stays `+`.
+  `rawPath`/`rawQuery` are byte strings (one char per byte), so unescaped UTF-8 decodes like its escaped form.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
   and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...), CopyObject and
-  UploadPartCopy (`x-amz-copy-source`), POST uploads → `NotImplemented` (501). Other query parameters (`x-id`,
+  UploadPartCopy (`x-amz-copy-source`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`
+  (even without `partNumber`). Other query parameters (`x-id`,
   `response-*`, `versionId`) do not affect routing
 - `S3Error` is a sealed hierarchy of S3's exact codes and statuses; `ErrorResponse` renders `<Error>` with Code,
   Message, the error's extra fields, Resource (the raw path) and RequestId. Errors to `HEAD` keep the status but

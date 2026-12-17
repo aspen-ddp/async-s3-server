@@ -13,8 +13,14 @@ class UriCodecSuite extends AnyFunSuite:
     assert(UriCodec.decode("a+b", plusIsSpace = true).contains("a b"))
     assert(UriCodec.decode("a%2Bb", plusIsSpace = true).contains("a+b"))
 
-  test("raw non-ASCII characters pass through"):
-    assert(UriCodec.decode("✓x", plusIsSpace = false).contains("✓x"))
+  test("unescaped chars are bytes of a Latin-1 byte string, decoded as UTF-8 with the escapes"):
+    // Raw UTF-8 "é" (C3 A9) arrives from the adapter as the chars U+00C3 U+00A9.
+    assert(UriCodec.decode("\u00C3\u00A9%C3%A9", plusIsSpace = false).contains("éé"))
+    assert(UriCodec.decode("\u00C3\u00A9", plusIsSpace = false).contains("é"))
+
+  test("chars above U+00FF, or raw bytes that are not UTF-8, are rejected"):
+    assert(UriCodec.decode("✓x", plusIsSpace = false).isEmpty)
+    assert(UriCodec.decode("\u00E9", plusIsSpace = false).isEmpty)
 
   test("bad escapes and invalid UTF-8 are rejected"):
     for s <- Seq("%", "%4", "%zz", "%C3", "%FF%FE", "a%G0") do

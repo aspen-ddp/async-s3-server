@@ -3,3 +3,16 @@ Follow-ups from the L0-L1 reviews (2026-12-16); items cleared by the L1 backlog 
 Small test and robustness gaps
 - The early-response test relies on Linux returning queued data before reporting a reset. Kept: lingering close sends
   FIN first, but the reset after `lingerBytes` still races the client's read of the response and EOF
+
+Follow-ups from the L2 review (2026-12-16)
+- L5/L6/L9: routing ignores `versionId` and `partNumber` on GET/HEAD/DELETE; their handlers must reject what they
+  do not support (S3: `InvalidArgument` for a `versionId` other than `null` on an unversioned bucket) rather than
+  act on the current object or whole object
+- Error documents with a key holding a char XML 1.0 forbids (`&#x1;`, U+FFFE/U+FFFF) do not parse; botocore then
+  reports the HTTP status instead of `NoSuchKey`. Matches S3/rgw; option: drop such an extra field
+- `<HostId>` (equal to `x-amz-id-2`) missing from error documents
+- Size fields missing: `KeyTooLongError` (`Size`, `MaxSizeAllowed`), `EntityTooSmall`/`EntityTooLarge`,
+  `InvalidRange` (`RangeRequested`)
+- `S3Error` captures a stack trace per instance; `Exception(message, null, false, false)` would avoid it on hot
+  misses (HeadObject existence checks)
+- `UriCodec` uses `Character.digit`, which accepts non-ASCII digits inside an escape; unreachable through Netty

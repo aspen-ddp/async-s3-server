@@ -8,11 +8,11 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 object UriCodec:
 
-  /** Percent-decodes `s` as UTF-8. `None` for a `%` not followed by two hex digits, or bytes that are not valid
-    * UTF-8. `+` becomes a space only when `plusIsSpace` (query strings, as rgw decodes them).
+  /** Percent-decodes `s`, a byte string (one char per byte, as in `HttpRequest.rawPath`), as UTF-8: escaped and
+    * unescaped bytes alike. `None` for a `%` not followed by two hex digits, a char above U+00FF, or bytes that
+    * are not valid UTF-8. `+` becomes a space only when `plusIsSpace` (query strings, as rgw decodes them).
     */
   def decode(s: String, plusIsSpace: Boolean): Option[String] =
-    if s.indexOf('%') < 0 && !(plusIsSpace && s.indexOf('+') >= 0) then return Some(s)
     val out = new ByteArrayOutputStream(s.length)
     var i = 0
     while i < s.length do
@@ -27,12 +27,10 @@ object UriCodec:
         case '+' if plusIsSpace =>
           out.write(' ')
           i += 1
-        case _ =>
-          // Copy a run of literal characters as UTF-8.
-          var j = i + 1
-          while j < s.length && s.charAt(j) != '%' && !(plusIsSpace && s.charAt(j) == '+') do j += 1
-          out.write(s.substring(i, j).getBytes(UTF_8))
-          i = j
+        case c =>
+          if c > 0xFF then return None
+          out.write(c)
+          i += 1
     val decoder = UTF_8.newDecoder()
       .onMalformedInput(CodingErrorAction.REPORT)
       .onUnmappableCharacter(CodingErrorAction.REPORT)
