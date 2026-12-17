@@ -54,14 +54,13 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     assert(runs.get > 0)
 
-  test("listing, batch delete and multipart operations are NotImplemented until their chunks"):
+  test("batch delete and multipart operations are NotImplemented until their chunks"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     val digests = Future.never: Future[BodyDigests]
     val partBody = Recording()
     val calls: Seq[Future[?]] = Seq(
       backend.deleteObjects(DeleteObjectsRequest("b1", Vector(ObjectIdentifier("k")))),
-      backend.listObjects(ListObjectsRequest("b1")),
       backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")),
       backend.uploadPart(UploadPartRequest("b1", "k", "u", 1, 0, partBody, digests)),
       backend.completeMultipartUpload(CompleteUploadRequest("b1", "k", "u", Vector.empty)),

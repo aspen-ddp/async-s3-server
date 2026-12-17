@@ -125,7 +125,8 @@ final case class DeleteObjectsRequest(bucket: String, objects: Vector[ObjectIden
   * are listed; if `after`, past `prefix`, contains `delimiter`, every key sharing `after` up to and including that
   * delimiter is skipped too (that group was already returned, as in rgw). With a delimiter, each key whose rest
   * after `prefix` contains it is listed once as the common prefix `prefix + rest up to and including the
-  * delimiter`. Keys and common prefixes, merged in order, count together towards `maxKeys` (0 to 1000).
+  * delimiter`. Keys and common prefixes, merged in order, count together towards `maxKeys` (0 to 1000; 0 gives
+  * an empty page that is not truncated). `Listing.page` implements this over a key-ordered scan.
   */
 final case class ListObjectsRequest(
   bucket: String,

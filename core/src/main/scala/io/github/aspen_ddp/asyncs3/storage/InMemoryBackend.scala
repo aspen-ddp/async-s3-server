@@ -21,7 +21,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]])
 
   private final class BucketState(val info: BucketInfo):
-    val objects = mutable.TreeMap.empty[String, StoredObject]
+    val objects = mutable.TreeMap.empty[String, StoredObject](using Listing.Utf8Order)
 
   private val buckets = mutable.TreeMap.empty[String, BucketState]
 
@@ -120,7 +120,11 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
     notImplemented("DeleteObjects")
 
-  def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = notImplemented("ListObjects")
+  def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
+    val ListObjectsRequest(name, prefix, delimiter, after, maxKeys) = request
+    val entries = bucket(name).objects.iteratorFrom(Listing.start(prefix, after)).map((k, o) => k -> o.info)
+    val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
+    ListObjectsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter)
 
   def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo] =
     notImplemented("CreateMultipartUpload")
