@@ -54,6 +54,13 @@ object S3Error:
       extends S3Error("EntityTooLarge", 400, message):
     override def extraFields = Seq("ProposedSize" -> proposedSize.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)
 
+  final case class IllegalLocationConstraintException(
+    location: String,
+    message: String = "")
+      extends S3Error("IllegalLocationConstraintException", 400,
+        if message.nonEmpty then message
+        else s"The $location location constraint is incompatible for the region specific endpoint this request was sent to.")
+
   final case class IncompleteBody(message: String = "You did not provide the number of bytes specified by the Content-Length HTTP header.")
       extends S3Error("IncompleteBody", 400, message)
 

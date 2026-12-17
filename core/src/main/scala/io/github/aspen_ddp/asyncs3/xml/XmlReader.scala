@@ -1,0 +1,61 @@
+package io.github.aspen_ddp.asyncs3.xml
+
+import io.github.aspen_ddp.asyncs3.s3.S3Error
+import java.io.ByteArrayInputStream
+import javax.xml.stream.{XMLInputFactory, XMLStreamConstants, XMLStreamReader}
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/** An element of a parsed request document. `name` is the local name (any namespace is ignored); `text` is the
+  * element's own character data (text and CDATA directly inside it, concatenated, untrimmed).
+  */
+final case class XmlElement(name: String, children: Vector[XmlElement], text: String):
+  def child(name: String): Option[XmlElement] = children.find(_.name == name)
+  def childrenNamed(name: String): Vector[XmlElement] = children.filter(_.name == name)
+
+/** Parses the small XML documents S3 requests carry, with the JDK's StAX parser. DTDs are refused, so no entity is
+  * ever resolved. The tree is built without recursion, so deep nesting cannot overflow the stack.
+  */
+object XmlReader:
+  private val factory =
+    val f = XMLInputFactory.newFactory()
+    f.setProperty(XMLInputFactory.SUPPORT_DTD, false)
+    f.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false)
+    f.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, true)
+    f.setProperty(XMLInputFactory.IS_COALESCING, true)
+    f
+
+  private final class Building(val name: String):
+    val children = Vector.newBuilder[XmlElement]
+    val text = new StringBuilder
+
+  /** The document's root element, or `MalformedXML` if it is not well-formed or has a DTD. */
+  def parse(bytes: Array[Byte]): Either[S3Error.MalformedXML, XmlElement] =
+    val reader =
+      try factory.synchronized(factory.createXMLStreamReader(new ByteArrayInputStream(bytes)))
+      catch case NonFatal(_) => return Left(S3Error.MalformedXML())
+    try Right(read(reader))
+    catch case NonFatal(_) => Left(S3Error.MalformedXML())
+    finally
+      try reader.close()
+      catch case NonFatal(_) => ()
+
+  private def read(reader: XMLStreamReader): XmlElement =
+    val stack = mutable.Stack.empty[Building]
+    var root: Option[XmlElement] = None
+    while reader.hasNext do
+      reader.next() match
+        case XMLStreamConstants.START_ELEMENT =>
+          if root.isDefined then throw IllegalStateException("content after the root element")
+          stack.push(Building(reader.getLocalName))
+        case XMLStreamConstants.END_ELEMENT =>
+          val b = stack.pop()
+          val e = XmlElement(b.name, b.children.result(), b.text.toString)
+          if stack.isEmpty then root = Some(e) else stack.top.children += e
+        case XMLStreamConstants.CHARACTERS | XMLStreamConstants.CDATA | XMLStreamConstants.SPACE =>
+          if stack.nonEmpty then stack.top.text.append(reader.getText)
+          else if !reader.isWhiteSpace then throw IllegalStateException("text outside the root element")
+        case XMLStreamConstants.DTD | XMLStreamConstants.ENTITY_REFERENCE =>
+          throw IllegalStateException("DTDs are not allowed")
+        case _ => ()
+    root.getOrElse(throw IllegalStateException("no root element"))
