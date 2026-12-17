@@ -12,6 +12,15 @@ sealed abstract class S3Error(val code: String, val status: Int, message: String
 object S3Error:
   final case class AccessDenied(message: String = "Access Denied") extends S3Error("AccessDenied", 403, message)
 
+  final case class AuthorizationHeaderMalformed(message: String, region: Option[String] = None)
+      extends S3Error("AuthorizationHeaderMalformed", 400, message):
+    override def extraFields = region.map("Region" -> _).toSeq
+
+  /** S3's `AccessDenied` for `x-amz-*` headers (or `host`) left out of the signature. */
+  final case class HeadersNotSigned(headers: Seq[String])
+      extends S3Error("AccessDenied", 403, "There were headers present in the request which were not signed"):
+    override def extraFields = Seq("HeadersNotSigned" -> headers.mkString(", "))
+
   final case class BadDigest(message: String = "The Content-MD5 you specified did not match what we received.")
       extends S3Error("BadDigest", 400, message)
 
@@ -51,10 +60,15 @@ object S3Error:
   final case class InternalError(message: String = "We encountered an internal error. Please try again.")
       extends S3Error("InternalError", 500, message)
 
-  final case class InvalidAccessKeyId(message: String = "The AWS access key Id you provided does not exist in our records.")
-      extends S3Error("InvalidAccessKeyId", 403, message)
+  final case class InvalidAccessKeyId(
+    accessKeyId: String,
+    message: String = "The AWS access key Id you provided does not exist in our records.")
+      extends S3Error("InvalidAccessKeyId", 403, message):
+    override def extraFields = Seq("AWSAccessKeyId" -> accessKeyId)
 
-  final case class InvalidArgument(message: String) extends S3Error("InvalidArgument", 400, message)
+  final case class InvalidArgument(message: String, argument: Option[(String, String)] = None)
+      extends S3Error("InvalidArgument", 400, message):
+    override def extraFields = argument.toSeq.flatMap((n, v) => Seq("ArgumentName" -> n, "ArgumentValue" -> v))
 
   final case class InvalidBucketName(bucket: String, message: String = "The specified bucket is not valid.")
       extends S3Error("InvalidBucketName", 400, message):
@@ -120,11 +134,36 @@ object S3Error:
       extends S3Error("PreconditionFailed", 412, message):
     override def extraFields = Seq("Condition" -> condition)
 
-  final case class RequestTimeTooSkewed(message: String = "The difference between the request time and the current time is too large.")
-      extends S3Error("RequestTimeTooSkewed", 403, message)
+  final case class RequestTimeTooSkewed(
+    requestTime: String,
+    serverTime: String,
+    message: String = "The difference between the request time and the current time is too large.")
+      extends S3Error("RequestTimeTooSkewed", 403, message):
+    override def extraFields =
+      Seq("RequestTime" -> requestTime, "ServerTime" -> serverTime, "MaxAllowedSkewMilliseconds" -> "900000")
 
-  final case class SignatureDoesNotMatch(message: String = "The request signature we calculated does not match the signature you provided. Check your key and signing method.")
-      extends S3Error("SignatureDoesNotMatch", 403, message)
+  final case class SignatureDoesNotMatch(
+    accessKeyId: String,
+    stringToSign: String,
+    signatureProvided: String,
+    canonicalRequest: String,
+    message: String = "The request signature we calculated does not match the signature you provided. Check your key and signing method.")
+      extends S3Error("SignatureDoesNotMatch", 403, message):
+    override def extraFields = Seq(
+      "AWSAccessKeyId" -> accessKeyId,
+      "StringToSign" -> stringToSign,
+      "SignatureProvided" -> signatureProvided,
+      "StringToSignBytes" -> spacedHex(stringToSign),
+      "CanonicalRequest" -> canonicalRequest,
+      "CanonicalRequestBytes" -> spacedHex(canonicalRequest))
 
-  final case class XAmzContentSHA256Mismatch(message: String = "The provided 'x-amz-content-sha256' header does not match what was computed.")
-      extends S3Error("XAmzContentSHA256Mismatch", 400, message)
+  final case class XAmzContentSHA256Mismatch(
+    clientComputed: String,
+    s3Computed: String,
+    message: String = "The provided 'x-amz-content-sha256' header does not match what was computed.")
+      extends S3Error("XAmzContentSHA256Mismatch", 400, message):
+    override def extraFields =
+      Seq("ClientComputedContentSHA256" -> clientComputed, "S3ComputedContentSHA256" -> s3Computed)
+
+  /** A byte string's bytes as two-digit lowercase hex separated by spaces, as AWS's `...Bytes` fields. */
+  private def spacedHex(s: String): String = s.map(c => f"${c & 0xFF}%02x").mkString(" ")

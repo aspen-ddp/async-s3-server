@@ -80,13 +80,14 @@ class ErrorResponseSuite extends AnyFunSuite:
     val all: Seq[S3Error] = Seq(
       S3Error.AccessDenied(), S3Error.BadDigest(), S3Error.BucketAlreadyExists("b"),
       S3Error.BucketAlreadyOwnedByYou("b"), S3Error.BucketNotEmpty("b"), S3Error.EntityTooSmall(1, 2),
-      S3Error.EntityTooLarge(2, 1), S3Error.IncompleteBody(), S3Error.InternalError(), S3Error.InvalidAccessKeyId(),
+      S3Error.EntityTooLarge(2, 1), S3Error.IncompleteBody(), S3Error.InternalError(), S3Error.InvalidAccessKeyId("AKID"),
       S3Error.InvalidArgument("m"), S3Error.InvalidBucketName("b"), S3Error.InvalidDigest(), S3Error.InvalidPart(),
       S3Error.InvalidPartOrder(), S3Error.InvalidRange("bytes=5-", 1), S3Error.InvalidRequest("m"), S3Error.InvalidURI(),
       S3Error.KeyTooLongError(1025), S3Error.MalformedXML(), S3Error.MethodNotAllowed("PATCH", "OBJECT"),
       S3Error.MissingContentLength(), S3Error.NoSuchBucket("b"), S3Error.NoSuchKey("k"), S3Error.NoSuchUpload("u"),
-      S3Error.NotImplemented("m"), S3Error.PreconditionFailed("If-Match"), S3Error.RequestTimeTooSkewed(),
-      S3Error.SignatureDoesNotMatch(), S3Error.XAmzContentSHA256Mismatch())
+      S3Error.NotImplemented("m"), S3Error.PreconditionFailed("If-Match"), S3Error.RequestTimeTooSkewed("t", "s"),
+      S3Error.SignatureDoesNotMatch("a", "s", "p", "c"), S3Error.XAmzContentSHA256Mismatch("c", "s"),
+      S3Error.AuthorizationHeaderMalformed("m"))
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
       assert(e.getMessage.nonEmpty, e.code)
@@ -95,5 +96,45 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(S3Error.NotImplemented("m").status == 501)
     assert(S3Error.MissingContentLength().status == 411)
     assert(S3Error.BucketNotEmpty("b").status == 409)
-    assert(S3Error.RequestTimeTooSkewed().status == 403)
+    assert(S3Error.RequestTimeTooSkewed("t", "s").status == 403)
     assert(S3Error.PreconditionFailed("If-Match").extraFields == Seq("Condition" -> "If-Match"))
+
+  private def fields(e: S3Error): Vector[(String, String)] =
+    TestXml.children(TestXml.parse(body(ErrorResponse(e, "/b", "X", "H", headRequest = false))))
+
+  test("HeadersNotSigned is an AccessDenied listing the headers"):
+    val e = S3Error.HeadersNotSigned(Seq("host", "x-amz-meta-a"))
+    assert(e.code == "AccessDenied" && e.status == 403)
+    val c = fields(e)
+    assert(c.map(_._1) == Vector("Code", "Message", "HeadersNotSigned", "Resource", "RequestId", "HostId"))
+    assert(c(1)._2 == "There were headers present in the request which were not signed")
+    assert(c(2)._2 == "host, x-amz-meta-a")
+
+  test("AuthorizationHeaderMalformed carries Region only when set"):
+    val e = S3Error.AuthorizationHeaderMalformed("m", Some("us-east-1"))
+    assert(e.status == 400)
+    assert(TestXml.child(TestXml.parse(body(ErrorResponse(e, "/", "X", "H", headRequest = false))), "Region")
+      .contains("us-east-1"))
+    assert(S3Error.AuthorizationHeaderMalformed("m").extraFields.isEmpty)
+
+  test("SignatureDoesNotMatch carries AWS's six diagnostic fields in order"):
+    val c = fields(S3Error.SignatureDoesNotMatch("AKID", "AWS4\nx", "abc", "GET\n/"))
+    assert(c.map(_._1).slice(2, 8) == Vector("AWSAccessKeyId", "StringToSign", "SignatureProvided",
+      "StringToSignBytes", "CanonicalRequest", "CanonicalRequestBytes"))
+    assert(c(2)._2 == "AKID")
+    assert(c(3)._2 == "AWS4\nx")
+    assert(c(4)._2 == "abc")
+    assert(c(5)._2 == "41 57 53 34 0a 78")
+    assert(c(6)._2 == "GET\n/")
+    assert(c(7)._2 == "47 45 54 0a 2f")
+
+  test("skew, access key, argument and payload hash errors carry their fields"):
+    assert(S3Error.RequestTimeTooSkewed("20130524T000000Z", "2013-05-24T00:20:00Z").extraFields == Seq(
+      "RequestTime" -> "20130524T000000Z", "ServerTime" -> "2013-05-24T00:20:00Z",
+      "MaxAllowedSkewMilliseconds" -> "900000"))
+    assert(S3Error.InvalidAccessKeyId("AKID").extraFields == Seq("AWSAccessKeyId" -> "AKID"))
+    assert(S3Error.InvalidArgument("m", Some("n" -> "v")).extraFields == Seq("ArgumentName" -> "n",
+      "ArgumentValue" -> "v"))
+    assert(S3Error.InvalidArgument("m").extraFields.isEmpty)
+    assert(S3Error.XAmzContentSHA256Mismatch("c", "s").extraFields == Seq("ClientComputedContentSHA256" -> "c",
+      "S3ComputedContentSHA256" -> "s"))

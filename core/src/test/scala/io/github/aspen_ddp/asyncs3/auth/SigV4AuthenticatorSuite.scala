@@ -1,0 +1,204 @@
+package io.github.aspen_ddp.asyncs3.auth
+
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest}
+import io.github.aspen_ddp.asyncs3.s3.S3Error
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
+import java.time.{Clock, Duration, Instant, ZoneOffset}
+import java.util.concurrent.atomic.AtomicInteger
+import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, ExecutionContext, Future}
+
+class SigV4AuthenticatorSuite extends AnyFunSuite:
+
+  given ExecutionContext = ExecutionContext.global
+
+  private val Now = Instant.parse("2013-05-24T00:00:00Z")
+  private val Akid = "AKIAIOSFODNN7EXAMPLE"
+  private val Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+  private val Creds = Credentials(Akid, Secret)
+  private val S3Date = "20130524T000000Z"
+  private val ExampleHost = "examplebucket.s3.amazonaws.com"
+
+  private val lookups = new AtomicInteger()
+  private val provider = new CredentialProvider:
+    private val static = CredentialProvider.static(Creds)
+    def lookup(accessKeyId: String): Future[Option[Credentials]] =
+      lookups.incrementAndGet()
+      static.lookup(accessKeyId)
+
+  private val authenticator = SigV4Authenticator("us-east-1", provider, Clock.fixed(Now, ZoneOffset.UTC))
+
+  private def await[T](f: Future[T]): T = Await.result(f, 5.seconds)
+  private def latin1(s: String): String = new String(s.getBytes(UTF_8), ISO_8859_1)
+
+  private def ok(r: HttpRequest): Authenticated = await(authenticator.authenticate(r))
+
+  /** The error `r` fails with; `beforeLookup` asserts the credential provider was not consulted. */
+  private def err(r: HttpRequest, beforeLookup: Boolean = true): S3Error =
+    val before = lookups.get()
+    val e = await(authenticator.authenticate(r).failed).asInstanceOf[S3Error]
+    if beforeLookup then assert(lookups.get() == before, s"lookup called for ${e.code}")
+    e
+
+  private def req(method: String = "GET", path: String = "/b", query: String = "", headers: Headers = Headers.empty,
+    body: ByteStream = ByteStream.empty) = HttpRequest(method, path, query, headers, body)
+
+  private def signed(r: HttpRequest = req(), at: Instant = Now, payload: String = SigV4.UnsignedPayload,
+    creds: Credentials = Creds) = TestSigner.sign(r, creds, "us-east-1", at, payload)
+
+  private def withAuth(r: HttpRequest, f: String => String): HttpRequest =
+    r.copy(headers = r.headers.set("Authorization", f(r.headers.get("Authorization").get)))
+
+  /** One of AWS's S3 examples, as a client sends it. */
+  private def example(method: String, path: String, query: String, payload: String, signedHeaders: String,
+    signature: String, extra: Seq[(String, String)] = Nil, body: ByteStream = ByteStream.empty): HttpRequest =
+    val headers = Headers(("Host" -> ExampleHost) +: extra :+ ("x-amz-content-sha256" -> payload) :+
+      ("x-amz-date" -> S3Date) :+ ("Authorization" ->
+        s"AWS4-HMAC-SHA256 Credential=$Akid/20130524/us-east-1/s3/aws4_request,SignedHeaders=$signedHeaders,Signature=$signature")*)
+    req(method, path, query, headers, body)
+
+  private val PutHash = "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"
+  private def putExample(body: String) = example("PUT", "/test$file.text", "", PutHash,
+    "date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class",
+    "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd",
+    Seq("Date" -> "Fri, 24 May 2013 00:00:00 GMT", "x-amz-storage-class" -> "REDUCED_REDUNDANCY"),
+    ByteStream(body.getBytes(UTF_8)))
+
+  test("AWS's S3 examples authenticate"):
+    val requests = Seq(
+      example("GET", "/test.txt", "", SigV4.EmptySha256, "host;range;x-amz-content-sha256;x-amz-date",
+        "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41", Seq("Range" -> "bytes=0-9")),
+      putExample("Welcome to Amazon S3."),
+      example("GET", "/", "lifecycle", SigV4.EmptySha256, "host;x-amz-content-sha256;x-amz-date",
+        "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"),
+      example("GET", "/", "max-keys=2&prefix=J", SigV4.EmptySha256, "host;x-amz-content-sha256;x-amz-date",
+        "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"))
+    for r <- requests do assert(ok(r).accessKeyId == Akid, r.rawPath)
+
+  test("a signed body reads back unchanged"):
+    val a = ok(putExample("Welcome to Amazon S3."))
+    assert(new String(await(ByteStream.readAll(a.body, 1024)), UTF_8) == "Welcome to Amazon S3.")
+
+  test("a tampered signed body fails at its end with XAmzContentSHA256Mismatch"):
+    val a = ok(putExample("Welcome to Amazon S4."))
+    val e = intercept[S3Error.XAmzContentSHA256Mismatch](await(ByteStream.readAll(a.body, 1024)))
+    assert(e.extraFields.head == ("ClientComputedContentSHA256" -> PutHash))
+    assert(e.extraFields(1)._2 == SigV4.sha256Hex("Welcome to Amazon S4.".getBytes(UTF_8)))
+
+  test("raw UTF-8 bytes in path, query and header values verify against the client's bytes"):
+    val r = req("GET", latin1("/examplebucket/café"), "prefix=a+b&list-type=2", Headers(
+      "Host" -> "localhost:9000", "x-amz-content-sha256" -> SigV4.UnsignedPayload, "x-amz-date" -> S3Date,
+      "x-amz-meta-name" -> latin1("café  au lait"),
+      "Authorization" -> (s"AWS4-HMAC-SHA256 Credential=$Akid/20130524/us-east-1/s3/aws4_request, " +
+        "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-meta-name, " +
+        "Signature=47e9bb16112b83f6db64bed5ff838eaf98d90be1a9fdf267fd3a804e1ddac8de")))
+    assert(ok(r).accessKeyId == Akid)
+
+  test("the Date header stands in for x-amz-date"):
+    val headers = Headers("Host" -> "h", "Date" -> "Fri, 24 May 2013 00:00:00 GMT",
+      "x-amz-content-sha256" -> SigV4.UnsignedPayload)
+    val signedNames = Seq("date", "host", "x-amz-content-sha256")
+    val creq = SigV4.canonicalRequest("GET", "/b", "", headers, signedNames, SigV4.UnsignedPayload)
+    val scope = SigV4.scope("20130524", "us-east-1", "s3")
+    val sig = SigV4.signature(SigV4.signingKey(Secret, "20130524", "us-east-1", "s3"),
+      SigV4.stringToSign(S3Date, scope, creq))
+    val r = req(headers = headers.add("Authorization",
+      s"AWS4-HMAC-SHA256 Credential=$Akid/$scope, SignedHeaders=date;host;x-amz-content-sha256, Signature=$sig"))
+    assert(ok(r).accessKeyId == Akid)
+
+  test("TestSigner requests authenticate, with or without spaces after commas"):
+    assert(ok(signed()).accessKeyId == Akid)
+    assert(ok(withAuth(signed(), _.replace(", ", ","))).accessKeyId == Akid)
+
+  test("1: no Authorization header"):
+    assert(err(req()).isInstanceOf[S3Error.AccessDenied])
+    assert(err(req(query = "X-Amz-Signature=abc")).isInstanceOf[S3Error.NotImplemented])
+    assert(err(req(query = "X-Amz-Algorithm=AWS4-HMAC-SHA256")).isInstanceOf[S3Error.NotImplemented])
+    assert(err(req(query = "AWSAccessKeyId=a&Signature=b")).isInstanceOf[S3Error.InvalidRequest])
+
+  test("2: other authorization mechanisms are not supported"):
+    val e = err(req(headers = Headers("Authorization" -> "AWS AKID:c2lnbmF0dXJl")))
+    assert(e.isInstanceOf[S3Error.InvalidRequest])
+    assert(e.getMessage.contains("Please use AWS4-HMAC-SHA256"))
+
+  test("3: a header without its three components is malformed"):
+    assert(err(withAuth(signed(), _.replaceAll(", Signature=[0-9a-f]+", ""))).isInstanceOf[
+      S3Error.AuthorizationHeaderMalformed])
+    assert(err(withAuth(signed(), _ + ", Signature=00")).isInstanceOf[S3Error.AuthorizationHeaderMalformed])
+    assert(err(withAuth(signed(), _.replace("SignedHeaders=", "SignedHeaders=;"))).isInstanceOf[
+      S3Error.AuthorizationHeaderMalformed])
+
+  test("4: credential scope"):
+    assert(err(withAuth(signed(), _.replace(s"$Akid/", ""))).isInstanceOf[S3Error.AuthorizationHeaderMalformed])
+    val region = err(TestSigner.sign(req(), Creds, "us-west-2", Now))
+    assert(region.isInstanceOf[S3Error.AuthorizationHeaderMalformed])
+    assert(region.extraFields == Seq("Region" -> "us-east-1"))
+    assert(err(withAuth(signed(), _.replace("/s3/", "/ec2/"))).isInstanceOf[S3Error.AuthorizationHeaderMalformed])
+    assert(err(withAuth(signed(), _.replace("aws4_request", "aws4_foo"))).isInstanceOf[
+      S3Error.AuthorizationHeaderMalformed])
+
+  test("5: request time"):
+    val noDate = signed()
+    val e = err(noDate.copy(headers = Headers(noDate.headers.entries.filterNot(_._1 == "x-amz-date"))))
+    assert(e.isInstanceOf[S3Error.AccessDenied])
+    assert(e.getMessage == "AWS authentication requires a valid Date or x-amz-date header")
+    val bad = signed()
+    assert(err(bad.copy(headers = bad.headers.set("x-amz-date", "2013-05-24"))).isInstanceOf[S3Error.AccessDenied])
+    assert(err(withAuth(signed(), _.replace("/20130524/", "/20130525/"))).isInstanceOf[
+      S3Error.AuthorizationHeaderMalformed])
+
+  test("6: clock skew of 15 minutes is allowed, one second more is not"):
+    val skew = Duration.ofMinutes(15)
+    assert(ok(signed(at = Now.minus(skew))).accessKeyId == Akid)
+    assert(ok(signed(at = Now.plus(skew))).accessKeyId == Akid)
+    for at <- Seq(Now.minus(skew).minusSeconds(1), Now.plus(skew).plusSeconds(1)) do
+      val r = signed(at = at)
+      val e = err(r)
+      assert(e.isInstanceOf[S3Error.RequestTimeTooSkewed])
+      assert(e.extraFields.head == ("RequestTime" -> r.headers.get("x-amz-date").get))
+      assert(e.extraFields(1) == ("ServerTime" -> "2013-05-24T00:00:00Z"))
+
+  test("7: x-amz-content-sha256"):
+    val r = signed()
+    assert(err(r.copy(headers = Headers(r.headers.entries.filterNot(_._1 == "x-amz-content-sha256")))).isInstanceOf[
+      S3Error.InvalidRequest])
+    val bad = err(signed(payload = "abc"))
+    assert(bad.isInstanceOf[S3Error.InvalidArgument])
+    assert(bad.extraFields == Seq("ArgumentName" -> "x-amz-content-sha256", "ArgumentValue" -> "abc"))
+    val streaming = err(signed(payload = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"), beforeLookup = false)
+    assert(streaming.isInstanceOf[S3Error.NotImplemented])
+
+  test("8: host and every x-amz-* header must be signed"):
+    val r = signed()
+    val e = err(r.copy(headers = r.headers.add("x-amz-meta-a", "1")))
+    assert(e.code == "AccessDenied")
+    assert(e.extraFields == Seq("HeadersNotSigned" -> "x-amz-meta-a"))
+    val noHost = err(withAuth(signed(), _.replace("host;", "")))
+    assert(noHost.extraFields == Seq("HeadersNotSigned" -> "host"))
+
+  test("9: a path that cannot be decoded"):
+    assert(err(signed(req(path = "/b"))
+      .copy(rawPath = "/b/%zz")).isInstanceOf[S3Error.InvalidURI])
+
+  test("10: unknown access key"):
+    val e = err(signed(creds = Credentials("AKIDNOPE", Secret)), beforeLookup = false)
+    assert(e.isInstanceOf[S3Error.InvalidAccessKeyId])
+    assert(e.extraFields == Seq("AWSAccessKeyId" -> "AKIDNOPE"))
+
+  test("11: signature mismatch"):
+    val r = withAuth(signed(), a => a.dropRight(1) + (if a.last == '0' then "1" else "0"))
+    val e = err(r, beforeLookup = false)
+    assert(e.isInstanceOf[S3Error.SignatureDoesNotMatch])
+    val f = e.extraFields.toMap
+    assert(f("AWSAccessKeyId") == Akid)
+    assert(f("StringToSignBytes").startsWith("41 57 53 34"))
+    val signedNames = r.headers.get("Authorization").get.split("SignedHeaders=")(1).takeWhile(_ != ',').split(';')
+    assert(f("CanonicalRequest") ==
+      SigV4.canonicalRequest("GET", "/b", "", r.headers, signedNames.toSeq, SigV4.UnsignedPayload))
+    assert(err(signed(creds = Credentials(Akid, "wrong")), beforeLookup = false)
+      .isInstanceOf[S3Error.SignatureDoesNotMatch])
+
+  test("checks before the credential lookup win over an unknown key"):
+    val e = err(signed(at = Now.minusSeconds(3600), creds = Credentials("AKIDNOPE", Secret)))
+    assert(e.isInstanceOf[S3Error.RequestTimeTooSkewed])
