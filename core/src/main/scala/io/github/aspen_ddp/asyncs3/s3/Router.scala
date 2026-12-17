@@ -1,0 +1,122 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.http.HttpRequest
+import java.nio.charset.StandardCharsets.UTF_8
+
+/** Decoded query parameters, in order. Names are case-sensitive; a parameter without `=` has the value `""`. */
+final case class QueryParams(entries: Vector[(String, String)]):
+  def get(name: String): Option[String] = entries.collectFirst { case (`name`, v) => v }
+  def contains(name: String): Boolean = entries.exists(_._1 == name)
+
+object QueryParams:
+  val empty: QueryParams = QueryParams(Vector.empty)
+
+  /** Splits on `&` (skipping empty pieces) and on each piece's first `=`, decoding both sides with `+` as space.
+    * `None` if any part fails to decode.
+    */
+  def parse(rawQuery: String): Option[QueryParams] =
+    val pieces = rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
+      val eq = piece.indexOf('=')
+      val (n, v) = if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))
+      for name <- UriCodec.decode(n, plusIsSpace = true); value <- UriCodec.decode(v, plusIsSpace = true)
+      yield name -> value
+    val decoded = pieces.toVector
+    if decoded.forall(_.isDefined) then Some(QueryParams(decoded.flatten)) else None
+
+/** What a path-style request addresses. */
+enum Resource:
+  case Service
+  case Bucket(name: String)
+  case Object(bucket: String, key: String)
+
+/** The Phase 1 operations, named as S3's API actions. */
+enum Operation:
+  case ListBuckets, GetBucketLocation, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
+    ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
+    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts
+
+final case class S3Request(operation: Operation, resource: Resource, query: QueryParams, http: HttpRequest)
+
+/** Maps a path-style request to an S3 operation. Operations outside Phase 1 are `NotImplemented`. */
+object Router:
+  import S3Error.*
+
+  val MaxKeyBytes = 1024
+
+  private val Methods = Set("GET", "HEAD", "PUT", "POST", "DELETE")
+
+  private val BucketSubresources = Seq(
+    "acl", "policy", "policyStatus", "versioning", "versions", "tagging", "cors", "lifecycle", "website", "logging",
+    "notification", "replication", "encryption", "object-lock", "ownershipControls", "publicAccessBlock",
+    "accelerate", "requestPayment", "analytics", "metrics", "inventory", "intelligent-tiering")
+
+  private val ObjectSubresources = Seq("acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore",
+    "select")
+
+  def route(request: HttpRequest): Either[S3Error, S3Request] =
+    for
+      resource <- parseResource(request.rawPath)
+      query <- QueryParams.parse(request.rawQuery).toRight(InvalidURI())
+      operation <- operation(request, resource, query)
+    yield S3Request(operation, resource, query, request)
+
+  private def parseResource(rawPath: String): Either[S3Error, Resource] =
+    val path = rawPath.stripPrefix("/")
+    if path.isEmpty then Right(Resource.Service)
+    else
+      val slash = path.indexOf('/')
+      val (rawBucket, rawKey) =
+        if slash < 0 then (path, "") else (path.substring(0, slash), path.substring(slash + 1))
+      for
+        bucket <- UriCodec.decode(rawBucket, plusIsSpace = false).filter(_.nonEmpty).toRight(InvalidURI())
+        key <- UriCodec.decode(rawKey, plusIsSpace = false).toRight(InvalidURI())
+        resource <-
+          if key.isEmpty then Right(Resource.Bucket(bucket))
+          else if key.getBytes(UTF_8).length > MaxKeyBytes then Left(KeyTooLongError())
+          else Right(Resource.Object(bucket, key))
+      yield resource
+
+  private def operation(req: HttpRequest, resource: Resource, q: QueryParams): Either[S3Error, Operation] =
+    import Operation.*
+    val method = req.method
+    val resourceType = resource match
+      case Resource.Service => "SERVICE"
+      case _: Resource.Bucket => "BUCKET"
+      case _: Resource.Object => "OBJECT"
+    def unsupported(names: Seq[String]): Option[S3Error] =
+      names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
+
+    if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType))
+    else resource match
+      case Resource.Service =>
+        if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType))
+
+      case _: Resource.Bucket =>
+        unsupported(BucketSubresources).toLeft(()).flatMap: _ =>
+          method match
+            case "GET" if q.contains("location") => Right(GetBucketLocation)
+            case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
+            case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
+            case "GET" => Right(ListObjects)
+            case "HEAD" => Right(HeadBucket)
+            case "PUT" => Right(CreateBucket)
+            case "DELETE" => Right(DeleteBucket)
+            case _ if q.contains("delete") => Right(DeleteObjects)
+            case _ => Left(NotImplemented("POST object uploads are not implemented"))
+
+      case _: Resource.Object =>
+        unsupported(ObjectSubresources).toLeft(()).flatMap: _ =>
+          method match
+            case "GET" if q.contains("uploadId") => Right(ListParts)
+            case "GET" => Right(GetObject)
+            case "HEAD" => Right(HeadObject)
+            case "PUT" if req.headers.contains("x-amz-copy-source") =>
+              if q.contains("uploadId") then Left(NotImplemented("UploadPartCopy is not implemented"))
+              else Left(NotImplemented("CopyObject is not implemented"))
+            case "PUT" if q.contains("partNumber") && q.contains("uploadId") => Right(UploadPart)
+            case "PUT" => Right(PutObject)
+            case "DELETE" if q.contains("uploadId") => Right(AbortMultipartUpload)
+            case "DELETE" => Right(DeleteObject)
+            case _ if q.contains("uploads") => Right(CreateMultipartUpload)
+            case _ if q.contains("uploadId") => Right(CompleteMultipartUpload)
+            case _ => Left(NotImplemented("POST on an object is not implemented"))

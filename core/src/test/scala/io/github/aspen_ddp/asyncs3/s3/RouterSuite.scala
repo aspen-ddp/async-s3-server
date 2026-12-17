@@ -1,0 +1,106 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest}
+import org.scalatest.funsuite.AnyFunSuite
+
+class RouterSuite extends AnyFunSuite:
+
+  private def route(method: String, rawPath: String, rawQuery: String = "", headers: Headers = Headers.empty) =
+    Router.route(HttpRequest(method, rawPath, rawQuery, headers, ByteStream.empty))
+
+  private def resource(path: String): Resource = route("GET", path).toOption.get.resource
+
+  test("operations table"):
+    val cases = Seq(
+      ("GET", "/", "") -> (Operation.ListBuckets, Resource.Service),
+      ("GET", "/b", "location") -> (Operation.GetBucketLocation, Resource.Bucket("b")),
+      ("GET", "/b/", "location=") -> (Operation.GetBucketLocation, Resource.Bucket("b")),
+      ("GET", "/b", "uploads") -> (Operation.ListMultipartUploads, Resource.Bucket("b")),
+      ("GET", "/b", "list-type=2&prefix=x") -> (Operation.ListObjectsV2, Resource.Bucket("b")),
+      ("GET", "/b", "prefix=x") -> (Operation.ListObjects, Resource.Bucket("b")),
+      ("GET", "/b", "") -> (Operation.ListObjects, Resource.Bucket("b")),
+      ("HEAD", "/b", "") -> (Operation.HeadBucket, Resource.Bucket("b")),
+      ("PUT", "/b", "") -> (Operation.CreateBucket, Resource.Bucket("b")),
+      ("DELETE", "/b", "") -> (Operation.DeleteBucket, Resource.Bucket("b")),
+      ("POST", "/b", "delete") -> (Operation.DeleteObjects, Resource.Bucket("b")),
+      ("GET", "/b/k", "uploadId=u") -> (Operation.ListParts, Resource.Object("b", "k")),
+      ("GET", "/b/k", "") -> (Operation.GetObject, Resource.Object("b", "k")),
+      ("HEAD", "/b/k", "") -> (Operation.HeadObject, Resource.Object("b", "k")),
+      ("PUT", "/b/k", "partNumber=1&uploadId=u") -> (Operation.UploadPart, Resource.Object("b", "k")),
+      ("PUT", "/b/k", "") -> (Operation.PutObject, Resource.Object("b", "k")),
+      ("DELETE", "/b/k", "uploadId=u") -> (Operation.AbortMultipartUpload, Resource.Object("b", "k")),
+      ("DELETE", "/b/k", "") -> (Operation.DeleteObject, Resource.Object("b", "k")),
+      ("POST", "/b/k", "uploads") -> (Operation.CreateMultipartUpload, Resource.Object("b", "k")),
+      ("POST", "/b/k", "uploadId=u") -> (Operation.CompleteMultipartUpload, Resource.Object("b", "k")),
+    )
+    for ((m, p, q), (op, res)) <- cases do
+      route(m, p, q) match
+        case Right(r) =>
+          assert(r.operation == op, s"$m $p?$q")
+          assert(r.resource == res, s"$m $p?$q")
+        case Left(e) => fail(s"$m $p?$q: $e")
+
+  test("the request is carried through"):
+    val req = HttpRequest("GET", "/b/k", "", Headers("Host" -> "x"), ByteStream.empty)
+    assert(Router.route(req).toOption.get.http eq req)
+
+  test("keys are split on the raw path and decoded once"):
+    assert(resource("/b/a%2Fb") == Resource.Object("b", "a/b"))
+    assert(resource("/b//k") == Resource.Object("b", "/k"))
+    assert(resource("/b/dir/") == Resource.Object("b", "dir/"))
+    assert(resource("/b/a+b") == Resource.Object("b", "a+b"))
+    assert(resource("/b/%E2%9C%93") == Resource.Object("b", "✓"))
+    assert(resource("/b/a%2520") == Resource.Object("b", "a%20"))
+    assert(resource("/b%2Fc/k") == Resource.Object("b/c", "k"))
+
+  test("query values are decoded with plus as space and kept for later"):
+    val r = route("GET", "/b", "list-type=2&prefix=a+b%2Bc&delimiter=%2F").toOption.get
+    assert(r.query.get("prefix").contains("a b+c"))
+    assert(r.query.get("delimiter").contains("/"))
+    assert(r.query.contains("list-type"))
+    assert(!r.query.contains("marker"))
+
+  test("parameters without a value are present with an empty value"):
+    val q = QueryParams.parse("uploads&a=&&b=1=2").get
+    assert(q.get("uploads").contains(""))
+    assert(q.get("a").contains(""))
+    assert(q.get("b").contains("1=2"))
+    assert(q.entries.size == 3)
+
+  test("non-subresource parameters do not change the operation"):
+    assert(route("GET", "/b/k", "x-id=GetObject&response-content-type=text/plain&versionId=null").map(_.operation) ==
+      Right(Operation.GetObject))
+    assert(route("PUT", "/b/k", "x-id=PutObject").map(_.operation) == Right(Operation.PutObject))
+    assert(route("GET", "/b", "list-type=2&x-id=ListObjectsV2").map(_.operation) == Right(Operation.ListObjectsV2))
+
+  test("malformed paths and queries are InvalidURI"):
+    for (p, q) <- Seq("/b/%zz" -> "", "/b/%C3" -> "", "//k" -> "", "/%zz" -> "", "/b" -> "prefix=%G0") do
+      assert(route("GET", p, q) == Left(S3Error.InvalidURI()), s"$p?$q")
+
+  test("bucket names are not validated by the router"):
+    assert(resource("/%2F") == Resource.Bucket("/"))
+
+  test("a key over 1024 bytes is KeyTooLongError"):
+    assert(route("GET", "/b/" + "a" * 1024).isRight)
+    assert(route("GET", "/b/" + "a" * 1025) == Left(S3Error.KeyTooLongError()))
+    assert(route("GET", "/b/" + "%E2%9C%93" * 342) == Left(S3Error.KeyTooLongError()))
+    assert(route("GET", "/b/" + "%E2%9C%93" * 341).isRight)
+
+  test("unsupported methods are MethodNotAllowed with the resource type"):
+    assert(route("PATCH", "/b/k") == Left(S3Error.MethodNotAllowed("PATCH", "OBJECT")))
+    assert(route("OPTIONS", "/b") == Left(S3Error.MethodNotAllowed("OPTIONS", "BUCKET")))
+    assert(route("PUT", "/") == Left(S3Error.MethodNotAllowed("PUT", "SERVICE")))
+    assert(route("HEAD", "/") == Left(S3Error.MethodNotAllowed("HEAD", "SERVICE")))
+    assert(route("get", "/b/k") == Left(S3Error.MethodNotAllowed("get", "OBJECT")))
+
+  test("unimplemented subresources and features are NotImplemented"):
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    val cases = Seq(
+      route("GET", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
+      route("DELETE", "/b", "lifecycle"), route("GET", "/b/k", "tagging"), route("PUT", "/b/k", "retention"),
+      route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"), route("PUT", "/b/k", "", copy))
+    for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
+    assert(route("GET", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
+    assert(route("PUT", "/b/k", "", copy).left.toOption.get.getMessage.contains("CopyObject"))
+    val partCopy = route("PUT", "/b/k", "partNumber=1&uploadId=u", copy)
+    assert(partCopy.left.toOption.get.getMessage.contains("UploadPartCopy"))
