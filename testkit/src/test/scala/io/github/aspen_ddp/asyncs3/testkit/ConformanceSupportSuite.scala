@@ -6,7 +6,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.{Args, Assertion, Reporter}
 import org.scalatest.events.{Event, TestFailed, TestSucceeded}
 import org.scalatest.funsuite.{AnyFunSuite, AsyncFunSuite}
-import scala.concurrent.Future
+import java.util.concurrent.{Executors, TimeUnit}
+import scala.concurrent.{Future, Promise}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -61,3 +62,18 @@ class ConformanceSupportSuite extends AnyFunSuite:
     val (events, _) = run(() => Future.successful(succeed), () => Future.never, limit = 200.millis)
     assert((System.nanoTime() - start).nanos < 5.seconds)
     assert(failedMessage(events).contains("probe: settle() did not complete within 200 milliseconds"))
+
+  test("settle runs only after the body has completed"):
+    val timer = Executors.newSingleThreadScheduledExecutor()
+    @volatile var bodyDone = false
+    val seen = ConcurrentLinkedQueue[Boolean]()
+    val body = Promise[Assertion]()
+    try
+      val (events, _) = run(
+        () =>
+          timer.schedule((() => { bodyDone = true; body.success(succeed) }): Runnable, 100, TimeUnit.MILLISECONDS)
+          body.future,
+        () => { seen.add(bodyDone); Future.unit })
+      assert(seen.asScala.toList == List(true))
+      assert(!events.exists(_.isInstanceOf[TestFailed]))
+    finally timer.shutdown()

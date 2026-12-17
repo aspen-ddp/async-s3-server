@@ -215,8 +215,9 @@ trait ObjectConformance extends ConformanceSupport:
     val bytes = "abc".getBytes(UTF_8)
     for
       b <- newBucket()
-      _ <- putBytes(b, "k", bytes)
-      _ = bytes(0) = 'z'.toByte // the caller's array is not the stored one either
+      // The body hands over the caller's own array: changing it after the PUT must not change the object.
+      _ <- backend.putObject(PutObjectRequest(b, "k", 3, ByteStream(bytes), Future.successful(digestsOf(bytes)), "o"))
+      _ = bytes(0) = 'z'.toByte
       data <- backend.getObject(GetObjectRequest(b, "k"))
       buf <- data.body.read()
       _ = buf.filterNot(_.isReadOnly).foreach(_.put(0, 'z'.toByte))

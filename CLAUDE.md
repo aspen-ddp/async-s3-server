@@ -297,9 +297,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `completeUpload`, `oneAfterAnother`
 - Runners (testkit tests): `InMemoryBackendConformanceSuite` (one shared backend on the global pool);
   `PerTestBackendConformanceSuite` (a fresh backend per test on the serial context, in `AspenShapedSuite`, a copy of
-  `IntegrationTestSuite`'s members: catches bounded blocking and name clashes); `BucketStageConformanceSuite` and
-  `ObjectStageConformanceSuite` (over `StagedBackend`, which refuses later areas' operations: each area stands
-  alone); `ConformanceSupportSuite` (timeout and `settle()` semantics)
+  `IntegrationTestSuite`'s members: catches bounded blocking and name clashes); `BucketStageConformanceSuite`,
+  `ObjectStageConformanceSuite` and `ListingStageConformanceSuite` (over `StagedBackend`, which refuses later
+  areas' operations, a `partNumber` read counting as multipart: each area stands alone); `ConformanceSupportSuite` (timeout and `settle()` semantics)
 
 ## Build and test
 

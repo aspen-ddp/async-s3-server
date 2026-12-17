@@ -22,12 +22,15 @@ final class StagedBackend(inner: StorageBackend, stage: StagedBackend.Stage) ext
   def listBuckets(r: ListBucketsRequest) = inner.listBuckets(r)
 
   def putObject(r: PutObjectRequest) = allowed("putObject", Stage.Objects, r.body.cancel())(inner.putObject(r))
-  def getObject(r: GetObjectRequest) = allowed("getObject", Stage.Objects)(inner.getObject(r))
+  def getObject(r: GetObjectRequest) =
+    // Reading one part (partNumber) belongs to the multipart area.
+    if r.partNumber.isDefined then allowed("getObject with a partNumber", Stage.Past)(inner.getObject(r))
+    else allowed("getObject", Stage.Objects)(inner.getObject(r))
   def headObject(r: HeadObjectRequest) = allowed("headObject", Stage.Objects)(inner.headObject(r))
   def deleteObject(r: DeleteObjectRequest) = allowed("deleteObject", Stage.Objects)(inner.deleteObject(r))
   def deleteObjects(r: DeleteObjectsRequest) = allowed("deleteObjects", Stage.Objects)(inner.deleteObjects(r))
 
-  def listObjects(r: ListObjectsRequest) = allowed("listObjects", Stage.Past)(inner.listObjects(r))
+  def listObjects(r: ListObjectsRequest) = allowed("listObjects", Stage.Listing)(inner.listObjects(r))
   def createMultipartUpload(r: CreateUploadRequest) =
     allowed("createMultipartUpload", Stage.Past)(inner.createMultipartUpload(r))
   def uploadPart(r: UploadPartRequest) = allowed("uploadPart", Stage.Past, r.body.cancel())(inner.uploadPart(r))
@@ -42,4 +45,4 @@ final class StagedBackend(inner: StorageBackend, stage: StagedBackend.Stage) ext
 object StagedBackend:
   /** The areas in the order a backend is built; `Past` stands for every later one, never served. */
   enum Stage:
-    case Buckets, Objects, Past
+    case Buckets, Objects, Listing, Past

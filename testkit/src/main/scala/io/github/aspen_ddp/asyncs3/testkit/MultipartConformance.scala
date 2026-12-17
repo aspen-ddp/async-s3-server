@@ -158,6 +158,7 @@ trait MultipartConformance extends ConformanceSupport:
     private val first = Promise[Unit]()
     val started: Future[Unit] = first.future
     private var sent = 0
+    // An uncontended lock around `sent`, never a wait: test code must not block.
     def read(): Future[Option[ByteBuffer]] = synchronized:
       sent += 1
       first.trySuccess(())

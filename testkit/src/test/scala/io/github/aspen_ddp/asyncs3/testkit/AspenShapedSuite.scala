@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.testkit
 import org.scalatest.funsuite.AsyncFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.{FutureOutcome, Tag, compatible}
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContext, Future}
 import scala.concurrent.duration.FiniteDuration
 
 /** The members a subclass of Aspen's `IntegrationTestSuite` (`aspen/src/test/scala/io/github/aspen_ddp/aspen/
@@ -17,6 +17,20 @@ abstract class AspenShapedSuite extends AsyncFunSuite with Matchers:
   var testName: String = "NO_TEST"
 
   def userTypeFactories: List[AnyRef] = Nil
+
+  // Aspen's types are stood in for by AnyRef: only the names and parameter shapes matter here.
+  def testIda: AnyRef = "ida"
+  def testIdaFor(name: String): AnyRef = testIda
+  def testPoolMaxSliceSize: Option[Int] = None
+  def testBackendMaxSliceSize: Option[Int] = None
+  def testStoreMaxSliceSize: Option[Long] = None
+  def testStoreMaxSliceSizeFor(name: String): Option[Long] = testStoreMaxSliceSize
+  def testThreading: ExecutionContext => AnyRef = ec => ec
+  def testHostOptions: AnyRef = "options"
+  def testHostOptionsFor(name: String): AnyRef = testHostOptions
+  def setDeviceState(id: AnyRef)(f: AnyRef => AnyRef): Future[Unit] = Future.unit
+  def setStoreSize(storeId: AnyRef, size: Long): Future[Unit] = Future.unit
+  def forceShuttingDown(id: AnyRef): Future[Unit] = Future.unit
 
   def subFixtureSetup(): Unit = ()
   def subFixtureTeardown(): Unit = ()

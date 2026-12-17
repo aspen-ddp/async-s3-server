@@ -27,5 +27,6 @@ class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBacken
     waitForTransactionsToComplete()
 
   test("settle ran after every conformance test"):
-    // This test is registered last, so every conformance test ran before it.
-    assert(ran.get == testNames.size && settles.get == testNames.size - 1)
+    // Registered last, so every conformance test selected (all, or those a filter picks) ran before it; `ran`
+    // counts this test too, which is not settled.
+    assert(ran.get >= 1 && settles.get == ran.get - 1)
