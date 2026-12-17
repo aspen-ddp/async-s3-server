@@ -226,5 +226,5 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     val badKey = Recording()
     assert(send(default, signed("PUT", "/b/" + "k" * 1025, body = badKey))._1.status == 400)
     val unimplemented = Recording()
-    assert(send(default, signed("POST", "/b/k", "uploads", body = unimplemented))._1.status == 501)
+    assert(send(default, signed("PUT", "/b/k", "acl", body = unimplemented))._1.status == 501)
     assert(Seq(unsigned, badDigest, badKey, unimplemented).forall(_.cancelled))

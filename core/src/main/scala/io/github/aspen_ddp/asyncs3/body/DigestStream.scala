@@ -101,15 +101,22 @@ object DigestStream:
     case Header(value: Array[Byte])
     case Trailer(header: String, value: () => Option[String])
 
-/** Builds a request body's [[DigestStream]] from its checksum headers (and trailer, if any). */
+/** Builds a request body's [[DigestStream]] from its checksum headers (and trailer, if any). With
+  * `bodyChecksumHeaders` false (CompleteMultipartUpload, whose `x-amz-checksum-*` header is the whole object's),
+  * the `x-amz-checksum-*` and `x-amz-sdk-checksum-algorithm` headers are not applied to the body; `Content-MD5` and
+  * a trailer still are.
+  */
 object RequestBody:
   import S3Error.*
 
   private val SdkAlgorithm = "x-amz-sdk-checksum-algorithm"
 
-  def prepare(headers: Headers, body: ByteStream, trailing: Option[TrailingChecksum])(using
-    ExecutionContext): Either[S3Error, DigestStream] =
-    val checksumHeaders = ChecksumAlgorithm.values.toSeq.flatMap(a => headers.get(a.headerName).map(a -> _))
+  def prepare(headers: Headers, body: ByteStream, trailing: Option[TrailingChecksum],
+    bodyChecksumHeaders: Boolean = true)(using ExecutionContext): Either[S3Error, DigestStream] =
+    val checksumHeaders =
+      if !bodyChecksumHeaders then Nil
+      else ChecksumAlgorithm.values.toSeq.flatMap(a => headers.get(a.headerName).map(a -> _))
+    val sdkAlgorithm = if bodyChecksumHeaders then headers.get(SdkAlgorithm) else None
     for
       md5 <- headers.get("Content-MD5") match
         case None => Right(None)
@@ -125,7 +132,7 @@ object RequestBody:
             .toRight(InvalidRequest(s"Value for ${alg.headerName} header is invalid."))
       chosen = fromHeader.orElse(trailing.map(t =>
         t.algorithm -> DigestStream.Expected.Trailer(t.algorithm.headerName, t.value)))
-      _ <- headers.get(SdkAlgorithm) match
+      _ <- sdkAlgorithm match
         case None => Right(())
         case Some(v) =>
           ChecksumAlgorithm.fromName(v.trim) match

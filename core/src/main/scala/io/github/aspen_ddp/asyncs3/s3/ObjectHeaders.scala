@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata}
+import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata, WritePrecondition}
 import java.util.Locale
 
 /** Maps request headers to the metadata a PUT stores, and a stored object to the headers a GET or HEAD sends. */
@@ -73,3 +73,22 @@ object ObjectHeaders:
       case ChecksumType.FullObject => (checksum.base64, "FULL_OBJECT")
       case ChecksumType.Composite => (checksum.base64 + partsCount.fold("")("-" + _), "COMPOSITE")
     Seq(checksum.algorithm.headerName -> value, "x-amz-checksum-type" -> kind)
+
+  private val RefusedPrefixes = Seq("x-amz-server-side-encryption", "x-amz-object-lock-")
+  private val RefusedNames = Seq("x-amz-tagging", "x-amz-website-redirect-location")
+
+  /** Later-phase PUT headers: encryption, tagging, Object Lock, website redirects. */
+  def refused(headers: Headers): Option[S3Error] =
+    headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT))
+      .find(n => RefusedNames.contains(n) || RefusedPrefixes.exists(n.startsWith))
+      .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))
+
+  /** `If-Match` and `If-None-Match: *` become the backend's precondition (Phase 2); another `If-None-Match` is
+    * refused here.
+    */
+  def writePrecondition(headers: Headers): Either[S3Error, Option[WritePrecondition]] =
+    (headers.get("If-Match"), headers.get("If-None-Match")) match
+      case (_, Some(v)) if v.trim != "*" => Left(S3Error.NotImplemented("If-None-Match other than * is not implemented"))
+      case (_, Some(_)) => Right(Some(WritePrecondition.IfNoneMatch))
+      case (Some(v), None) => Right(Some(WritePrecondition.IfMatch(Preconditions.unquote(v.trim))))
+      case (None, None) => Right(None)

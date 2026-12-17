@@ -37,17 +37,20 @@ class S3Handler(
   private val objects = ObjectOperations(backend)
   private val lists = ListOperations(backend)
   private val batchDeletes = DeleteObjectsOperation(backend)
+  private val multipart = MultipartOperations(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
     val hostId = newId2()
     val result = Future.delegate:
       authenticator.authenticate(request).flatMap: auth =>
+        // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
         val routed =
           for
-            body <- RequestBody.prepare(request.headers, auth.body, auth.trailing)
-            s3Request <- Router.route(request.copy(body = body))
-          yield (body, s3Request)
+            routedRequest <- Router.route(request)
+            body <- RequestBody.prepare(request.headers, auth.body, auth.trailing,
+              bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload)
+          yield (body, routedRequest.copy(http = request.copy(body = body)))
         routed match
           case Left(error) => Future.failed(error)
           case Right((body, s3Request)) =>
@@ -80,6 +83,9 @@ class S3Handler(
       case Operation.HeadObject => objects.headObject(request, context)
       case Operation.DeleteObject => objects.deleteObject(request, context)
       case Operation.DeleteObjects => batchDeletes.deleteObjects(request, context)
+      case Operation.CreateMultipartUpload => multipart.createMultipartUpload(request, context)
+      case Operation.UploadPart => multipart.uploadPart(request, context)
+      case Operation.AbortMultipartUpload => multipart.abortMultipartUpload(request, context)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =

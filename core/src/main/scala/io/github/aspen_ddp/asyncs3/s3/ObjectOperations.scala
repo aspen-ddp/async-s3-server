@@ -2,8 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
-  ObjectInfo, PutObjectRequest, StorageBackend, WritePrecondition}
-import java.util.Locale
+  ObjectInfo, PutObjectRequest, StorageBackend}
 import scala.concurrent.{ExecutionContext, Future}
 
 /** The object operations: PutObject, GetObject, HeadObject and DeleteObject. */
@@ -21,8 +20,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       for
         length <- context.contentLength.toRight(S3Error.MissingContentLength())
         _ <- Either.cond(length <= MaxPutBytes, (), S3Error.EntityTooLarge(length, MaxPutBytes))
-        _ <- refusedHeader(headers).toLeft(())
-        precondition <- writePrecondition(headers)
+        _ <- ObjectHeaders.refused(headers).toLeft(())
+        precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- ObjectHeaders.metadata(headers)
       yield (length, precondition, metadata)
     checked match
@@ -94,25 +93,6 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
 object ObjectOperations:
   /** S3's largest single PUT: 5 GiB. */
   val MaxPutBytes: Long = 5L << 30
-
-  private val RefusedPrefixes = Seq("x-amz-server-side-encryption", "x-amz-object-lock-")
-  private val RefusedNames = Seq("x-amz-tagging", "x-amz-website-redirect-location")
-
-  /** Later-phase PUT headers: encryption, tagging, Object Lock, website redirects. */
-  private def refusedHeader(headers: Headers): Option[S3Error] =
-    headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT))
-      .find(n => RefusedNames.contains(n) || RefusedPrefixes.exists(n.startsWith))
-      .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))
-
-  /** `If-Match` and `If-None-Match: *` become the backend's precondition (Phase 2); another `If-None-Match` is
-    * refused here.
-    */
-  private def writePrecondition(headers: Headers): Either[S3Error, Option[WritePrecondition]] =
-    (headers.get("If-Match"), headers.get("If-None-Match")) match
-      case (_, Some(v)) if v.trim != "*" => Left(S3Error.NotImplemented("If-None-Match other than * is not implemented"))
-      case (_, Some(_)) => Right(Some(WritePrecondition.IfNoneMatch))
-      case (Some(v), None) => Right(Some(WritePrecondition.IfMatch(Preconditions.unquote(v.trim))))
-      case (None, None) => Right(None)
 
   /** `versionId=null` names the current object of an unversioned bucket; any other version is invalid. */
   private def versionCheck(query: QueryParams): Either[S3Error, Unit] =

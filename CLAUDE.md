@@ -12,7 +12,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
@@ -83,12 +83,14 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   bytes. Not enforced: S3's 8 KiB minimum chunk size. In `AwsChunkedStream` and `DigestStream`, `cancel()` wins
   over a pending inner read, and any exception (even a synchronous throw from the inner `read()`) fails that read
   and every later one
-- Body digests (`RequestBody.prepare`, after authentication, before routing): `Content-MD5` not Base64 of 16 bytes
+- Body digests (`RequestBody.prepare`, after authentication and routing): `Content-MD5` not Base64 of 16 bytes
   → `InvalidDigest`; more than one `x-amz-checksum-*` (header or trailer) or an invalid value → `InvalidRequest`;
   `x-amz-sdk-checksum-algorithm` unknown, or without a matching checksum header or trailer → `InvalidRequest`.
   `DigestStream` computes MD5, the length and the checksum (CRC32, CRC32C, CRC64NVME, SHA1, SHA256) as the body
-  streams and checks them at its end: a mismatch → `BadDigest`, an invalid trailer value → `InvalidRequest`
-- `S3Handler.handle`: authenticate, `RequestBody.prepare`, route, then `dispatch(request, RequestContext(requestId,
+  streams and checks them at its end: a mismatch → `BadDigest`, an invalid trailer value → `InvalidRequest`.
+  For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
+  checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
+- `S3Handler.handle`: authenticate, route, `RequestBody.prepare`, then `dispatch(request, RequestContext(requestId,
   accessKeyId, contentLength, digests))` (overridable; a synchronous throw counts as a failure). `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
@@ -183,6 +185,21 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
     (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,
     `x-amz-bypass-governance-retention`, `x-amz-expected-bucket-owner`, `x-amz-request-payer`
+- Multipart (`MultipartOperations`; limits in `storage.Multipart`: parts 1-10000, at most 5 GiB, all but the
+  last at least 5 MiB in a completion):
+  - CreateMultipartUpload (`POST ?uploads`): metadata and refused headers as PutObject (`ObjectHeaders.metadata`,
+    `ObjectHeaders.refused`). `x-amz-checksum-algorithm` (any case; unknown → `InvalidRequest`) and
+    `x-amz-checksum-type` (`COMPOSITE`/`FULL_OBJECT`, any case; else, or without an algorithm → `InvalidRequest`;
+    default `FULL_OBJECT` for CRC64NVME, else `COMPOSITE`; CRC64NVME+`COMPOSITE` or SHA*+`FULL_OBJECT` →
+    `InvalidRequest`). `200` `InitiateMultipartUploadResult` (`Bucket`, `Key`, `UploadId`), with
+    `x-amz-checksum-algorithm`/`x-amz-checksum-type` headers when set. The body is not read
+  - UploadPart: `partNumber` absent, not digits or outside 1-10000 → `InvalidArgument` (ArgumentName
+    `partNumber`); no length → `MissingContentLength`; over 5 GiB → `EntityTooLarge`;
+    `x-amz-server-side-encryption*` → `NotImplemented` (all refused unread, body cancelled). The backend checks
+    the upload (`NoSuchUpload`, also for another key's upload) before reading and again at commit; when the
+    upload has a checksum algorithm the part must carry that checksum (`InvalidRequest`, "Checksum Type
+    mismatch"). `200` with the quoted `ETag` and the part's `x-amz-checksum-<alg>` (no type)
+  - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
 - Every other operation → `NotImplemented`
 
 ## Netty adapter behavior
