@@ -8,8 +8,7 @@ import scala.concurrent.Future
   * suite's serial `executionContext` (so test code that blocks the test thread deadlocks and times out), in a
   * suite with `IntegrationTestSuite`'s members, and `settle()` waiting as Aspen's would.
   */
-class PerTestBackendConformanceSuite extends AspenShapedSuite with BucketConformance with ObjectConformance with ListingConformance
-  with MultipartConformance:
+class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBackendConformance:
   private var current: StorageBackend = scala.compiletime.uninitialized
   private val settles = AtomicInteger()
   private val ran = AtomicInteger()

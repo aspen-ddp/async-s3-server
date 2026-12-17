@@ -1,0 +1,30 @@
+package io.github.aspen_ddp.asyncs3.testkit
+
+/** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all four areas.
+  *
+  * A backend's own suite mixes it into an `AsyncFunSuite` and supplies `backend`. With one backend shared by
+  * every test (the tests use fresh bucket names and owners, so they stay apart):
+  * {{{
+  * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
+  *   protected val backend = MyBackend()
+  * }}}
+  * With a backend per test, built in `withFixture`, and `settle()` for whatever must finish after each test:
+  * {{{
+  * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
+  *   private var current: StorageBackend = null
+  *   protected def backend = current
+  *   override def withFixture(test: NoArgAsyncTest) =
+  *     current = MyBackend()
+  *     complete(super.withFixture(test)) lastly { current = null }
+  *   override protected def settle() = waitForBackgroundWork()
+  * }}}
+  *
+  * A backend built area by area mixes the area traits instead, in this order, each needing only the operations
+  * of those before it: [[BucketConformance]], [[ObjectConformance]], [[ListingConformance]],
+  * [[MultipartConformance]].
+  *
+  * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
+  * `TestNetwork`). Each test fails after `conformanceTimeout` (30 seconds unless overridden) rather than hang.
+  */
+trait StorageBackendConformance
+  extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance

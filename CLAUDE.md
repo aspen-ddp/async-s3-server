@@ -17,7 +17,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`: the suite every backend runs against itself (ScalaTest in compile scope) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoeba-s3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -273,11 +273,35 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `linger` lives in `ConnectionTimers` but is not stoppable: `stopAll()` spares it, and it is cancelled in `channelInactive`
 - Logging is `System.err` for now; a logging library is chosen in a later chunk
 
+## Conformance suite (testkit)
+
+- Async `AsyncFunSuiteLike` tests: each is a `Future[Assertion]` registered with `conformance(name)`, run on the
+  suite's own `executionContext`. Test code never blocks (no `Await`, `Thread.sleep`, latch): Aspen's lockstep
+  `TestNetwork` drains its events on the test thread, so blocking would deadlock it
+- `backend` is read only inside test bodies, so a suite may build a backend per test in `withFixture`
+- `settle()` runs after every test body, passed or failed; the body's failure wins over `settle()`'s, and a failing
+  `settle()` fails a passing test. Aspen overrides it with `waitForTransactionsToComplete()`
+- `conformanceTimeout` (30 s) bounds each test's body (`Conformance.timed`), so a hung backend fails the test
+- Fresh bucket names and owners in every test, so one backend may be shared by all of them
+- Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
+  (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
+  `partNumber` reads)
+- A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
+  (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
+- Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
+  `Matchers` (`complete`, `within`, `inOrder`, `key`, `value`, `testName`, `net`, `client`): hence
+  `completeUpload`, `oneAfterAnother`
+- Runners (testkit tests): `InMemoryBackendConformanceSuite` (one shared backend on the global pool);
+  `PerTestBackendConformanceSuite` (a fresh backend per test on the serial context, in `AspenShapedSuite`, a copy of
+  `IntegrationTestSuite`'s members: catches blocking code and name clashes); `BucketStageConformanceSuite` and
+  `ObjectStageConformanceSuite` (over `StagedBackend`, which refuses later areas' operations: each area stands
+  alone); `ConformanceSupportSuite` (timeout and `settle()` semantics)
+
 ## Build and test
 
 ```
 sbt test          # all modules
 sbt core/test     # core only
 sbt netty/test    # netty only
-sbt testkit/test  # conformance suite against InMemoryBackend
+sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test and staged)
 ```
