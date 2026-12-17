@@ -28,3 +28,7 @@ class XmlWriterSuite extends AnyFunSuite:
   test("tab, newline and CR in text survive a parser round trip"):
     val doc = TestXml.parse(XmlWriter().open("A").leaf("B", "a\tb\nc\rd <&>").close().toBytes)
     assert(TestXml.child(doc, "B").contains("a\tb\nc\rd <&>"))
+
+  test("text writes escaped content inside the open element"):
+    val s = new String(XmlWriter().open("A", "v" -> "1").text("x&y").close().toBytes, UTF_8)
+    assert(s.endsWith("""<A v="1">x&amp;y</A>"""))

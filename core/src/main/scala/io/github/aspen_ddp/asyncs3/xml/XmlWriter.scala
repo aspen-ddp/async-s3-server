@@ -20,6 +20,11 @@ final class XmlWriter:
     sb.append("</").append(stack.pop()).append('>')
     this
 
+  /** Escaped character data inside the innermost open element. */
+  def text(s: String): XmlWriter =
+    sb.append(XmlWriter.escape(s))
+    this
+
   /** `<name>text</name>`, also when `text` is empty. */
   def leaf(name: String, text: String): XmlWriter =
     sb.append('<').append(name).append('>').append(XmlWriter.escape(text)).append("</").append(name).append('>')

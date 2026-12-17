@@ -1,0 +1,70 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
+import io.github.aspen_ddp.asyncs3.xml.XmlWriter
+import java.time.format.DateTimeFormatter
+import java.time.{Clock, ZoneOffset}
+import java.util.{Base64, Locale}
+import java.util.concurrent.ThreadLocalRandom
+import scala.concurrent.{ExecutionContext, Future}
+import scala.util.control.NonFatal
+
+final case class S3Config(region: String = "us-east-1")
+
+/** Serves the S3 protocol: routes each request, dispatches it, and renders every failure as S3's XML error
+  * document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
+  */
+class S3Handler(config: S3Config, clock: Clock = Clock.systemUTC())(using ExecutionContext) extends HttpHandler:
+  import S3Handler.*
+
+  def handle(request: HttpRequest): Future[HttpResponse] =
+    val requestId = newRequestId()
+    val result = Router.route(request) match
+      case Left(error) => Future.failed(error)
+      case Right(s3Request) => Future.delegate(dispatch(s3Request, requestId))
+    result
+      .recover:
+        case error: S3Error => errorResponse(error, request, requestId)
+        case NonFatal(e) =>
+          System.err.println(s"Request $requestId (${request.method} ${request.rawPath}) failed:")
+          e.printStackTrace()
+          errorResponse(S3Error.InternalError(), request, requestId)
+      .map(addCommonHeaders(_, requestId))
+
+  /** Performs a routed operation. Later chunks and tests override it to plug in operations. */
+  protected def dispatch(request: S3Request, requestId: String): Future[HttpResponse] =
+    request.operation match
+      case Operation.GetBucketLocation => Future.successful(bucketLocation)
+      case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
+
+  private def bucketLocation: HttpResponse =
+    val w = XmlWriter()
+    val ns = "xmlns" -> XmlWriter.S3Namespace
+    // S3 answers us-east-1 with an empty constraint.
+    if config.region == "us-east-1" then w.empty("LocationConstraint", ns)
+    else w.open("LocationConstraint", ns).text(config.region).close()
+    xmlResponse(200, w.toBytes)
+
+  private def errorResponse(error: S3Error, request: HttpRequest, requestId: String): HttpResponse =
+    ErrorResponse(error, request.rawPath, requestId, headRequest = request.method == "HEAD")
+
+  private def addCommonHeaders(response: HttpResponse, requestId: String): HttpResponse =
+    val headers = response.headers
+      .set("x-amz-request-id", requestId)
+      .set("x-amz-id-2", newId2())
+      .set("Date", HttpDate.format(clock.instant().atZone(ZoneOffset.UTC)))
+    response.copy(headers = headers)
+
+object S3Handler:
+  private val HttpDate = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+
+  private def newRequestId(): String =
+    f"${ThreadLocalRandom.current().nextLong()}%016X"
+
+  private def newId2(): String =
+    val bytes = new Array[Byte](24)
+    ThreadLocalRandom.current().nextBytes(bytes)
+    Base64.getEncoder.encodeToString(bytes)
+
+  private[s3] def xmlResponse(status: Int, bytes: Array[Byte]): HttpResponse =
+    HttpResponse(status, Headers("Content-Type" -> "application/xml"), ByteStream(bytes), Some(bytes.length.toLong))

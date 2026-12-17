@@ -10,7 +10,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 | Module  | Package                             | Purpose                                                            |
 |---------|-------------------------------------|--------------------------------------------------------------------|
-| `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types and S3 protocol logic                   |
+| `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
+| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`), no XML library                   |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`                      |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
@@ -24,6 +26,26 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - No adapter ever buffers a whole body in memory; bodies flow as `ByteStream`s
 - `ByteStream.read()` and `cancel()` must not block: the Netty adapter calls them on the network event loop. A stream that has to wait returns a `Future` instead
 - Scala 3 quiet syntax: indentation-based, `if/then/else` indented, `test("..."):` style in ScalaTest
+
+## S3 protocol behavior
+
+- Path-style addressing only. `Router.route` splits the raw path at its first `/` after the leading one (bucket,
+  then key) before percent-decoding each part once: `/b/a%2Fb` is key `a/b`, `/b//k` is key `/k`, `+` stays `+`.
+  In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
+  UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
+- Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
+  and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...), CopyObject and
+  UploadPartCopy (`x-amz-copy-source`), POST uploads → `NotImplemented` (501). Other query parameters (`x-id`,
+  `response-*`, `versionId`) do not affect routing
+- `S3Error` is a sealed hierarchy of S3's exact codes and statuses; `ErrorResponse` renders `<Error>` with Code,
+  Message, the error's extra fields, Resource (the raw path) and RequestId. Errors to `HEAD` keep the status but
+  have no body
+- `S3Handler.handle`: route, then `dispatch` (overridable; a synchronous throw counts as a failure). `S3Error`
+  failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
+  without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
+  (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
+- Implemented so far: `GetBucketLocation` (fixed region from `S3Config`; empty constraint for `us-east-1`; any bucket
+  name until the backend exists). Every other operation → `NotImplemented`
 
 ## Netty adapter behavior
 
