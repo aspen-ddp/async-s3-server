@@ -65,14 +65,21 @@ object ChecksumAlgorithm:
     def result(): Array[Byte] = md.digest()
 
 /** CRC-64/NVME: reflected, polynomial 0xad93d23594c93659, init and final xor all ones. The JDK has none. */
+/** CRC-64/NVME, sliced by 8: eight bytes per step through eight tables (the JDK has no CRC64 to call). */
 final class Crc64Nvme extends ChecksumDigest:
+  import Crc64Nvme.T
   private var crc = -1L
 
   def update(buf: ByteBuffer): Unit =
-    val b = buf.duplicate()
+    val b = buf.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
     var c = crc
+    while b.remaining() >= 8 do
+      val x = c ^ b.getLong()
+      c = T(1792 + (x & 0xFF).toInt) ^ T(1536 + ((x >>> 8) & 0xFF).toInt) ^ T(1280 + ((x >>> 16) & 0xFF).toInt) ^
+        T(1024 + ((x >>> 24) & 0xFF).toInt) ^ T(768 + ((x >>> 32) & 0xFF).toInt) ^ T(512 + ((x >>> 40) & 0xFF).toInt) ^
+        T(256 + ((x >>> 48) & 0xFF).toInt) ^ T((x >>> 56).toInt)
     while b.hasRemaining do
-      c = Crc64Nvme.Table(((c ^ b.get()) & 0xFF).toInt) ^ (c >>> 8)
+      c = T(((c ^ b.get()) & 0xFF).toInt) ^ (c >>> 8)
     crc = c
 
   def result(): Array[Byte] = Crc64Nvme.bigEndian(~crc, 8)
@@ -80,10 +87,15 @@ final class Crc64Nvme extends ChecksumDigest:
 object Crc64Nvme:
   private val Reflected = 0x9a6c9329ac4bc9b5L
 
-  private val Table: Array[Long] = Array.tabulate(256): i =>
-    var c = i.toLong
-    for _ <- 0 until 8 do c = if (c & 1) != 0 then (c >>> 1) ^ Reflected else c >>> 1
-    c
+  /** Eight tables of 256, end to end: `T(i)` is the byte table; `T(256 * k + i)` the CRC of byte `i` followed by
+    * `k` zero bytes.
+    */
+  private val T: Array[Long] =
+    val t0 = Array.tabulate(256): i =>
+      var c = i.toLong
+      for _ <- 0 until 8 do c = if (c & 1) != 0 then (c >>> 1) ^ Reflected else c >>> 1
+      c
+    Array.iterate(t0, 8)(prev => Array.tabulate(256)(i => t0((prev(i) & 0xFF).toInt) ^ (prev(i) >>> 8))).flatten
 
   private[body] def bigEndian(value: Long, bytes: Int): Array[Byte] =
     Array.tabulate(bytes)(i => (value >>> (8 * (bytes - 1 - i))).toByte)
