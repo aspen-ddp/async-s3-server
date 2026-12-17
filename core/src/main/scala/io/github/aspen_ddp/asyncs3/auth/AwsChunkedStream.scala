@@ -26,7 +26,7 @@ final case class ChunkSigning(
   * `hex\r\n` + data + `\r\n` when not, then a final zero-size chunk, the trailer section (`name:value\r\n` lines,
   * when `trailer` is set) and an empty line (which may be missing at EOF).
   *
-  * Data is returned as slices of the inner buffers, never copied. Each chunk's signature is checked when its last
+  * Data is returned as slices of the inner buffers (each limited to its own bytes), never copied. Each chunk's signature is checked when its last
   * byte is consumed, before the slice holding that byte is returned; the final chunk's, and the trailer's, at the
   * end. Earlier slices of a bad chunk have been returned by then, so a handler must read to the end before
   * committing. Lines are capped at 4096 bytes, the trailer section at 16 lines. The sizes must add up to
@@ -97,8 +97,8 @@ final class AwsChunkedStream(
       state match
         case State.Data =>
           val n = math.min(remaining, buf.remaining.toLong).toInt
-          val slice = buf.duplicate()
-          slice.limit(slice.position() + n)
+          // A slice of exactly n bytes: the caller owns it, and reusing it cannot reach the rest of `buf`.
+          val slice = buf.slice(buf.position(), n)
           buf.position(buf.position() + n)
           chunkDigest.update(slice.duplicate())
           remaining -= n

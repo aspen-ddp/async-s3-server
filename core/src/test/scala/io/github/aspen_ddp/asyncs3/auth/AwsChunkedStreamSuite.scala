@@ -243,3 +243,19 @@ class AwsChunkedStreamSuite extends AnyFunSuite:
     s.cancel()
     assert(Try(await(inner.read())).failed.get.isInstanceOf[StreamAborted])
     assert(Try(await(s.read())).failed.get.isInstanceOf[StreamAborted])
+
+  test("returned slices own only their bytes: reusing one cannot touch the rest of the body"):
+    val s = AwsChunkedStream(ByteStream(AwsExample), Some(Signing), None, Decoded)
+    val out = new ByteArrayOutputStream()
+    def loop(): Unit =
+      await(s.read()) match
+        case Some(buf) =>
+          assert(buf.capacity() == buf.remaining() && buf.position() == 0)
+          val a = new Array[Byte](buf.remaining()); buf.get(a); out.write(a)
+          // A caller may reuse the buffer it was given.
+          buf.clear()
+          while buf.hasRemaining do buf.put('z'.toByte)
+          loop()
+        case None => ()
+    loop()
+    assert(out.toByteArray.sameElements(All))
