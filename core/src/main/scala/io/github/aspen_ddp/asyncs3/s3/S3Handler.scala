@@ -85,6 +85,7 @@ class S3Handler(
       case Operation.DeleteObjects => batchDeletes.deleteObjects(request, context)
       case Operation.CreateMultipartUpload => multipart.createMultipartUpload(request, context)
       case Operation.UploadPart => multipart.uploadPart(request, context)
+      case Operation.CompleteMultipartUpload => multipart.completeMultipartUpload(request, context)
       case Operation.AbortMultipartUpload => multipart.abortMultipartUpload(request, context)
       case op => Future.failed(S3Error.NotImplemented(s"$op is not implemented"))
 

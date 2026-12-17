@@ -157,3 +157,151 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(send(h, signed("DELETE", path("k"), s"uploadId=$id"))._1.status == 204)
     val (r, body) = send(h, signed("DELETE", path("k"), s"uploadId=$id"))
     assert(r.status == 404 && code(body).contains("NoSuchUpload"))
+
+  // ---- CompleteMultipartUpload ----
+
+  private def completeXml(h: S3Handler, key: String, id: String, xml: String, headers: Headers = Headers.empty)
+    : (HttpResponse, Array[Byte]) =
+    val bytes = xml.getBytes(UTF_8)
+    send(h, signed("POST", path(key), s"uploadId=$id", payload = SigV4.sha256Hex(bytes), body = ByteStream(bytes),
+      headers = headers.add("Content-Length", bytes.length.toString).add("Host", "s3.example.com")))
+
+  private def partsXml(parts: Seq[(Int, String)], root: String = "CompleteMultipartUpload"): String =
+    parts.map((n, e) => s"<Part><PartNumber>$n</PartNumber><ETag>&quot;$e&quot;</ETag></Part>")
+      .mkString(s"<$root>", "", s"</$root>")
+
+  private def complete(h: S3Handler, key: String, id: String, parts: Seq[(Int, String)],
+    headers: Headers = Headers.empty): (HttpResponse, Array[Byte]) =
+    completeXml(h, key, id, partsXml(parts), headers)
+
+  private val big = Array.fill[Byte](5 << 20)(1)
+  private val tail = "end".getBytes(UTF_8)
+
+  /** An upload of `k` with parts 1 (5 MiB) and 2 (3 bytes); its id and the parts' ETags. */
+  private def twoParts(h: S3Handler, headers: Headers = Headers.empty, partHeaders: Int => Headers = _ => Headers.empty)
+    : (String, Seq[(Int, String)]) =
+    val id = create(h, "k", headers)
+    val etags = Seq(1 -> big, 2 -> tail).map: (n, bytes) =>
+      val (r, body) = uploadPart(h, "k", id, n, bytes, partHeaders(n))
+      assert(r.status == 200, new String(body, UTF_8))
+      n -> r.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    (id, etags)
+
+  test("CompleteMultipartUpload makes the object"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val doc = ok(complete(h, "k", id, parts))
+    val etag = "\"" + hex(md5(md5(big) ++ md5(tail))) + "-2\""
+    assert(doc.getLocalName == "CompleteMultipartUploadResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    assert(TestXml.child(doc, "Location").contains("http://s3.example.com/bkt1/k"))
+    assert(TestXml.child(doc, "Bucket").contains("bkt1") && TestXml.child(doc, "Key").contains("k"))
+    assert(TestXml.child(doc, "ETag").contains(etag))
+    val r = Await.result(h.handle(signed("GET", path("k"))), 5.seconds)
+    val bytes = Await.result(ByteStream.readAll(r.body, 6 << 20), 5.seconds)
+    assert(r.status == 200 && r.headers.get("ETag").contains(etag) && bytes.sameElements(big ++ tail))
+
+  test("a retried completion answers the same object"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val first = TestXml.child(ok(complete(h, "k", id, parts)), "ETag")
+    assert(TestXml.child(ok(complete(h, "k", id, parts)), "ETag") == first)
+
+  test("malformed completions are MalformedXML and complete nothing"):
+    val h = handler()
+    val id = create(h, "k")
+    val (r1, _) = uploadPart(h, "k", id, 1, tail)
+    val etag = r1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    val manyParts = (1 to 10001).map(n => s"<Part><PartNumber>$n</PartNumber><ETag>$etag</ETag></Part>").mkString
+    for xml <- Seq(
+        "",
+        "not xml",
+        s"<Parts><Part><PartNumber>1</PartNumber><ETag>$etag</ETag></Part></Parts>",
+        "<CompleteMultipartUpload></CompleteMultipartUpload>",
+        s"<CompleteMultipartUpload><Part><ETag>$etag</ETag></Part></CompleteMultipartUpload>",
+        "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part></CompleteMultipartUpload>",
+        s"<CompleteMultipartUpload><Part><PartNumber>x</PartNumber><ETag>$etag</ETag></Part></CompleteMultipartUpload>",
+        s"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><PartNumber>1</PartNumber><ETag>$etag</ETag></Part></CompleteMultipartUpload>",
+        s"<CompleteMultipartUpload>$manyParts</CompleteMultipartUpload>") do
+      val (r, body) = completeXml(h, "k", id, xml)
+      assert(r.status == 400 && code(body).contains("MalformedXML"), xml.take(80))
+    ok(complete(h, "k", id, Seq(1 -> etag)))
+
+  test("CompletedMultipartUpload is accepted as the root"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    ok(completeXml(h, "k", id, partsXml(parts, "CompletedMultipartUpload")))
+
+  test("part errors are rendered"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    def error(parts: Seq[(Int, String)], uploadId: String = id): (Int, Option[String], org.w3c.dom.Element) =
+      val (r, body) = complete(h, "k", uploadId, parts)
+      (r.status, code(body), TestXml.parse(body))
+    assert(error(Seq(1 -> parts(0)._2, 2 -> ("f" * 32))).take(2) == (400, Some("InvalidPart")))
+    assert(error(parts.reverse).take(2) == (400, Some("InvalidPartOrder")))
+    val small = create(h, "small")
+    val smallEtags = Seq(1, 2).map: n =>
+      n -> uploadPart(h, "small", small, n, Array(n.toByte))._1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    val (r, body) = completeXml(h, "small", small, partsXml(smallEtags))
+    val doc = TestXml.parse(body)
+    assert(r.status == 400 && code(body).contains("EntityTooSmall"))
+    assert(TestXml.child(doc, "ProposedSize").contains("1") && TestXml.child(doc, "MinSizeAllowed").contains("5242880"))
+    assert(error(parts, "nosuchupload").take(2) == (404, Some("NoSuchUpload")))
+
+  test("the checksum header is the object's, not the body's"):
+    val h = handler()
+    val sha = ChecksumAlgorithm.SHA256
+    val id = create(h, "k", Headers("x-amz-checksum-algorithm" -> "SHA256"))
+    val partSum = checksum(sha, tail)
+    val (r1, _) = uploadPart(h, "k", id, 1, tail, Headers("x-amz-checksum-sha256" -> partSum))
+    val etag = r1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    val composite = checksum(sha, Base64.getDecoder.decode(partSum)) + "-1"
+    def withPartSum(sum: String) =
+      s"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>$etag</ETag>" +
+        s"<ChecksumSHA256>$sum</ChecksumSHA256></Part></CompleteMultipartUpload>"
+    val (bad, badBody) = completeXml(h, "k", id, withPartSum(partSum), Headers("x-amz-checksum-sha256" -> "bad"))
+    assert(bad.status == 400 && code(badBody).contains("BadDigest"))
+    val (wrongPart, wrongBody) = completeXml(h, "k", id, withPartSum(checksum(sha, big)))
+    assert(wrongPart.status == 400 && code(wrongBody).contains("InvalidPart"))
+    val doc = ok(completeXml(h, "k", id, withPartSum(partSum), Headers("x-amz-checksum-sha256" -> composite)))
+    assert(TestXml.child(doc, "ChecksumSHA256").contains(composite))
+    assert(TestXml.child(doc, "ChecksumType").contains("COMPOSITE"))
+
+  test("a full-object CRC upload answers the combined CRC"):
+    val h = handler()
+    val crc = ChecksumAlgorithm.CRC32
+    val (id, parts) = twoParts(h, Headers("x-amz-checksum-algorithm" -> "CRC32", "x-amz-checksum-type" -> "FULL_OBJECT"),
+      n => Headers("x-amz-checksum-crc32" -> checksum(crc, if n == 1 then big else tail)))
+    val doc = ok(complete(h, "k", id, parts))
+    val whole = checksum(crc, big ++ tail)
+    assert(TestXml.child(doc, "ChecksumCRC32").contains(whole))
+    assert(TestXml.child(doc, "ChecksumType").contains("FULL_OBJECT"))
+    val (r, _) = send(h, signed("HEAD", path("k"), headers = Headers("x-amz-checksum-mode" -> "ENABLED")))
+    assert(r.headers.get("x-amz-checksum-crc32").contains(whole))
+    assert(r.headers.get("x-amz-checksum-type").contains("FULL_OBJECT"))
+
+  test("x-amz-mp-object-size is checked"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val total = (big.length + tail.length).toString
+    val (wrong, wrongBody) = complete(h, "k", id, parts, Headers("x-amz-mp-object-size" -> "7"))
+    assert(wrong.status == 400 && code(wrongBody).contains("InvalidRequest"))
+    val (junk, junkBody) = complete(h, "k", id, parts, Headers("x-amz-mp-object-size" -> "abc"))
+    assert(junk.status == 400 && code(junkBody).contains("InvalidArgument"))
+    ok(complete(h, "k", id, parts, Headers("x-amz-mp-object-size" -> total)))
+
+  test("a body over 8 MiB is MalformedXML"):
+    val h = handler()
+    val id = create(h, "k")
+    val body = Recording("<CompleteMultipartUpload/>".getBytes(UTF_8))
+    val (r, doc) = send(h, signed("POST", path("k"), s"uploadId=$id", body = body,
+      headers = Headers("Content-Length" -> "8388609")))
+    assert(r.status == 400 && code(doc).contains("MalformedXML"))
+    assert(body.cancelled && body.reads.get == 0)
+    assert(MultipartOperations.MaxCompleteBytes == 8L << 20)
+
+  test("If-None-Match on completion is NotImplemented"):
+    val h = handler()
+    val (id, parts) = twoParts(h)
+    val (r, body) = complete(h, "k", id, parts, Headers("If-None-Match" -> "*"))
+    assert(r.status == 501 && code(body).contains("NotImplemented"))

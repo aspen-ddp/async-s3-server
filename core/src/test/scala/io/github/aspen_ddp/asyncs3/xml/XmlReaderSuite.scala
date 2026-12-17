@@ -39,3 +39,9 @@ class XmlReaderSuite extends AnyFunSuite:
   test("a document with more elements than maxElements is MalformedXML"):
     assert(XmlReader.parse("<A><B/><C/></A>".getBytes(UTF_8), maxElements = 3).isRight)
     assert(XmlReader.parse("<A><B/><C/><D/></A>".getBytes(UTF_8), maxElements = 3) == Left(S3Error.MalformedXML()))
+
+  test("leafText reads a unique leaf child"):
+    val a = parse("<A><B>x</B><C><D/></C><E>1</E><E>2</E></A>").toOption.get
+    assert(a.leafText("B") == Right(Some("x")) && a.leafText("Z") == Right(None))
+    assert(a.leafText("C").left.exists(_.isInstanceOf[S3Error.MalformedXML]))
+    assert(a.leafText("E").left.exists(_.isInstanceOf[S3Error.MalformedXML]))

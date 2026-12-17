@@ -13,6 +13,13 @@ final case class XmlElement(name: String, children: Vector[XmlElement], text: St
   def child(name: String): Option[XmlElement] = children.find(_.name == name)
   def childrenNamed(name: String): Vector[XmlElement] = children.filter(_.name == name)
 
+  /** The text of the child `name`: `None` if there is none; `MalformedXML` if it is given twice or holds elements. */
+  def leafText(name: String): Either[S3Error, Option[String]] =
+    childrenNamed(name) match
+      case Vector() => Right(None)
+      case Vector(e) if e.children.isEmpty => Right(Some(e.text))
+      case _ => Left(S3Error.MalformedXML())
+
 /** Parses the small XML documents S3 requests carry, with the JDK's StAX parser. DTDs are refused, so no entity is
   * ever resolved. The tree is built without recursion, so deep nesting cannot overflow the stack.
   */

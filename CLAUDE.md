@@ -199,6 +199,24 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     the upload (`NoSuchUpload`, also for another key's upload) before reading and again at commit; when the
     upload has a checksum algorithm the part must carry that checksum (`InvalidRequest`, "Checksum Type
     mismatch"). `200` with the quoted `ETag` and the part's `x-amz-checksum-<alg>` (no type)
+  - CompleteMultipartUpload (`POST ?uploadId=`): body at most 8 MiB (`MaxCompleteBytes`; larger declared or
+    streamed → `MalformedXML`), read whole and `digests` awaited before parsing. Root `CompleteMultipartUpload` or
+    `CompletedMultipartUpload` (old SDK bug, rgw accepts), any namespace. `MalformedXML`: empty or bad XML, more
+    than 80000 elements, no `Part` or over 10000, a `Part` without `PartNumber` (trimmed digits fitting an `Int`)
+    or `ETag`, either given twice or holding elements (`XmlElement.leafText`). `ETag` trimmed, quotes removed; a
+    part's `Checksum<ALG>` as sent. Headers: one `x-amz-checksum-<alg>` is the object's checksum (a trailing `-N`
+    removed); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`/`If-None-Match: *` → backend
+    precondition (Phase 1 backends: `NotImplemented`)
+  - `Multipart.complete` checks, in order: part numbers strictly ascending (`InvalidPartOrder`); each part uploaded
+    with that ETag and, when sent, that checksum (`InvalidPart`; a subset of the parts may be listed, the rest are
+    discarded); all but the last at least 5 MiB (`EntityTooSmall` with ProposedSize/MinSizeAllowed);
+    `x-amz-mp-object-size` = total (`InvalidRequest`); then the checksum. ETag `hex(md5(part MD5s))-N`. Checksum only
+    when the upload has an algorithm: composite = digest of the part digests (shown with `-N`), full object = the
+    parts' CRCs joined (`CrcCombine`); a sent checksum that differs → `BadDigest` (sent for an upload without an
+    algorithm → `InvalidRequest`)
+  - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
+    returned (rgw). `200` `CompleteMultipartUploadResult`: `Location` (`http://<Host><rawPath>`), `Bucket`, `Key`,
+    quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
 - Every other operation → `NotImplemented`
 

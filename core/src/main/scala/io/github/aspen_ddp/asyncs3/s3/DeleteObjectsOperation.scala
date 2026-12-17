@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{DeleteObjectsRequest, DeleteResult, HeadBucketRequest, ObjectIdentifier,
   StorageBackend}
-import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
+import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -61,8 +61,8 @@ object DeleteObjectsOperation:
       else
         val parsed = objects.map: o =>
           for
-            key <- textOf(o, "Key")
-            versionId <- textOf(o, "VersionId")
+            key <- o.leafText("Key")
+            versionId <- o.leafText("VersionId")
           yield (key.filter(_.nonEmpty), versionId.filter(_.nonEmpty))
         if parsed.exists(p => p.isLeft || p.exists(_._1.isEmpty)) then Left(S3Error.MalformedXML())
         else if objects.exists(o => Conditions.exists(o.child(_).isDefined)) then
@@ -71,13 +71,6 @@ object DeleteObjectsOperation:
           val quiet = root.child("Quiet").exists(_.text.trim.equalsIgnoreCase("true"))
           val entries = parsed.collect { case Right((Some(key), versionId)) => Entry(key, versionId) }
           Right((quiet, entries))
-
-  /** The text of `parent`'s child `name`, if any. Given twice, or holding elements → `MalformedXML`. */
-  private def textOf(parent: XmlElement, name: String): Either[S3Error, Option[String]] =
-    parent.childrenNamed(name) match
-      case Vector() => Right(None)
-      case Vector(e) if e.children.isEmpty => Right(Some(e.text))
-      case _ => Left(S3Error.MalformedXML())
 
   /** The core's own per-key checks: key length and version id (`null` is the current object). */
   private def identify(entry: Entry): Either[S3Error, ObjectIdentifier] =

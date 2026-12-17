@@ -1,10 +1,10 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
-import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, ChecksumType, CreateUploadRequest, Multipart,
-  StorageBackend, UploadPartRequest}
-import io.github.aspen_ddp.asyncs3.xml.XmlWriter
+import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, Checksum, ChecksumType, CompleteUploadRequest,
+  CompletedPart, CreateUploadRequest, Multipart, StorageBackend, UploadPartRequest}
+import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -68,11 +68,48 @@ final class MultipartOperations(backend: StorageBackend)(using ExecutionContext)
             val checksum = part.checksum.map(c => c.algorithm.headerName -> c.base64)
             HttpResponse(200, Headers((("ETag" -> s"\"${part.etag}\"") +: checksum.toSeq).toVector))
 
+  def completeMultipartUpload(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val (bucket, key) = objectOf(request)
+    val headers = request.http.headers
+    for
+      // A body declared too long is refused before any of it is read.
+      _ <- if context.contentLength.exists(_ > MaxCompleteBytes) then Future.failed(S3Error.MalformedXML())
+        else Future.unit
+      body <- ByteStream.readAll(request.http.body, MaxCompleteBytes)
+        .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
+      _ <- context.digests
+      parsed <- (
+        for
+          parts <- parseParts(body)
+          checksum <- objectChecksum(headers)
+          objectSize <- parseObjectSize(headers)
+          precondition <- ObjectHeaders.writePrecondition(headers)
+        yield CompleteUploadRequest(bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize)
+      ).fold(Future.failed, Future.successful)
+      info <- backend.completeMultipartUpload(parsed)
+    yield
+      val w = XmlWriter()
+      w.open("CompleteMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
+      w.leaf("Location", "http://" + headers.get("Host").getOrElse("") + request.http.rawPath)
+      w.leaf("Bucket", bucket).leaf("Key", key).leaf("ETag", "\"" + info.etag + "\"")
+      for c <- info.checksum do
+        val value = c.checksumType match
+          case ChecksumType.Composite => c.base64 + info.partsCount.fold("")("-" + _)
+          case ChecksumType.FullObject => c.base64
+        w.leaf("Checksum" + c.algorithm.name, value).leaf("ChecksumType", typeName(c.checksumType))
+      w.close()
+      S3Handler.xmlResponse(200, w.toBytes)
+
   def abortMultipartUpload(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
     backend.abortMultipartUpload(AbortUploadRequest(bucket, key, uploadIdOf(request))).map(_ => HttpResponse(204))
 
 object MultipartOperations:
+  /** The most CompleteMultipartUpload body read: 10000 parts with checksums, with room for XML escaping. */
+  val MaxCompleteBytes: Long = 8L << 20
+  /** The most elements parsed: `Part`, `PartNumber`, `ETag`, a checksum and a few more per part. */
+  val MaxCompleteElements: Int = 8 * Multipart.MaxPartNumber
+
 
   /** `partNumber`: digits only, 1 to 10000; anything else (absent too) is `InvalidArgument`. */
   private[s3] def parsePartNumber(value: Option[String]): Either[S3Error, Int] =
@@ -80,6 +117,48 @@ object MultipartOperations:
       .filter(n => n >= 1 && n <= Multipart.MaxPartNumber)
       .toRight(S3Error.InvalidArgument("Part number must be an integer between 1 and 10000, inclusive",
         Some("partNumber" -> value.getOrElse(""))))
+
+  private val CompleteRoots = Set("CompleteMultipartUpload", "CompletedMultipartUpload")
+
+  /** The parts a CompleteMultipartUpload body names; any malformation is `MalformedXML` for the whole request. */
+  private def parseParts(body: Array[Byte]): Either[S3Error, Vector[CompletedPart]] =
+    XmlReader.parse(body, MaxCompleteElements).flatMap: root =>
+      val parts = root.childrenNamed("Part")
+      if !CompleteRoots.contains(root.name) || parts.isEmpty || parts.size > Multipart.MaxPartNumber then
+        Left(S3Error.MalformedXML())
+      else
+        val parsed = parts.map: p =>
+          for
+            number <- p.leafText("PartNumber")
+            etag <- p.leafText("ETag")
+            sums <- traverse(ChecksumAlgorithm.values.toVector.map(a => p.leafText("Checksum" + a.name)))
+            n <- number.map(_.trim).filter(t => t.nonEmpty && t.forall(c => c >= '0' && c <= '9'))
+              .flatMap(_.toIntOption).toRight(S3Error.MalformedXML())
+            e <- etag.toRight(S3Error.MalformedXML())
+          yield CompletedPart(n, unquote(e.trim), sums.flatten.headOption)
+        traverse(parsed)
+
+  private def traverse[A](xs: Vector[Either[S3Error, A]]): Either[S3Error, Vector[A]] =
+    xs.collectFirst { case Left(e) => e }.toLeft(xs.collect { case Right(a) => a })
+
+  private def unquote(etag: String): String =
+    if etag.length >= 2 && etag.startsWith("\"") && etag.endsWith("\"") then etag.substring(1, etag.length - 1)
+    else etag
+
+  /** The whole object's checksum the client sent (`x-amz-checksum-<alg>`), its `-N` part count removed. */
+  private def objectChecksum(headers: Headers): Either[S3Error, Option[Checksum]] =
+    ChecksumAlgorithm.values.toSeq.flatMap(a => headers.get(a.headerName).map(a -> _)) match
+      case Seq() => Right(None)
+      case Seq((alg, value)) => Right(Some(Checksum(alg, value.trim.replaceFirst("-[0-9]+$", ""))))
+      case _ => Left(S3Error.InvalidRequest(
+        "Expecting a single x-amz-checksum- header. Multiple checksum Types are not allowed."))
+
+  private def parseObjectSize(headers: Headers): Either[S3Error, Option[Long]] =
+    headers.get("x-amz-mp-object-size").map(_.trim) match
+      case None => Right(None)
+      case Some(v) =>
+        v.toLongOption.filter(_ => v.nonEmpty && v.forall(c => c >= '0' && c <= '9')).map(Some(_))
+          .toRight(S3Error.InvalidArgument("Invalid value for x-amz-mp-object-size", Some("x-amz-mp-object-size" -> v)))
 
   private[s3] def typeName(kind: ChecksumType): String = kind match
     case ChecksumType.FullObject => "FULL_OBJECT"
