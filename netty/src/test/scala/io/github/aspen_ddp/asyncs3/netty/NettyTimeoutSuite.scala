@@ -50,8 +50,13 @@ class NettyTimeoutSuite extends AnyFunSuite:
         c.socket.setSoTimeout(2000)
         assert(c.in.read() == -1)
 
+  /** Only `timeout` is short; the others are long enough never to fire in these tests. */
+  private def only(timeout: NettyServerConfig => NettyServerConfig): NettyServerConfig =
+    timeout(NettyServerConfig(idleTimeout = 5.seconds, headerTimeout = 5.seconds, bodyReadTimeout = 5.seconds,
+      writeTimeout = 5.seconds))
+
   test("slow headers get 408"):
-    withServer(countBody): server =>
+    withServer(countBody, only(_.copy(headerTimeout = 300.millis))): server =>
       TestClient.using(server.port): c =>
         c.socket.setSoTimeout(2000)
         c.send("PUT /x HTTP/1.1\r\n")
@@ -69,7 +74,7 @@ class NettyTimeoutSuite extends AnyFunSuite:
           case e =>
             failure.trySuccess(e)
             HttpResponse(400)
-    withServer(handler): server =>
+    withServer(handler, only(_.copy(bodyReadTimeout = 300.millis))): server =>
       TestClient.using(server.port): c =>
         c.send("PUT /x HTTP/1.1\r\nHost: h\r\nContent-Length: 1048576\r\n\r\n")
         c.send(new Array[Byte](1024))
@@ -83,7 +88,7 @@ class NettyTimeoutSuite extends AnyFunSuite:
         assertEofWithin(c, 3000)
 
   test("slow but steady upload survives"):
-    withServer(countBody): server =>
+    withServer(countBody, config.copy(bodyReadTimeout = 1.second)): server =>
       TestClient.using(server.port): c =>
         val chunk = new Array[Byte](65536)
         val chunks = 20 // 20 x 150 ms = 3 s
@@ -131,13 +136,15 @@ class NettyTimeoutSuite extends AnyFunSuite:
           assert(r.bodyString == "0")
 
   test("a slow but steady download of one large buffer survives"):
-    // The client drains ~5 MB/s, so the 16 MiB buffer takes ~3 s to flush, well past the 1 s writeTimeout. The
-    // timeout is not 300 ms: the kernel send buffer (up to 4 MiB here) only reports writable again once about half
-    // of it has drained, which at this rate can take ~400 ms with no flush progress visible to Netty.
-    val total = 16 << 20
+    // The client drains at most ~5 MiB/s, so the 24 MiB buffer takes ~5 s to flush and its one write completes only
+    // once all but the kernel buffers (up to ~4 MiB here) has drained, ~4 s in: well past the 2 s writeTimeout, so
+    // only partial-flush progress keeps it alive. The timeout is not 300 ms: the kernel send buffer only reports
+    // writable again once about half of it has drained, which at this rate can take ~400 ms with no flush progress
+    // visible to Netty.
+    val total = 24 << 20
     val body = ByteStream(new Array[Byte](total))
     val response = HttpResponse(200, Headers.empty, body, Some(total.toLong))
-    withServer(_ => Future.successful(response), config.copy(writeTimeout = 1.second)): server =>
+    withServer(_ => Future.successful(response), config.copy(writeTimeout = 2.seconds)): server =>
       val socket = new Socket()
       try
         socket.setReceiveBufferSize(65536)

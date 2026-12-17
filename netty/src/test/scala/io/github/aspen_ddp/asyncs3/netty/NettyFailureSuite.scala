@@ -119,13 +119,14 @@ class NettyFailureSuite extends AnyFunSuite:
 
   test("linger stops after lingerTimeout"):
     val handler: HttpHandler = _ => Future.successful(HttpResponse(403))
-    withServer(handler, NettyServerConfig(lingerTimeout = 300.millis)): server =>
+    withServer(handler, NettyServerConfig(lingerTimeout = 600.millis)): server =>
       TestClient.using(server.port): c =>
+        // Timed from before the request: the response, and so the linger timer, cannot start before it.
+        val start = System.nanoTime()
         c.send(s"PUT /bkt/denied HTTP/1.1\r\nHost: h\r\nContent-Length: ${100L << 20}\r\n\r\n")
         c.send(new Array[Byte](1024))
         val head = c.readHead()
         assert(head.status == 403)
-        val start = System.nanoTime()
         val closed =
           try
             while (System.nanoTime() - start) < 5_000_000_000L do
@@ -135,9 +136,10 @@ class NettyFailureSuite extends AnyFunSuite:
           catch case _: IOException => true
         val elapsedMillis = (System.nanoTime() - start) / 1_000_000
         assert(closed, "the connection was still open after 5 s")
-        assert(elapsedMillis < 2000, s"closed after $elapsedMillis ms")
-        // A server that closed at once (no linger) makes the trickle fail within ~100-200 ms.
-        assert(elapsedMillis >= 200, s"closed after only $elapsedMillis ms: the server did not linger")
+        assert(elapsedMillis < 3000, s"closed after $elapsedMillis ms")
+        // The close comes at least lingerTimeout after the request was sent. A server that closed at once (no linger)
+        // makes the trickle fail within ~100-200 ms.
+        assert(elapsedMillis >= 550, s"closed after only $elapsedMillis ms: the server did not linger")
 
   test("a rejected client that never reads the response is closed within lingerTimeout"):
     withServer(_ => Future.successful(HttpResponse(200)), NettyServerConfig(lingerTimeout = 300.millis)): server =>
@@ -261,6 +263,29 @@ class NettyFailureSuite extends AnyFunSuite:
         assert(r.status == 200)
         assert(r.header("connection").exists(_.equalsIgnoreCase("close")))
         assert(c.in.read() == -1)
+
+  test("a pipelined request still in the kernel does not reset a Connection: close response"):
+    // The second request reaches the server while the first is in flight, so the server never reads it: it sits in
+    // the kernel, not the backlog. The response is larger than the client's receive buffer, so most of it is still
+    // in the server's send buffer when the server closes; closing over unread input sends RST, which discards it.
+    val total = 1 << 20
+    val response = HttpResponse(200, Headers.empty, ByteStream(new Array[Byte](total)), Some(total.toLong))
+    val handler: HttpHandler = _ => Future(Thread.sleep(200)).map(_ => response)
+    withServer(handler): server =>
+      val c = new TestClient(server.port, receiveBufferSize = 65536)
+      try
+        c.send("GET /x HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+        Thread.sleep(50)
+        c.send(s"PUT /y HTTP/1.1\r\nHost: h\r\nContent-Length: 65536\r\n\r\n")
+        c.send(new Array[Byte](65536))
+        Thread.sleep(600) // the server has answered and closed by now; the client reads only afterwards
+        val head = c.readHead()
+        assert(head.status == 200)
+        assert(head.header("connection").exists(_.equalsIgnoreCase("close")))
+        // Throws SocketException ("Connection reset") if the server reset the connection.
+        assert(c.readBody(head)((_, _, _) => ()) == total)
+        assert(c.in.read() == -1)
+      finally c.close()
 
   test("HTTP/1.0 without keep-alive closes after the response; with keep-alive it stays open"):
     withServer(_ => Future.successful(textResponse("ok"))): server =>

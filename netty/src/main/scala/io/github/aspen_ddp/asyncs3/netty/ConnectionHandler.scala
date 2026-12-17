@@ -31,11 +31,12 @@ import scala.util.{Failure, Success, Try}
   * timers. All timers stop for good once the connection starts closing, except `linger`, which bounds the close.
   *
   * Every close goes through here. One that drops the response (a failure, a timeout, a stalled client) closes at
-  * once. One that follows a response while request bytes may still be unread (an early response, a rejection)
-  * lingers: once the response is flushed, the output is shut down (FIN), the HTTP codec is removed, and raw input is
-  * read and released unseen until EOF, `lingerBytes` discarded, or `lingerTimeout` after the response was written,
-  * whichever comes first. Closing with unread bytes would make the kernel send a reset, which can destroy the
-  * response before the client reads it. Any other close after a response just sends FIN, then closes.
+  * once. One that follows a response (an early response, a rejection, `Connection: close`, a body ended by the
+  * close) lingers, since request bytes may still be unread: the rest of a body, or pipelined requests still in the
+  * codec or the kernel. Once the response is flushed, the output is shut down (FIN), the HTTP codec is removed, and
+  * raw input is read and released unseen until EOF, `lingerBytes` discarded, or `lingerTimeout` after the response
+  * was written, whichever comes first. Closing with unread bytes would make the kernel send a reset, which can
+  * destroy the response before the client reads it. A client that is done sends EOF on the FIN, ending the linger.
   */
 private[netty] final class ConnectionHandler(handler: HttpHandler, config: NettyServerConfig)(using
   ec: ExecutionContext) extends ChannelInboundHandlerAdapter:
@@ -58,6 +59,9 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
   /** Bytes discarded while lingering. */
   private var discarded = 0L
 
+  /** True from a channel read's first message until its `channelReadComplete`. */
+  private var inChannelRead = false
+
   override def handlerAdded(ctx: ChannelHandlerContext): Unit =
     timers = new ConnectionTimers(ctx, config)
 
@@ -66,15 +70,18 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
     awaitRequest(ctx)
     ctx.fireChannelActive()
 
-  override def channelRead(ctx: ChannelHandlerContext, msg: Any): Unit = msg match
-    case b: ByteBuf if lingering => discard(ctx, b)
-    case o: HttpObject => dispatch(ctx, o)
-    case other => ReferenceCountUtil.release(other)
+  override def channelRead(ctx: ChannelHandlerContext, msg: Any): Unit =
+    inChannelRead = true
+    msg match
+      case b: ByteBuf if lingering => discard(ctx, b)
+      case o: HttpObject => dispatch(ctx, o)
+      case other => ReferenceCountUtil.release(other)
 
   // While idle every message starts a request or closes the connection, and a read that yields only part of a
   // request head makes the codec (a ByteToMessageDecoder with auto-read off) ask for more itself.
   // A read that leaves the connection idle brought part of a request head: the header phase starts.
   override def channelReadComplete(ctx: ChannelHandlerContext): Unit =
+    inChannelRead = false
     if lingering then ctx.read()
     else if body != null then body.nn.readComplete()
     else if !closing && !timers.header.active then
@@ -82,6 +89,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
       timers.header.start(headerTimedOut(ctx))
 
   override def channelInactive(ctx: ChannelHandlerContext): Unit =
+    inChannelRead = false
     beginClose()
     timers.linger.cancel()
     if body != null then body.nn.fail(new StreamAborted("Connection closed"))
@@ -152,7 +160,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
     releaseBacklog()
     val response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status)
     response.headers().set(HttpHeaderNames.CONTENT_LENGTH, 0).set(HttpHeaderNames.CONNECTION, HttpHeaderValues.CLOSE)
-    closeAfter(ctx, ctx.writeAndFlush(response), unread = true)
+    closeAfter(ctx, ctx.writeAndFlush(response))
 
   /** Marks the connection as closing: no further request is started and no timer but `linger` runs again. */
   private def beginClose(): Unit =
@@ -164,18 +172,18 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
     beginClose()
     ctx.close()
 
-  /** Closes once `written` (the last response) is flushed. With nothing `unread`, sends FIN and closes. Otherwise
-    * lingers: the `linger` timer starts now, so it also bounds a response the client never reads; once the response
-    * is flushed the output is shut down and input is discarded until EOF, `lingerBytes`, or the timer.
+  /** Closes once `written` (the last response) is flushed, lingering: the `linger` timer starts now, so it also bounds
+    * a response the client never reads; once the response is flushed the output is shut down and input is discarded
+    * until EOF, `lingerBytes`, or the timer.
     */
-  private def closeAfter(ctx: ChannelHandlerContext, written: ChannelFuture, unread: Boolean): Unit =
+  private def closeAfter(ctx: ChannelHandlerContext, written: ChannelFuture): Unit =
     beginClose()
-    if unread then timers.linger.start(lingerEnded(ctx, "lingerTimeout"))
+    timers.linger.start(lingerEnded(ctx, "lingerTimeout"))
     written.addListener: (f: ChannelFuture) =>
       ctx.channel() match
         case ch: SocketChannel if f.isSuccess && ch.isActive =>
           ch.shutdownOutput().addListener: (s: ChannelFuture) =>
-            if unread && s.isSuccess && ch.isActive then startLinger(ctx)
+            if s.isSuccess && ch.isActive then startLinger(ctx)
             else ctx.close()
         case _ => ctx.close()
 
@@ -213,7 +221,7 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
   private def startRequest(ctx: ChannelHandlerContext, r: NettyRequest, target: (String, String)): Unit =
     timers.idle.cancel()
     timers.header.cancel()
-    val b = new RequestBody(ctx, expectsContinue(r), timers)
+    val b = new RequestBody(ctx, expectsContinue(r), timers, () => inChannelRead)
     body = b
     val (rawPath, rawQuery) = target
     val headers = Headers(r.headers().iteratorAsString().asScala.map(e => e.getKey -> e.getValue).toVector)
@@ -243,13 +251,14 @@ private[netty] final class ConnectionHandler(handler: HttpHandler, config: Netty
         if !b.fullyReceived then b.fail(new StreamAborted("Request failed", e))
         closeNow(ctx)
       case Success(false) =>
-        // The client asked to close, or the rest of the body is still on the wire so the next request cannot be
-        // found. The body is not drained into the handler; the connection lingers to discard what follows.
-        val unread = !b.fullyReceived || !backlog.isEmpty
+        // The client asked to close, the response must be ended by closing, or the rest of the body is still on the
+        // wire so the next request cannot be found. The body is not drained into the handler. The connection always
+        // lingers: pipelined requests may sit in the codec or the kernel even when the backlog is empty, and closing
+        // over them would reset the connection. A client that is done closes on the FIN, which ends the linger.
         beginClose()
         if !b.fullyReceived then b.fail(new StreamAborted("Response sent before the request body was read"))
         releaseBacklog()
-        closeAfter(ctx, ctx.newSucceededFuture(), unread)
+        closeAfter(ctx, ctx.newSucceededFuture())
       case Success(true) =>
         body = null
         while !backlog.isEmpty && (body == null || !body.nn.fullyReceived) do dispatch(ctx, backlog.poll())

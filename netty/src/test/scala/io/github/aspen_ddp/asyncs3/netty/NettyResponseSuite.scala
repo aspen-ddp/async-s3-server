@@ -20,8 +20,7 @@ class NettyResponseSuite extends AnyFunSuite:
     try f(server)
     finally server.close()
 
-  /** A response body of `total` pseudo-random bytes in fresh buffers of `chunk` bytes, recording what it hands out.
-    */
+  /** A response body of `total` pseudo-random bytes in fresh buffers of `chunk` bytes, recording what it hands out. */
   private final class Generated(total: Long, chunk: Int = 65536) extends ByteStream:
     private val rnd = new java.util.Random(7)
     private val crc = new CRC32
@@ -118,6 +117,32 @@ class NettyResponseSuite extends AnyFunSuite:
         val (n, crc) = readCounted(c, head)
         assert(n == total)
         assert(crc == body.crcValue)
+
+  test("a slow first body read does not hold back the status and headers"):
+    val released = new AtomicBoolean
+    val body = new ByteStream:
+      private var reads = 0
+      def read(): Future[Option[ByteBuffer]] = synchronized:
+        reads += 1
+        if reads == 1 then
+          Future:
+            Thread.sleep(500)
+            released.set(true)
+            Some(ByteBuffer.wrap("late".getBytes(UTF_8)))
+        else Future.successful(None)
+      def cancel(): Unit = ()
+    withServer(_ => Future.successful(HttpResponse(200, Headers.empty, body, Some(4L)))): server =>
+      TestClient.using(server.port): c =>
+        val start = System.nanoTime()
+        c.send("GET /bkt/slow HTTP/1.1\r\nHost: h\r\n\r\n")
+        val head = c.readHead()
+        val elapsedMillis = (System.nanoTime() - start) / 1_000_000
+        assert(head.status == 200)
+        assert(!released.get, "the head arrived only with the body")
+        assert(elapsedMillis < 200, s"the head took $elapsedMillis ms")
+        val out = new java.io.ByteArrayOutputStream()
+        assert(c.readBody(head)((b, off, len) => out.write(b, off, len)) == 4)
+        assert(out.toString(UTF_8) == "late")
 
   test("HEAD keeps Content-Length and sends no body; connection stays usable"):
     val headBody = new Generated(12345)
@@ -240,8 +265,8 @@ class NettyResponseSuite extends AnyFunSuite:
     val handler: HttpHandler = req =>
       req.rawPath match
         case "/known" =>
-          Future.successful(
-            HttpResponse(200, Headers("Transfer-Encoding" -> "chunked", "Content-Length" -> "3"), text("hello"), Some(5)))
+          val conflicting = Headers("Transfer-Encoding" -> "chunked", "Content-Length" -> "3")
+          Future.successful(HttpResponse(200, conflicting, text("hello"), Some(5)))
         case _ =>
           Future.successful(HttpResponse(200, Headers("Content-Length" -> "999"), text("world"), None))
     withServer(handler): server =>

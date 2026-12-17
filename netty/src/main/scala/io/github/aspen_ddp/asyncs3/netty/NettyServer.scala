@@ -29,12 +29,13 @@ import scala.concurrent.duration.*
   *  - `writeTimeout`: a response whose queued bytes make no flush progress (not even a partial write of a large
   *    buffer) for this long is abandoned: its body is cancelled and the connection closed.
   *
-  * Lingering close: when the connection closes after a response while request bytes may still be unread (a
-  * response sent before the body was fully received, or a `400`/`408`/`414`/`417`/`431` rejection), the output is
-  * shut down once the response is flushed and input is read and discarded until EOF, `lingerBytes` discarded, or
-  * `lingerTimeout` elapsed since the response was written, whichever is first; then the connection is closed.
-  * `lingerTimeout` also caps how long such a connection lives if the client never reads the response. `lingerBytes`
-  * counts from the shutdown: bytes the decoder skips before a rejection is flushed are bounded only by
+  * Lingering close: whenever the connection closes after a response (one sent before the body was fully received, a
+  * `400`/`408`/`414`/`417`/`431` rejection, `Connection: close`, or a body ended by the close), request bytes may
+  * still be unread (the rest of a body, or pipelined requests), so the output is shut down once the response is
+  * flushed and input is read and discarded until EOF (a client that is done closes on the FIN), `lingerBytes`
+  * discarded, or `lingerTimeout` elapsed since the response was written, whichever is first; then the connection
+  * is closed. `lingerTimeout` also caps how long such a connection lives if the client never reads the response.
+  * `lingerBytes` counts from the shutdown: bytes the decoder skips before a rejection is flushed are bounded only by
   * `lingerTimeout`.
   */
 final case class NettyServerConfig(
@@ -100,7 +101,8 @@ final class NettyServer private (channel: Channel, groups: Seq[EventLoopGroup]):
 object NettyServer:
 
   /** Binds synchronously and starts serving; handler code runs on the given `ExecutionContext`. */
-  def start(handler: HttpHandler, config: NettyServerConfig = NettyServerConfig())(using ExecutionContext): NettyServer =
+  def start(handler: HttpHandler, config: NettyServerConfig = NettyServerConfig())(using
+    ExecutionContext): NettyServer =
     val factory = NioIoHandler.newFactory()
     val boss = new MultiThreadIoEventLoopGroup(1, factory)
     val workers = new MultiThreadIoEventLoopGroup(config.ioThreads, factory)

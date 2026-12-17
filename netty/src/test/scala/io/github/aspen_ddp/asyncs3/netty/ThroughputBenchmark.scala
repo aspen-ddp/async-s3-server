@@ -72,5 +72,6 @@ object ThroughputBenchmark:
       try
         run(server.port, upload, math.min(total, 256L << 20))
         val rs = (1 to runs).map(_ => run(server.port, upload, total))
-        println(f"${size / 1024}%7d KiB ${if upload then "upload" else "download"}%9s ${rs.map(_._1).sum / runs}%10.0f ${rs.map(_._2).sum / runs}%8.2f")
+        val dir = if upload then "upload" else "download"
+        println(f"${size / 1024}%7d KiB $dir%9s ${rs.map(_._1).sum / runs}%10.0f ${rs.map(_._2).sum / runs}%8.2f")
       finally server.close()

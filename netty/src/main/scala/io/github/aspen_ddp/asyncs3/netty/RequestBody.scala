@@ -24,13 +24,18 @@ import scala.concurrent.{Future, Promise}
   * it then). A handler that answers without reading never invites the upload.
   *
   * While a `read()` is pending on the socket, the `bodyRead` timer runs, restarted by every channel read that does
-  * not satisfy it. When it expires the read, and every later one, fails with `StreamAborted("body read timed out")`;
-  * the connection is then closed once the response is done (the body was not fully received, so the response says
-  * `Connection: close`). A response already under way is not cut short; `writeTimeout` bounds it if it stalls. A
-  * handler that is slow to call `read()` is not timed.
+  * not satisfy it. A `read()` made during a channel read (`inChannelRead`, as with a same-thread `ExecutionContext`)
+  * may still be satisfied by the rest of that read's content, so it is not pending on the socket yet: `readComplete`
+  * arms the timer and asks for more if it is still waiting then. When the timer expires the read, and every later
+  * one, fails with `StreamAborted("body read timed out")`; the connection is then closed once the response is done
+  * (the body was not fully received, so the response says `Connection: close`). A response already under way is not
+  * cut short; `writeTimeout` bounds it if it stalls. A handler that is slow to call `read()` is not timed.
   */
-private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinue: Boolean, timers: ConnectionTimers)
-    extends ByteStream:
+private[netty] final class RequestBody(
+  ctx: ChannelHandlerContext,
+  expectContinue: Boolean,
+  timers: ConnectionTimers,
+  inChannelRead: () => Boolean) extends ByteStream:
 
   private val queue = new ArrayDeque[ByteBuffer]
   private var lastReceived = false
@@ -103,9 +108,10 @@ private[netty] final class RequestBody(ctx: ChannelHandlerContext, expectContinu
       p.success(None)
     else
       pending = p
-      timers.bodyRead.start(timedOut())
       if firstRead then sendContinue()
-      ctx.read()
+      if !inChannelRead() then
+        timers.bodyRead.start(timedOut())
+        ctx.read()
 
   /** Writes `100 Continue`; a failed write closes the connection, which fails the pending read. */
   private def sendContinue(): Unit =

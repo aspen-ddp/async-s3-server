@@ -26,9 +26,13 @@ import scala.util.{Failure, Success, Try}
   * the next `read()` is issued at once if the channel is still writable, else when it becomes writable again (queued
   * bytes back under the low water mark). Reading the body thus overlaps with sending what it yielded, and a slow
   * client stops the body from being read once the high water mark is passed. The response completes when the write
-  * of its last content completes; any failed write fails it. A body that yields more
-  * or fewer bytes than a known `contentLength` fails the write (the caller closes the connection); the excess is
-  * never sent. If the channel closes first, the body is cancelled.
+  * of its last content completes; any failed write fails it. A body that yields more or fewer bytes than a known
+  * `contentLength` fails the write (the caller closes the connection); the excess is never sent. If the channel
+  * closes first, the body is cancelled.
+  *
+  * The head is written unflushed, so it normally goes out together with the first body buffer. If the body's first
+  * `read()` is not already complete when it returns, the head is flushed at once instead, so a slow backend does not
+  * hold back the status and headers.
   *
   * Just before the head is written, on the event loop, `prepare` may adjust its headers (the connection-management
   * ones) and decides whether the connection can serve another request afterwards; the write completes with that
@@ -37,10 +41,11 @@ import scala.util.{Failure, Success, Try}
   *
   * While response bytes are queued and waiting to be flushed (a write not yet complete, or the channel unwritable),
   * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: more
-  * writes completed (a whole message flushed), or more of the message at the head of the queue written (a partial
-  * flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled and the
-  * connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's `read()`
-  * with nothing queued is not timed.
+  * writes completed (a whole message flushed), a different entry at the head of the outbound queue (one message can
+  * be several entries, such as a chunk's size line, data and CRLF), or more of the same head entry written (a
+  * partial flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled
+  * and the connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's
+  * `read()` with nothing queued is not timed. A write that completes at once never arms the timer.
   *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
@@ -101,6 +106,22 @@ private[netty] object ResponseWriter:
           headers.set(HttpHeaderNames.TRANSFER_ENCODING, HttpHeaderValues.CHUNKED)
     h
 
+  /** A snapshot of how far flushing has got: writes completed so far, the message at the head of the outbound queue
+    * (compared by identity), and bytes written of it (grows with each partial flush).
+    */
+  private final case class FlushState(completed: Long, head: AnyRef | Null, headProgress: Long):
+
+    /** True if anything was flushed since `earlier`. New writes join the tail of the queue, so the head changes only
+      * once the old head is written out. Entries queued together are distinct objects, but a pooled buffer, once
+      * flushed and released, can come back as a later entry: it can reach the head again only after everything
+      * queued behind it has gone too, including the incomplete write that kept the timer armed, so `completed`
+      * moved. An empty queue at `earlier` is no progress by itself: whatever is queued now arrived later.
+      */
+    def progressSince(earlier: FlushState): Boolean =
+      completed > earlier.completed ||
+        (earlier.head != null && !(head eq earlier.head)) ||
+        ((head eq earlier.head) && headProgress > earlier.headProgress)
+
   private final class Writer(
     ctx: ChannelHandlerContext,
     bodiless: Boolean,
@@ -118,6 +139,7 @@ private[netty] object ResponseWriter:
     private var done = false
     @volatile private var committed = false // read by abort() off the event loop
     private var keepAlive = false
+    private var headUnflushed = true // until the first pull: the head waits to go out with the first body buffer
     private val onClose: ChannelFutureListener = _ => finish(Failure(new StreamAborted("Connection closed")))
 
     def result: Future[Boolean] = promise.future
@@ -151,6 +173,10 @@ private[netty] object ResponseWriter:
       val f =
         try body.read()
         catch case NonFatal(e) => Future.failed(e)
+      if headUnflushed then
+        headUnflushed = false
+        // A body that is not ready yet must not hold back the status and headers.
+        if !f.isCompleted then ctx.flush()
       f.onComplete: r =>
         try ctx.executor().execute(() => if !done then received(r))
         catch case e: RejectedExecutionException => abort(new StreamAborted("Connection closed", e))
@@ -178,21 +204,26 @@ private[netty] object ResponseWriter:
                 updateWriteTimer()
 
     /** Writes and flushes `msg`, then runs `next` on the event loop once the write succeeds; fails the response if
-      * it does not.
+      * it does not. The write timer is armed only if the write did not complete at once.
       */
     private def writeThen(msg: AnyRef)(next: => Unit): Unit =
       val f = ctx.writeAndFlush(msg)
-      inFlight += 1
-      updateWriteTimer()
-      f.addListener((f: ChannelFuture) => // runs at once if the write already completed
-        inFlight -= 1
-        if done then ()
-        else if f.isSuccess then
-          completedWrites += 1
-          updateWriteTimer()
-          guarded(next)
-        else if f.isCancelled then finish(Failure(new StreamAborted("Write cancelled")))
-        else finish(Failure(f.cause())))
+      if f.isDone then written(f)(next)
+      else
+        inFlight += 1
+        updateWriteTimer()
+        f.addListener: (f: ChannelFuture) =>
+          inFlight -= 1
+          written(f)(next)
+
+    private def written(f: ChannelFuture)(next: => Unit): Unit =
+      if done then ()
+      else if f.isSuccess then
+        completedWrites += 1
+        updateWriteTimer()
+        guarded(next)
+      else if f.isCancelled then finish(Failure(new StreamAborted("Write cancelled")))
+      else finish(Failure(f.cause()))
 
     /** Keeps the write timer running exactly while a write is incomplete or the channel is unwritable. */
     private def updateWriteTimer(): Unit =
@@ -202,23 +233,19 @@ private[netty] object ResponseWriter:
           timers.write.start(writeTimerExpired(armedAt))
       else timers.write.cancel()
 
-    private def writeTimerExpired(armedAt: (Long, Long)): Unit =
+    private def writeTimerExpired(armedAt: FlushState): Unit =
       if !done then
         val now = flushState
-        val (completedThen, writtenThen) = armedAt
-        val (completedNow, writtenNow) = now
-        if completedNow > completedThen || writtenNow > writtenThen then timers.write.start(writeTimerExpired(now))
+        if now.progressSince(armedAt) then timers.write.start(writeTimerExpired(now))
         else
           // The failed write makes ConnectionHandler close the connection at once.
           System.err.println(s"Response write timed out on connection ${ctx.channel().remoteAddress()}")
           finish(Failure(new StreamAborted("response write timed out")))
 
-    /** Writes completed so far, and bytes written of the message at the head of the queue (grows with each partial
-      * flush). Progress is a higher first value, or the same first value and a higher second one.
-      */
-    private def flushState: (Long, Long) =
+    private def flushState: FlushState =
       val b = ctx.channel().unsafe().outboundBuffer()
-      (completedWrites, if b == null then 0L else b.currentProgress())
+      if b == null then FlushState(completedWrites, null, 0L)
+      else FlushState(completedWrites, b.current(), b.currentProgress())
 
     /** Runs `f` on the event loop, failing the write if it throws, since Netty would only log the exception. */
     private def guarded(f: => Unit): Unit =

@@ -5,12 +5,13 @@ import java.net.{InetSocketAddress, Socket}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 
 /** Raw-socket HTTP/1.1 client for tests: sends bytes as given and parses responses by hand, so tests see exactly
-  * what is on the wire.
+  * what is on the wire. A positive `receiveBufferSize` is set on the socket before it connects.
   */
-final class TestClient(port: Int, timeoutMillis: Int = 30000):
+final class TestClient(port: Int, timeoutMillis: Int = 30000, receiveBufferSize: Int = 0):
   import TestClient.*
 
   val socket: Socket = new Socket()
+  if receiveBufferSize > 0 then socket.setReceiveBufferSize(receiveBufferSize)
   socket.connect(new InetSocketAddress("127.0.0.1", port), timeoutMillis)
   socket.setSoTimeout(timeoutMillis)
 
