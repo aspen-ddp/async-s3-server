@@ -130,6 +130,20 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(status == 400 && field(doc, "Code").contains("InvalidArgument"), query)
       assert(field(doc, "ArgumentName").contains(argument), query)
 
+  test("allow-unordered=true with a delimiter is InvalidArgument, as rgw answers; without one it lists as usual"):
+    val h = handler()
+    put(h, "a/1"); put(h, "b")
+    for query <- Seq("allow-unordered=true&delimiter=/", "allow-unordered=TRUE&delimiter=/",
+        "list-type=2&allow-unordered=true&delimiter=/") do
+      val (status, doc) = list(h, query)
+      assert(status == 400 && field(doc, "Code").contains("InvalidArgument"), query)
+      assert(field(doc, "ArgumentName").contains("allow-unordered"), query)
+    for query <- Seq("allow-unordered=true", "allow-unordered=true&delimiter=", "allow-unordered=false&delimiter=/",
+        "allow-unordered=yes&delimiter=/", "list-type=2&allow-unordered=true") do
+      val (status, doc) = list(h, query)
+      assert(status == 200, query)
+      assert(keysOf(doc).nonEmpty, query)
+
   test("max-keys over 1000 is clamped, 0 lists nothing, empty is the default"):
     val h = handler()
     put(h, "a")

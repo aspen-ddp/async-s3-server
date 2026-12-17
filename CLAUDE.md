@@ -164,8 +164,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
     `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped
-    value), `encoding-type` (`url` in any case, else `InvalidArgument`). Ignored: `allow-unordered`, `fetch-owner`
-    in V1, `x-amz-optional-object-attributes`
+    value), `encoding-type` (`url` in any case, else `InvalidArgument`), rgw's `allow-unordered` (`true` in any
+    case with a non-empty delimiter → `InvalidArgument`, ArgumentName `allow-unordered`; otherwise accepted, and
+    listings stay ordered). Ignored: `fetch-owner` in V1, `x-amz-optional-object-attributes`
   - V1: `after` = `marker`; `Marker` always echoed (`""`); `NextMarker` whenever truncated (rgw; AWS only with a
     delimiter). `Owner` always
   - V2: the continuation token is unpadded URL-safe Base64 of the last key or common prefix returned; a present

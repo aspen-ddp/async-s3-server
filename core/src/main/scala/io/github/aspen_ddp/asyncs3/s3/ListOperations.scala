@@ -29,7 +29,19 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     for
       maxKeys <- parseCount("max-keys", q.get("max-keys"))
       urlEncoded <- parseEncodingType(q.get("encoding-type"))
-    yield Common(q.get("prefix").getOrElse(""), q.get("delimiter").filter(_.nonEmpty), maxKeys, urlEncoded)
+      delimiter = q.get("delimiter").filter(_.nonEmpty)
+      _ <- checkUnordered(q.get("allow-unordered"), delimiter)
+    yield Common(q.get("prefix").getOrElse(""), delimiter, maxKeys, urlEncoded)
+
+  /** rgw's `allow-unordered`: `true` in any case asks for keys in any order, which cannot be grouped by a delimiter,
+    * so with one it is `InvalidArgument`; any other value is false. Listings stay ordered either way.
+    */
+  private def checkUnordered(value: Option[String], delimiter: Option[String]): Either[S3Error, Unit] =
+    value match
+      case Some(v) if v.equalsIgnoreCase("true") && delimiter.isDefined =>
+        Left(S3Error.InvalidArgument("allow-unordered cannot be used with a delimiter",
+          Some("allow-unordered" -> v)))
+      case _ => Right(())
 
   private def fetch(request: S3Request, c: Common, after: Option[String]): Future[ListObjectsResult] =
     backend.listObjects(ListObjectsRequest(bucketName(request), c.prefix, c.delimiter, after, c.maxKeys))

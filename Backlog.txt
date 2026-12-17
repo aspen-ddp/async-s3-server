@@ -12,7 +12,7 @@ Follow-ups from L6 (2026-12-16)
 - `If-Modified-Since` / `If-Unmodified-Since` accept RFC 1123 dates only (not RFC 850 or asctime)
 
 Follow-ups from L7 (2026-12-16)
-- Listing ignores rgw's `allow-unordered` and `x-amz-optional-object-attributes` (RestoreStatus)
+- Listing ignores `x-amz-optional-object-attributes` (RestoreStatus)
 - Unencoded listings of keys with characters below U+0020 are not well-formed XML 1.0 (`&#xH;`), as in S3
 
 Follow-ups from L8 (2026-12-16)
@@ -35,4 +35,3 @@ Follow-ups from L11 (2026-12-17): s3-tests failures triaged and kept as they are
 - DeleteObject refuses `x-amz-if-match-last-modified-time` and `x-amz-if-match-size` as NotImplemented, like
   `If-Match`; conditional delete is Phase 2 (test_delete_object_if_match_last_modified_time,
   test_delete_object_if_match_size)
-- Still open from above: `allow-unordered` (test_bucket_list_unordered)
