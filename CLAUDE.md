@@ -16,7 +16,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
-| `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; depends on `core`           |
+| `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
 | `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoeba-s3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
@@ -308,4 +308,19 @@ sbt test          # all modules
 sbt core/test     # core only
 sbt netty/test    # netty only
 sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test and staged)
+scripts/smoke/aws-cli.sh   # also boto3.sh, rclone.sh, restic.sh: real clients against StandaloneServer (77 = tool missing)
+scripts/s3-tests/run.sh    # ceph/s3-tests vs scripts/s3-tests/phase1-pass-list.txt (exit 1 = a listed test regressed)
+python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report
 ```
+
+## External validation (scripts/)
+
+- `scripts/lib/standalone.sh` starts `StandaloneServer` on a free port (`standalone_start`, which sets `S3_PORT` and
+  `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories: scripts that source
+  it must not set their own EXIT trap
+- s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
+  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only
+- The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its access key, because owner identity
+  here is the access key id; `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
+  reads back as an empty constraint)
+- The pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

@@ -42,3 +42,36 @@ The tests never block a thread: each is a `Future` run on the suite's own `Execu
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
 than hanging the build when its body's future, or `settle()`'s, never completes. (A backend that blocks the test
 thread itself cannot be rescued that way.)
+
+## Running against real clients
+
+The `netty` module includes a standalone server over the in-memory backend, for trying clients against. Its data
+lives in memory and is lost when it exits:
+
+```
+sbt "netty/runMain io.github.aspen_ddp.asyncs3.netty.StandaloneServer --port 9000 --key AKID:SECRET"
+```
+
+It prints `listening on 127.0.0.1:9000` once ready. `--key ACCESS:SECRET` may be repeated; `--host` and `--region`
+(default `us-east-1`) are optional. Requests are path-style and signed with SigV4.
+
+Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing
+operations, and stop the server however they end. Each prints `PASS <client>`; the rclone and restic scripts print
+`SKIP` and exit 77 when the tool is not installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the
+boto3 one runs in a `uv` environment.
+
+```
+scripts/smoke/aws-cli.sh
+scripts/smoke/boto3.sh
+scripts/smoke/rclone.sh
+scripts/smoke/restic.sh
+```
+
+`scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from
+[ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
+(or `S3TESTS_DIR`). It writes `target/s3-tests/junit.xml` and compares it with
+`scripts/s3-tests/phase1-pass-list.txt`: it fails only if a listed test did not pass, and names the tests that pass
+but are not listed yet. Run `scripts/s3-tests/report.py --update` to add them. As of 2026-12-17, 223 of 998
+tests pass (22.3%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
+encryption, CopyObject, POST uploads, SigV2, presigned URLs); the Phase 1 causes are listed in `Backlog.txt`.
+Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`.
