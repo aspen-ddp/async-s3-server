@@ -10,7 +10,11 @@ import java.util.concurrent.ThreadLocalRandom
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
-final case class S3Config(region: String = "us-east-1")
+/** `region`: the one region served. `publicEndpoint`: the scheme and authority clients reach the server at (e.g.
+  * `https://s3.example.com`, behind a TLS proxy), for URLs in responses (CompleteMultipartUpload's `Location`);
+  * without it, `http://` and the request's `Host`.
+  */
+final case class S3Config(region: String = "us-east-1", publicEndpoint: Option[String] = None)
 
 /** Who is asking, for an operation: the request id (`x-amz-request-id`) and the authenticated access key id; and
   * about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else `Content-Length`) and
@@ -37,7 +41,7 @@ class S3Handler(
   private val objects = ObjectOperations(backend)
   private val lists = ListOperations(backend)
   private val batchDeletes = DeleteObjectsOperation(backend)
-  private val multipart = MultipartOperations(backend)
+  private val multipart = MultipartOperations(backend, config.publicEndpoint)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()

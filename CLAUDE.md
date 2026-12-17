@@ -236,7 +236,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     algorithm → `InvalidRequest`)
   - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
     returned (rgw), once `x-amz-mp-object-size`, the checksum and the checksum type agree with it
-    (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`http://<Host><rawPath>`), `Bucket`, `Key`,
+    (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + rawPath, else `http://<Host><rawPath>`), `Bucket`, `Key`,
     quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
   - ListParts (`GET ?uploadId=`): `max-parts` as `max-keys` (`ListOperations.parseCount`, ArgumentName

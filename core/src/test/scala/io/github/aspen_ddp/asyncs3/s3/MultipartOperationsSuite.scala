@@ -18,10 +18,10 @@ import scala.concurrent.duration.*
 class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   /** A handler over an in-memory backend holding bucket `bkt1`, and that backend. */
-  private def setup(): (S3Handler, InMemoryBackend) =
+  private def setup(config: S3Config = S3Config()): (S3Handler, InMemoryBackend) =
     val backend = InMemoryBackend(clock)
     Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
-    (new S3Handler(S3Config(), provider, backend, clock), backend)
+    (new S3Handler(config, provider, backend, clock), backend)
 
   private def handler(): S3Handler = setup()._1
 
@@ -188,6 +188,12 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(r.status == 200, new String(body, UTF_8))
       n -> r.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
     (id, etags)
+
+  test("Location uses S3Config.publicEndpoint when set, in place of http:// and the Host header"):
+    val h = setup(S3Config(publicEndpoint = Some("https://s3.public.example:8443/")))._1
+    val (id, parts) = twoParts(h)
+    val doc = ok(complete(h, "k", id, parts))
+    assert(TestXml.child(doc, "Location").contains("https://s3.public.example:8443/bkt1/k"))
 
   test("CompleteMultipartUpload makes the object"):
     val h = handler()

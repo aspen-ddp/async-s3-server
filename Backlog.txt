@@ -17,7 +17,6 @@ Follow-ups from L8 (2026-12-16)
 Follow-ups from L9 (2026-12-16)
 - UploadPartCopy (`x-amz-copy-source` with `uploadId`) is NotImplemented until Phase 2, with CopyObject
 - `x-amz-checksum-type` on UploadPart is ignored (the upload's type, set at Create, decides)
-- `Location` in CompleteMultipartUploadResult always says `http://` (the server does not know the client's scheme)
 
 Follow-ups from L11 (2026-12-17): s3-tests failures triaged and kept as they are
 - Non-ASCII user metadata: the server follows AWS (RFC 2047 decoded on the way in, `=?UTF-8?B?...?=` on the way

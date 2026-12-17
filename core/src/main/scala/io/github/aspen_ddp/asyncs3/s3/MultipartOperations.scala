@@ -12,7 +12,7 @@ import scala.concurrent.{ExecutionContext, Future}
 /** The multipart upload operations: CreateMultipartUpload, UploadPart, CompleteMultipartUpload,
   * AbortMultipartUpload, ListParts and ListMultipartUploads.
   */
-final class MultipartOperations(backend: StorageBackend)(using ExecutionContext):
+final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[String] = None)(using ExecutionContext):
   import MultipartOperations.*
 
   private def objectOf(request: S3Request): (String, String) = request.resource match
@@ -93,7 +93,8 @@ final class MultipartOperations(backend: StorageBackend)(using ExecutionContext)
     yield
       val w = XmlWriter()
       w.open("CompleteMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
-      w.leaf("Location", "http://" + headers.get("Host").getOrElse("") + request.http.rawPath)
+      val base = publicEndpoint.map(_.stripSuffix("/")).getOrElse("http://" + headers.get("Host").getOrElse(""))
+      w.leaf("Location", base + request.http.rawPath)
       w.leaf("Bucket", bucket).leaf("Key", key).leaf("ETag", "\"" + info.etag + "\"")
       for c <- info.checksum do
         val value = c.checksumType match
