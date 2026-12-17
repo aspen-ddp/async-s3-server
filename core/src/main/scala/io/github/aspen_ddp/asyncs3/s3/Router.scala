@@ -31,7 +31,7 @@ enum Resource:
 
 /** The Phase 1 operations, named as S3's API actions. */
 enum Operation:
-  case ListBuckets, GetBucketLocation, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
+  case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts
 
@@ -93,7 +93,9 @@ object Router:
         if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType))
 
       case _: Resource.Bucket =>
-        unsupported(BucketSubresources).toLeft(()).flatMap: _ =>
+        // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
+        if method == "GET" && q.contains("versioning") then Right(GetBucketVersioning)
+        else unsupported(BucketSubresources).toLeft(()).flatMap: _ =>
           method match
             case "GET" if q.contains("location") => Right(GetBucketLocation)
             case "GET" if q.contains("uploads") => Right(ListMultipartUploads)

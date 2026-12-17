@@ -9,8 +9,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
-/** The bucket operations: CreateBucket, DeleteBucket, HeadBucket, ListBuckets and GetBucketLocation. Phase 1:
-  * the owner is the requester's access key id.
+/** The bucket operations: CreateBucket, DeleteBucket, HeadBucket, ListBuckets, GetBucketLocation and
+  * GetBucketVersioning. Phase 1: the owner is the requester's access key id.
   */
 final class BucketOperations(config: S3Config, backend: StorageBackend)(using ExecutionContext):
   import BucketOperations.*
@@ -86,6 +86,15 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
       // S3 answers us-east-1 with an empty constraint.
       if config.region == "us-east-1" then w.empty("LocationConstraint", ns)
       else w.open("LocationConstraint", ns).text(config.region).close()
+      S3Handler.xmlResponse(200, w.toBytes)
+
+  /** Buckets are never versioned in Phase 1: an empty `VersioningConfiguration`, as S3 answers for a bucket whose
+    * versioning was never enabled.
+    */
+  def getBucketVersioning(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
+      val w = XmlWriter()
+      w.empty("VersioningConfiguration", "xmlns" -> XmlWriter.S3Namespace)
       S3Handler.xmlResponse(200, w.toBytes)
 
 object BucketOperations:

@@ -96,11 +96,12 @@ class RouterSuite extends AnyFunSuite:
   test("unimplemented subresources and features are NotImplemented"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")
     val cases = Seq(
-      route("GET", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
+      route("PUT", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
       route("DELETE", "/b", "lifecycle"), route("GET", "/b/k", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"), route("PUT", "/b/k", "", copy))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
-    assert(route("GET", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
+    assert(route("PUT", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
+    assert(route("GET", "/b", "versioning").map(_.operation) == Right(Operation.GetBucketVersioning))
     assert(route("PUT", "/b/k", "", copy).left.toOption.get.getMessage.contains("CopyObject"))
     val partCopy = route("PUT", "/b/k", "partNumber=1&uploadId=u", copy)
     assert(partCopy.left.toOption.get.getMessage.contains("UploadPartCopy"))

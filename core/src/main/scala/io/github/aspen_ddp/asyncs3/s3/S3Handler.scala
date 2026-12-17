@@ -76,6 +76,7 @@ class S3Handler(
       case Operation.HeadBucket => buckets.headBucket(request, context)
       case Operation.ListBuckets => buckets.listBuckets(request, context)
       case Operation.GetBucketLocation => buckets.getBucketLocation(request, context)
+      case Operation.GetBucketVersioning => buckets.getBucketVersioning(request, context)
       case Operation.ListObjects => lists.listObjects(request, context)
       case Operation.ListObjectsV2 => lists.listObjectsV2(request, context)
       case Operation.PutObject => objects.putObject(request, context)

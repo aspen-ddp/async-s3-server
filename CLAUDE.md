@@ -127,7 +127,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `200` in `us-east-1`, else `409 BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
-    with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`)
+    with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`); GetBucketVersioning (`GET ?versioning`, routed before the NotImplemented subresources) needs the bucket and answers an empty `VersioningConfiguration` (PutBucketVersioning stays NotImplemented)
   - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the access key id, `CreationDate`
     `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; pagination parameters ignored
 - Objects (`ObjectOperations`; owner = the requester's access key id):

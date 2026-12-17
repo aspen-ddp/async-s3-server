@@ -206,6 +206,17 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(loc.status == 404)
     assert(code(locBody).contains("NoSuchBucket"))
 
+  test("GetBucketVersioning: an unversioned bucket has an empty VersioningConfiguration; a missing one is 404"):
+    val h = handler()
+    create(h, "bkt1")
+    val (ok, body) = run(h, "GET", "/bkt1", "versioning")
+    assert(ok.status == 200)
+    val doc = TestXml.parse(body)
+    assert(doc.getLocalName == "VersioningConfiguration" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    assert(doc.getChildNodes.getLength == 0)
+    val (missing, missingBody) = run(h, "GET", "/nobkt", "versioning")
+    assert(missing.status == 404 && code(missingBody).contains("NoSuchBucket"))
+
   test("ListBuckets lists the requester's buckets by name with owner and creation date"):
     val h = handler()
     create(h, "bkt3")
