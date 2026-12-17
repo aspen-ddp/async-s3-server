@@ -139,7 +139,7 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     val (_, empty) = list(h, "max-keys=")
     assert(field(empty, "MaxKeys").contains("1000") && keysOf(empty) == Vector("a"))
 
-  test("encoding-type=url percent-encodes keys, prefixes, delimiter and markers"):
+  test("encoding-type=url percent-encodes keys, prefixes (V2's own too, not V1's), delimiter and markers"):
     val h = handler()
     Seq("foo%2B1/bar", "foo/bar/xyzzy", "quux%20ab/thud", "asdf%2Bb", "%C3%A9").foreach(put(h, _))
     for v2 <- Seq("", "list-type=2&") do
@@ -148,7 +148,10 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(keysOf(doc) == Vector("asdf%2Bb", "%C3%A9"))
       assert(prefixesOf(doc) == Vector("foo%2B1/", "foo/", "quux%20ab/"))
     val (_, v1) = list(h, "prefix=a%20b&marker=x%2By&delimiter=%2B&encoding-type=url")
-    assert(field(v1, "Prefix").contains("a%20b") && field(v1, "Marker").contains("x%2By"))
+    // V1's own Prefix is sent as given, as rgw does and botocore expects (it decodes Prefix only in V2).
+    assert(field(v1, "Prefix").contains("a b") && field(v1, "Marker").contains("x%2By"))
+    val (_, v2p) = list(h, "list-type=2&prefix=a%20b&encoding-type=url")
+    assert(field(v2p, "Prefix").contains("a%20b"))
     assert(field(v1, "Delimiter").contains("%2B"))
     val (_, v1n) = list(h, "max-keys=1&encoding-type=url")
     assert(field(v1n, "NextMarker").contains("asdf%2Bb"))

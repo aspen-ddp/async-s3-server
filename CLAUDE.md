@@ -173,8 +173,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - Contents: `Key`, `LastModified` (`yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`), quoted `ETag`, `Size`, `StorageClass`
     `STANDARD`, `Owner` (ID and DisplayName = the object's owner), and `ChecksumAlgorithm`/`ChecksumType` when the
     object has a checksum
-  - `encoding-type=url` percent-encodes (`SigV4.uriEncode`, `/` kept) `Key`, `Prefix`, `Delimiter`,
-    `CommonPrefixes/Prefix`, and V1's `Marker`/`NextMarker` or V2's `StartAfter`; tokens are already URL-safe.
+  - `encoding-type=url` percent-encodes (`SigV4.uriEncode`, `/` kept) `Key`, V2's own `Prefix` (V1's is sent as
+    given, as rgw does and botocore expects), `Delimiter`, `CommonPrefixes/Prefix`, and V1's `Marker`/`NextMarker`
+    or V2's `StartAfter`; tokens are already URL-safe.
     Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
 - DeleteObjects (`DeleteObjectsOperation`, `POST /<bucket>?delete`):
   - The bucket is checked first (`headBucket`, as rgw): a missing one is `NoSuchBucket` whatever the body

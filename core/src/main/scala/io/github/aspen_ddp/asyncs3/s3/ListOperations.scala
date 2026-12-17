@@ -44,7 +44,8 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           val w = Writer(c.urlEncoded)
           w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Name", bucketName(request))
-          w.encoded("Prefix", c.prefix)
+          // V1's own Prefix is never url-encoded (as in rgw; botocore decodes it only in V2).
+          w.leaf("Prefix", c.prefix)
           w.encoded("Marker", marker)
           w.leaf("MaxKeys", c.maxKeys.toString)
           header(w, c)
