@@ -10,7 +10,8 @@ import scala.concurrent.duration.FiniteDuration
   * Each [[ConnectionTimers.Timer]] guards one phase: `start` (re)arms it for that phase, `cancel` ends the phase.
   * A timer that fires after its phase ended (a task cancelled too late to stop it from running, or a phase restarted
   * in between) is ignored: each arming has its own generation, and only the latest one's expiry runs. Once
-  * [[stopAll]] is called, as the connection starts closing, every timer is cancelled and none can be armed again.
+  * [[stopAll]] is called, as the connection starts closing, every timer but `linger` is cancelled and none can be
+  * armed again. `linger` bounds the close itself, so it is armed only once closing has begun and `stopAll` spares it.
   */
 private[netty] final class ConnectionTimers(ctx: ChannelHandlerContext, config: NettyServerConfig):
   private var stopped = false
@@ -27,14 +28,17 @@ private[netty] final class ConnectionTimers(ctx: ChannelHandlerContext, config: 
   /** Response bytes are queued and waiting to be flushed. */
   val write: Timer = new Timer(config.writeTimeout)
 
+  /** From a closing response's write until the connection closes: caps lingering for unread request bytes. */
+  val linger: Timer = new Timer(config.lingerTimeout, stoppable = false)
+
   private val all = Seq(idle, header, bodyRead, write)
 
-  /** Cancels every timer for good: the connection is closing. */
+  /** Cancels every timer but `linger` for good: the connection is closing. */
   def stopAll(): Unit =
     stopped = true
     all.foreach(_.cancel())
 
-  final class Timer(timeout: FiniteDuration):
+  final class Timer(timeout: FiniteDuration, stoppable: Boolean = true):
     private var task: java.util.concurrent.Future[?] | Null = null
     private var generation = 0L
 
@@ -42,16 +46,17 @@ private[netty] final class ConnectionTimers(ctx: ChannelHandlerContext, config: 
     def active: Boolean = task != null
 
     /** Arms the timer for `timeout` from now, replacing any earlier arming; `onExpiry` runs on the event loop if it
-      * is neither cancelled nor re-armed before then. Does nothing once the timers are stopped.
+      * is neither cancelled nor re-armed before then. Does nothing once the timers are stopped, unless the timer is
+      * not `stoppable`.
       */
     def start(onExpiry: => Unit): Unit =
       cancel()
-      if !stopped then
+      if !halted then
         val armed = generation
         try
           task = ctx.executor().schedule(
             (() =>
-              if armed == generation && !stopped then
+              if armed == generation && !halted then
                 task = null
                 generation += 1
                 onExpiry
@@ -59,6 +64,8 @@ private[netty] final class ConnectionTimers(ctx: ChannelHandlerContext, config: 
             timeout.toNanos,
             TimeUnit.NANOSECONDS)
         catch case _: RejectedExecutionException => () // the event loop has shut down, taking the channel with it
+
+    private def halted: Boolean = stopped && stoppable
 
     /** Disarms the timer; an expiry already on its way is ignored. */
     def cancel(): Unit =

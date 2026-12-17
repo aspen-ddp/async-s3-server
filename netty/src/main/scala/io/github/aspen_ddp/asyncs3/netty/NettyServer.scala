@@ -22,6 +22,12 @@ import scala.concurrent.duration.*
   *    `StreamAborted("body read timed out")`, and the connection is closed once the response is done.
   *  - `writeTimeout`: a response whose queued bytes make no flush progress (not even a partial write of a large
   *    buffer) for this long is abandoned: its body is cancelled and the connection closed.
+  *
+  * Lingering close: when the connection closes after a response while request bytes may still be unread (a
+  * response sent before the body was fully received, or a `400`/`408`/`414`/`417`/`431` rejection), the output is
+  * shut down once the response is flushed and input is read and discarded until EOF, `lingerBytes` discarded, or
+  * `lingerTimeout` elapsed since the response was written, whichever is first; then the connection is closed.
+  * `lingerTimeout` also caps how long such a connection lives if the client never reads the response.
   */
 final case class NettyServerConfig(
   host: String = "127.0.0.1",
@@ -32,7 +38,9 @@ final case class NettyServerConfig(
   idleTimeout: FiniteDuration = 60.seconds,
   headerTimeout: FiniteDuration = 30.seconds,
   bodyReadTimeout: FiniteDuration = 60.seconds,
-  writeTimeout: FiniteDuration = 60.seconds)
+  writeTimeout: FiniteDuration = 60.seconds,
+  lingerTimeout: FiniteDuration = 2.seconds,
+  lingerBytes: Long = 4L * 1024 * 1024)
 
 /** An HTTP/1.1 server running an [[HttpHandler]] on Netty.
   *
@@ -46,7 +54,8 @@ final case class NettyServerConfig(
   *  - Client disconnect (close or socket error) fails a pending body `read()` with `StreamAborted`, and every later
   *    read too.
   *  - A response sent before the request body was fully received carries `Connection: close`; the connection is
-  *    closed after it, and the rest of the body is never read.
+  *    closed after it, lingering (see [[NettyServerConfig]]) so that the client can read the response rather than
+  *    a reset. The rest of the body never reaches the handler.
   *  - A handler whose `Future` fails, or that throws, or that returns a response that cannot be sent (an invalid
   *    header), gets a `500` with an empty body if no response byte was sent yet; otherwise (e.g. its body fails
   *    mid-stream) the connection is closed. Failures are logged to `System.err`.
@@ -57,7 +66,7 @@ final case class NettyServerConfig(
   *  - Responses that never have a body (to HEAD, or 1xx, 204, 304) carry only the handler's own `Content-Length`,
   *    if any; their body is cancelled unread.
   *  - A request line over `maxInitialLineBytes` gets `414`, headers over `maxHeaderBytes` get `431`, any other
-  *    undecodable request `400`, each with `Connection: close`, then the connection is closed.
+  *    undecodable request `400`, each with `Connection: close`, then the connection is closed, lingering.
   *  - A request with both `Transfer-Encoding` and `Content-Length`, or more than one `Content-Length` value (even
   *    equal ones), is undecodable: `400` with `Connection: close`, handler not called. The decoder never strips or
   *    merges framing headers, whatever Netty's system properties say.

@@ -36,7 +36,7 @@ import scala.util.{Failure, Success, Try}
   * the connection's `write` timer runs. Each time it expires it checks for flush progress since it was armed: fewer
   * bytes queued (a whole message flushed), or more of the message at the head of the queue written (a partial
   * flush of a large buffer). With progress it is re-armed; without, the write fails, the body is cancelled and the
-  * connection closed. Time spent waiting for the body's `read()` is not timed.
+  * connection closed (by [[ConnectionHandler]], which owns every close). Time spent waiting for the body's `read()` is not timed.
   *
   * All state is confined to the channel's event loop. [[ConnectionHandler]] must forward
   * `channelWritabilityChanged` to [[ResponseWriter.writabilityChanged]].
@@ -192,9 +192,9 @@ private[netty] object ResponseWriter:
         val (queuedNow, writtenNow) = now
         if queuedNow < queuedThen || writtenNow > writtenThen then timers.write.start(writeTimerExpired(now))
         else
-          System.err.println(s"Response write timed out, closing connection ${ctx.channel().remoteAddress()}")
+          // The failed write makes ConnectionHandler close the connection at once.
+          System.err.println(s"Response write timed out on connection ${ctx.channel().remoteAddress()}")
           finish(Failure(new StreamAborted("response write timed out")))
-          ctx.close()
 
     /** Bytes queued (drops only when a whole message is flushed) and bytes written of the message at the head of the
       * queue (grows with each partial flush).

@@ -89,8 +89,83 @@ class NettyFailureSuite extends AnyFunSuite:
         assert(c.readBody(head)((_, _, _) => ()) == 0)
         assert(c.in.read() == -1)
         writer.join(10000)
+        // The server discards at most lingerBytes (4 MiB) after the response, then closes; it never drains the body.
         val sent = (1L << 20) + written.get
         assert(sent < (32L << 20), s"client managed to send $sent bytes; the server must not drain the body")
+
+  test("client that keeps sending after an early 403 reads it and a clean EOF"):
+    val handler: HttpHandler = _ => Future.successful(HttpResponse(403))
+    withServer(handler): server =>
+      TestClient.using(server.port): c =>
+        c.send(s"PUT /bkt/denied HTTP/1.1\r\nHost: h\r\nContent-Length: ${100L << 20}\r\n\r\n")
+        c.send(new Array[Byte](1 << 20))
+        val statusLine = new String(c.in.readNBytes(12), UTF_8)
+        assert(statusLine == "HTTP/1.1 403")
+        // Sent while the server has already answered and may be closing: it must read and discard them, not reset.
+        c.send(new Array[Byte](2 << 20))
+        readToEnd(c) // throws SocketException ("Connection reset") if the server reset the connection
+
+  test("linger stops after lingerBytes"):
+    val handler: HttpHandler = _ => Future.successful(HttpResponse(403))
+    withServer(handler, NettyServerConfig(lingerBytes = 1L << 20, lingerTimeout = 30.seconds)): server =>
+      TestClient.using(server.port): c =>
+        c.send(s"PUT /bkt/denied HTTP/1.1\r\nHost: h\r\nContent-Length: ${100L << 20}\r\n\r\n")
+        val (writer, written) = backgroundWriter(c, 50L << 20)
+        val head = c.readHead()
+        assert(head.status == 403)
+        writer.join(10000)
+        assert(!writer.isAlive, "the server must close the connection once lingerBytes are discarded")
+        assert(written.get < (16L << 20), s"client managed to send ${written.get} bytes")
+
+  test("linger stops after lingerTimeout"):
+    val handler: HttpHandler = _ => Future.successful(HttpResponse(403))
+    withServer(handler, NettyServerConfig(lingerTimeout = 300.millis)): server =>
+      TestClient.using(server.port): c =>
+        c.send(s"PUT /bkt/denied HTTP/1.1\r\nHost: h\r\nContent-Length: ${100L << 20}\r\n\r\n")
+        c.send(new Array[Byte](1024))
+        val head = c.readHead()
+        assert(head.status == 403)
+        val start = System.nanoTime()
+        val closed =
+          try
+            while (System.nanoTime() - start) < 5_000_000_000L do
+              c.send(new Array[Byte](1024))
+              Thread.sleep(100)
+            false
+          catch case _: IOException => true
+        val elapsedMillis = (System.nanoTime() - start) / 1_000_000
+        assert(closed, "the connection was still open after 5 s")
+        assert(elapsedMillis < 2000, s"closed after $elapsedMillis ms")
+        // A server that closed at once (no linger) makes the trickle fail within ~100-200 ms.
+        assert(elapsedMillis >= 200, s"closed after only $elapsedMillis ms: the server did not linger")
+
+  test("a rejected client that never reads the response is closed within lingerTimeout"):
+    withServer(_ => Future.successful(HttpResponse(200)), NettyServerConfig(lingerTimeout = 300.millis)): server =>
+      TestClient.using(server.port): c =>
+        c.send(s"PUT /x HTTP/1.1\r\nHost: h\r\nExpect: something-else\r\nContent-Length: ${100L << 20}\r\n\r\n")
+        val start = System.nanoTime()
+        val closed =
+          try
+            while (System.nanoTime() - start) < 5_000_000_000L do
+              c.send(new Array[Byte](1024))
+              Thread.sleep(100)
+            false
+          catch case _: IOException => true
+        val elapsedMillis = (System.nanoTime() - start) / 1_000_000
+        assert(closed, "the connection was still open after 5 s")
+        assert(elapsedMillis < 2000, s"closed after $elapsedMillis ms")
+
+  test("bytes the decoder skips after a rejected request count towards lingerBytes"):
+    withServer(_ => Future.successful(HttpResponse(200)), NettyServerConfig(lingerBytes = 1L << 20,
+      lingerTimeout = 30.seconds)): server =>
+      TestClient.using(server.port): c =>
+        c.send("PUT /x HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n")
+        val (writer, written) = backgroundWriter(c, 50L << 20)
+        val head = c.readHead()
+        assert(head.status == 400)
+        writer.join(10000)
+        assert(!writer.isAlive, "the server must close the connection once lingerBytes are discarded")
+        assert(written.get < (16L << 20), s"client managed to send ${written.get} bytes")
 
   test("handler failure gives 500 and the server keeps serving"):
     val handler: HttpHandler = req =>
