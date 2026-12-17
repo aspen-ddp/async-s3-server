@@ -1,0 +1,208 @@
+package io.github.aspen_ddp.asyncs3.storage
+
+import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
+import io.github.aspen_ddp.asyncs3.http.ByteStream
+import io.github.aspen_ddp.asyncs3.s3.S3Error
+import java.time.Instant
+import scala.concurrent.Future
+
+/** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity). */
+final case class BucketInfo(name: String, owner: String, created: Instant)
+
+/** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
+  * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
+  */
+final case class ObjectMetadata(
+  contentType: Option[String] = None,
+  contentEncoding: Option[String] = None,
+  contentDisposition: Option[String] = None,
+  contentLanguage: Option[String] = None,
+  cacheControl: Option[String] = None,
+  expires: Option[String] = None,
+  user: Vector[(String, String)] = Vector.empty)
+
+enum ChecksumType:
+  case FullObject, Composite
+
+/** A stored checksum: Base64 of the digest (for `Composite`, of the digest of the parts' digests, with the
+  * core appending `-N`).
+  */
+final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksumType: ChecksumType = ChecksumType.FullObject)
+
+/** An object's metadata. `etag` has no quotes: 32 lowercase hex digits, or `<hex>-<parts>` for a multipart object.
+  * `partsCount` is set for multipart objects. `versionId` is `None` until versioning (Phase 3).
+  */
+final case class ObjectInfo(
+  key: String,
+  size: Long,
+  etag: String,
+  lastModified: Instant,
+  owner: String,
+  metadata: ObjectMetadata = ObjectMetadata(),
+  checksum: Option[Checksum] = None,
+  partsCount: Option[Int] = None,
+  versionId: Option[String] = None)
+
+/** Bytes `first` to `last` inclusive, within the object (`0 <= first <= last < size`). */
+final case class ByteRange(first: Long, last: Long):
+  def length: Long = last - first + 1
+
+/** A read object: its metadata, the range served (`None`: all of it) and the bytes of that range. */
+final case class ObjectData(info: ObjectInfo, range: Option[ByteRange], body: ByteStream)
+
+/** A condition on the object a write replaces (conditional PUT, Phase 2). */
+enum WritePrecondition:
+  case IfMatch(etag: String)
+  case IfNoneMatch // If-None-Match: *
+
+/** The object a write copies from (CopyObject, Phase 2). */
+final case class CopySource(bucket: String, key: String, versionId: Option[String] = None)
+
+/** A PutObject. The backend reads `body` to its end (`length` bytes; the core has already checked the framing),
+  * then waits for `digests`, which fails if the body did not verify; only then does it commit, with
+  * `etag = digests.md5Hex` and the checksum from `digests`. A failed read or digest commits nothing, and the
+  * previous object (if any) stays. A backend that fails before the end cancels `body`.
+  */
+final case class PutObjectRequest(
+  bucket: String,
+  key: String,
+  length: Long,
+  body: ByteStream,
+  digests: Future[BodyDigests],
+  owner: String,
+  metadata: ObjectMetadata = ObjectMetadata(),
+  precondition: Option[WritePrecondition] = None,
+  source: Option[CopySource] = None)
+
+/** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
+  * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it.
+  */
+final case class GetObjectRequest(
+  bucket: String,
+  key: String,
+  select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None),
+  versionId: Option[String] = None)
+
+final case class HeadObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
+
+final case class DeleteObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
+
+/** What a delete did. Phase 1: always the defaults (S3 answers a delete of a missing key with success). */
+final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Boolean = false)
+
+final case class ObjectIdentifier(key: String, versionId: Option[String] = None)
+
+/** A listing page, for ListObjects V1 and V2 alike (the core maps marker, start-after and continuation tokens
+  * onto `after`). Keys are ordered by their UTF-8 bytes. Only keys starting with `prefix` and greater than `after`
+  * are listed; if `after`, past `prefix`, contains `delimiter`, every key sharing `after` up to and including that
+  * delimiter is skipped too (that group was already returned, as in rgw). With a delimiter, each key whose rest
+  * after `prefix` contains it is listed once as the common prefix `prefix + rest up to and including the
+  * delimiter`. Keys and common prefixes, merged in order, count together towards `maxKeys` (0 to 1000).
+  */
+final case class ListObjectsRequest(
+  bucket: String,
+  prefix: String = "",
+  delimiter: Option[String] = None,
+  after: Option[String] = None,
+  maxKeys: Int = 1000)
+
+/** `nextAfter` is the last key or common prefix returned, set when `truncated`. */
+final case class ListObjectsResult(
+  objects: Vector[ObjectInfo],
+  commonPrefixes: Vector[String],
+  truncated: Boolean,
+  nextAfter: Option[String])
+
+final case class UploadInfo(
+  key: String,
+  uploadId: String,
+  initiated: Instant,
+  owner: String,
+  metadata: ObjectMetadata = ObjectMetadata(),
+  checksumAlgorithm: Option[ChecksumAlgorithm] = None)
+
+final case class CreateUploadRequest(
+  bucket: String,
+  key: String,
+  owner: String,
+  metadata: ObjectMetadata = ObjectMetadata(),
+  checksumAlgorithm: Option[ChecksumAlgorithm] = None)
+
+/** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. A part number already uploaded is
+  * replaced. `partNumber` is 1 to 10000 (checked by the core).
+  */
+final case class UploadPartRequest(
+  bucket: String,
+  key: String,
+  uploadId: String,
+  partNumber: Int,
+  length: Long,
+  body: ByteStream,
+  digests: Future[BodyDigests])
+
+final case class PartInfo(partNumber: Int, etag: String, size: Long, lastModified: Instant, checksum: Option[Checksum] = None)
+
+/** A part as CompleteMultipartUpload names it: number, ETag (quotes removed by the core), optional checksum. */
+final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[String] = None)
+
+/** A CompleteMultipartUpload. The backend validates `parts` against the stored ones with the core's helper (L9):
+  * `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`. It then makes the
+  * object visible and the upload gone, atomically.
+  */
+final case class CompleteUploadRequest(
+  bucket: String,
+  key: String,
+  uploadId: String,
+  parts: Vector[CompletedPart],
+  precondition: Option[WritePrecondition] = None)
+
+final case class ListPartsRequest(
+  bucket: String,
+  key: String,
+  uploadId: String,
+  afterPart: Option[Int] = None,
+  maxParts: Int = 1000)
+
+final case class ListPartsResult(upload: UploadInfo, parts: Vector[PartInfo], truncated: Boolean)
+
+/** Uploads ordered by key (UTF-8 bytes), then by initiation time; `afterKey`/`afterUploadId` and the
+  * prefix/delimiter grouping follow `ListObjectsRequest`.
+  */
+final case class ListUploadsRequest(
+  bucket: String,
+  prefix: String = "",
+  delimiter: Option[String] = None,
+  afterKey: Option[String] = None,
+  afterUploadId: Option[String] = None,
+  maxUploads: Int = 1000)
+
+final case class ListUploadsResult(uploads: Vector[UploadInfo], commonPrefixes: Vector[String], truncated: Boolean)
+
+/** Where S3 data lives. Every method may be called concurrently from any thread. A backend owns its
+  * `ExecutionContext` and must be strongly consistent: once a call's Future completes, every later call sees its
+  * effect. Failures are `S3Error`s (`NoSuchBucket`, `NoSuchKey`, `NoSuchUpload`, ...); any other failure becomes
+  * `InternalError`. Names reaching a backend are valid (the core checks bucket names and key lengths).
+  */
+trait StorageBackend:
+  /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. */
+  def createBucket(name: String, owner: String): Future[BucketInfo]
+  /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
+  def deleteBucket(name: String): Future[Unit]
+  def headBucket(name: String): Future[BucketInfo]
+  /** `owner`'s buckets, ordered by name. */
+  def listBuckets(owner: String): Future[Vector[BucketInfo]]
+
+  def putObject(request: PutObjectRequest): Future[ObjectInfo]
+  def getObject(request: GetObjectRequest): Future[ObjectData]
+  def headObject(request: HeadObjectRequest): Future[ObjectInfo]
+  def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
+  /** One result per identifier, in order. A missing bucket fails the whole call with `NoSuchBucket`. */
+  def deleteObjects(bucket: String, objects: Vector[ObjectIdentifier]): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
+  def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]
+
+  def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo]
+  def uploadPart(request: UploadPartRequest): Future[PartInfo]
+  def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo]
+  def abortMultipartUpload(bucket: String, key: String, uploadId: String): Future[Unit]
+  def listParts(request: ListPartsRequest): Future[ListPartsResult]
+  def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult]

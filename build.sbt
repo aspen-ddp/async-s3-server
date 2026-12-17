@@ -7,7 +7,7 @@ val commonSettings = Seq(
 )
 
 lazy val root = (project in file("."))
-  .aggregate(core, netty)
+  .aggregate(core, netty, testkit)
   .settings(
     name           := "async-s3-server",
     publish / skip := true,
@@ -29,4 +29,12 @@ lazy val netty = (project in file("netty"))
       "io.netty"      % "netty-codec-http" % "4.2.19.Final",
       "org.scalatest" %% "scalatest"       % "3.2.18" % "test",
     ),
+  )
+
+lazy val testkit = (project in file("testkit"))
+  .dependsOn(core)
+  .settings(commonSettings)
+  .settings(
+    name := "async-s3-server-testkit",
+    libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.18",
   )
