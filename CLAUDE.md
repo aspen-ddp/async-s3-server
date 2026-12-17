@@ -93,13 +93,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   failures are rendered as themselves; any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
-- Storage SPI (`storage.StorageBackend`): S3-shaped operations; object operations take request case classes whose
-  later-phase fields (`precondition`, `source`, `versionId`) default to `None` and are refused by Phase 1
-  backends with `NotImplemented`. Backends own their `ExecutionContext`, may be called concurrently, are strongly
+- Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
+  add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
+  (`precondition`, `source`, `versionId`) with `NotImplemented`. Bucket `created` is kept to the millisecond. Backends own their `ExecutionContext`, may be called concurrently, are strongly
   consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`
   (fails if the body did not verify), and only then commits (ETag = `digests.md5Hex`). GetObject's `select` sees
   the metadata from the same snapshot as the bytes and picks the range or fails. Listing: keys in UTF-8 byte
-  order, `after` exclusive, and an `after` containing the delimiter past the prefix skips its whole group (rgw)
+  order, `after` exclusive, and an `after` containing the delimiter past the prefix skips its whole group (rgw).
+  Multipart uploads list by key, then `uploadId` (ids should sort by creation). CompleteMultipartUpload is
+  idempotent: a retry after the upload is gone returns the object those parts produced (rgw)
 - Buckets (`BucketOperations`; owner = the requester's access key id, Phase 1's only identity):
   - CreateBucket checks the name (`BucketName`: 3-63 of `a-z0-9.-`, letter/digit at both ends, no `..` `.-` `-.`,
     not an IPv4 form, AWS's reserved prefixes `xn--` `sthree-` `amzn-s3-demo-` and suffixes `-s3alias` `--ol-s3`

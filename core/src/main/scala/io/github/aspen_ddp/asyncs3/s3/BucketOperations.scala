@@ -1,7 +1,8 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.StorageBackend
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, DeleteBucketRequest, HeadBucketRequest,
+  ListBucketsRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -36,7 +37,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
         ByteStream.readAll(request.http.body, MaxConfigurationBytes)
           .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
-          .flatMap(_ => backend.createBucket(name, context.accessKeyId).map(_ => ()))
+          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.accessKeyId)).map(_ => ()))
           .recover:
             // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
             case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
@@ -55,14 +56,14 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
             case _ => Right(())
 
   def deleteBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.deleteBucket(bucketName(request)).map(_ => HttpResponse(204))
+    backend.deleteBucket(DeleteBucketRequest(bucketName(request))).map(_ => HttpResponse(204))
 
   def headBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.headBucket(bucketName(request)).map: _ =>
+    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
       HttpResponse(200, Headers("x-amz-bucket-region" -> config.region))
 
   def listBuckets(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.listBuckets(context.accessKeyId).map: buckets =>
+    backend.listBuckets(ListBucketsRequest(context.accessKeyId)).map: buckets =>
       val w = XmlWriter()
       w.open("ListAllMyBucketsResult", "xmlns" -> XmlWriter.S3Namespace)
       w.open("Owner").leaf("ID", context.accessKeyId).leaf("DisplayName", context.accessKeyId).close()
@@ -77,7 +78,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
       S3Handler.xmlResponse(200, w.toBytes)
 
   def getBucketLocation(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.headBucket(bucketName(request)).map: _ =>
+    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
       val w = XmlWriter()
       val ns = "xmlns" -> XmlWriter.S3Namespace
       // S3 answers us-east-1 with an empty constraint.

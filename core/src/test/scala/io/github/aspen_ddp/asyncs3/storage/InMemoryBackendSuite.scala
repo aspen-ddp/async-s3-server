@@ -23,11 +23,20 @@ class InMemoryBackendSuite extends AnyFunSuite:
 
   test("a bucket's creation time comes from the clock"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123Z"), ZoneOffset.UTC)
-    assert(await(InMemoryBackend(clock).createBucket("b1", "o")).created == Instant.parse("2026-12-06T08:09:10.123Z"))
+    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", "o"))).created == Instant.parse("2026-12-06T08:09:10.123Z"))
+
+  test("a creation time is truncated to the millisecond"):
+    val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123456789Z"), ZoneOffset.UTC)
+    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", "o"))).created ==
+      Instant.parse("2026-12-06T08:09:10.123Z"))
+
+  test("listMultipartUploads results carry the markers to continue from"):
+    val r = ListUploadsResult(Vector.empty, Vector.empty, truncated = true, nextAfterKey = Some("k"), nextAfterUploadId = Some("u"))
+    assert(r.nextAfterKey.contains("k") && r.nextAfterUploadId.contains("u"))
 
   test("object and multipart operations are NotImplemented until their chunks"):
     val backend = InMemoryBackend()
-    await(backend.createBucket("b1", "o"))
+    await(backend.createBucket(CreateBucketRequest("b1", "o")))
     val digests = Future.never: Future[BodyDigests]
     val (putBody, partBody) = (Recording(), Recording())
     val calls: Seq[Future[?]] = Seq(
@@ -35,12 +44,12 @@ class InMemoryBackendSuite extends AnyFunSuite:
       backend.getObject(GetObjectRequest("b1", "k")),
       backend.headObject(HeadObjectRequest("b1", "k")),
       backend.deleteObject(DeleteObjectRequest("b1", "k")),
-      backend.deleteObjects("b1", Vector(ObjectIdentifier("k"))),
+      backend.deleteObjects(DeleteObjectsRequest("b1", Vector(ObjectIdentifier("k")))),
       backend.listObjects(ListObjectsRequest("b1")),
       backend.createMultipartUpload(CreateUploadRequest("b1", "k", "o")),
       backend.uploadPart(UploadPartRequest("b1", "k", "u", 1, 0, partBody, digests)),
       backend.completeMultipartUpload(CompleteUploadRequest("b1", "k", "u", Vector.empty)),
-      backend.abortMultipartUpload("b1", "k", "u"),
+      backend.abortMultipartUpload(AbortUploadRequest("b1", "k", "u")),
       backend.listParts(ListPartsRequest("b1", "k", "u")),
       backend.listMultipartUploads(ListUploadsRequest("b1")))
     for f <- calls do

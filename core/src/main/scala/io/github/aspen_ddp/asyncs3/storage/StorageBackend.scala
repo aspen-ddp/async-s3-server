@@ -6,8 +6,19 @@ import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.time.Instant
 import scala.concurrent.Future
 
-/** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity). */
+/** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity).
+  * `created` is kept to the millisecond (all S3 shows of it), so a backend may store epoch milliseconds.
+  */
 final case class BucketInfo(name: String, owner: String, created: Instant)
+
+final case class CreateBucketRequest(name: String, owner: String)
+
+final case class DeleteBucketRequest(name: String)
+
+final case class HeadBucketRequest(name: String)
+
+/** All of `owner`'s buckets (pagination is a later addition). */
+final case class ListBucketsRequest(owner: String)
 
 /** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
   * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
@@ -92,6 +103,8 @@ final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Bo
 
 final case class ObjectIdentifier(key: String, versionId: Option[String] = None)
 
+final case class DeleteObjectsRequest(bucket: String, objects: Vector[ObjectIdentifier])
+
 /** A listing page, for ListObjects V1 and V2 alike (the core maps marker, start-after and continuation tokens
   * onto `after`). Keys are ordered by their UTF-8 bytes. Only keys starting with `prefix` and greater than `after`
   * are listed; if `after`, past `prefix`, contains `delimiter`, every key sharing `after` up to and including that
@@ -147,7 +160,9 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
 
 /** A CompleteMultipartUpload. The backend validates `parts` against the stored ones with the core's helper (L9):
   * `InvalidPart`, `InvalidPartOrder`, `EntityTooSmall`; ETag `md5(concatenated part MD5s)-N`. It then makes the
-  * object visible and the upload gone, atomically.
+  * object visible and the upload gone, atomically. Complete is idempotent, since clients retry it after a
+  * timeout: if the upload is gone but the key's object is the one these same parts produced (its ETag is theirs),
+  * the backend returns that object rather than `NoSuchUpload` (as rgw does).
   */
 final case class CompleteUploadRequest(
   bucket: String,
@@ -155,6 +170,8 @@ final case class CompleteUploadRequest(
   uploadId: String,
   parts: Vector[CompletedPart],
   precondition: Option[WritePrecondition] = None)
+
+final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)
 
 final case class ListPartsRequest(
   bucket: String,
@@ -165,8 +182,10 @@ final case class ListPartsRequest(
 
 final case class ListPartsResult(upload: UploadInfo, parts: Vector[PartInfo], truncated: Boolean)
 
-/** Uploads ordered by key (UTF-8 bytes), then by initiation time; `afterKey`/`afterUploadId` and the
-  * prefix/delimiter grouping follow `ListObjectsRequest`.
+/** Uploads ordered by key (UTF-8 bytes), then by `uploadId` (lexicographic; backends should issue ids that sort
+  * by creation, so this is also initiation order). Listed: uploads after (`afterKey`, `afterUploadId`) in that
+  * order; without `afterUploadId`, after every upload of `afterKey`. The prefix/delimiter grouping, and skipping a
+  * group, follow `ListObjectsRequest`.
   */
 final case class ListUploadsRequest(
   bucket: String,
@@ -176,33 +195,43 @@ final case class ListUploadsRequest(
   afterUploadId: Option[String] = None,
   maxUploads: Int = 1000)
 
-final case class ListUploadsResult(uploads: Vector[UploadInfo], commonPrefixes: Vector[String], truncated: Boolean)
+/** When `truncated`, `nextAfterKey` is the last key or common prefix returned and `nextAfterUploadId` the last
+  * upload's id (`None` if the page ended on a common prefix).
+  */
+final case class ListUploadsResult(
+  uploads: Vector[UploadInfo],
+  commonPrefixes: Vector[String],
+  truncated: Boolean,
+  nextAfterKey: Option[String] = None,
+  nextAfterUploadId: Option[String] = None)
 
-/** Where S3 data lives. Every method may be called concurrently from any thread. A backend owns its
+/** Where S3 data lives. Every operation takes a request case class, so later phases add fields with defaults
+  * without breaking backends; a Phase 1 backend refuses a request that sets a later-phase field with
+  * `NotImplemented`. Every method may be called concurrently from any thread. A backend owns its
   * `ExecutionContext` and must be strongly consistent: once a call's Future completes, every later call sees its
   * effect. Failures are `S3Error`s (`NoSuchBucket`, `NoSuchKey`, `NoSuchUpload`, ...); any other failure becomes
   * `InternalError`. Names reaching a backend are valid (the core checks bucket names and key lengths).
   */
 trait StorageBackend:
   /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. */
-  def createBucket(name: String, owner: String): Future[BucketInfo]
+  def createBucket(request: CreateBucketRequest): Future[BucketInfo]
   /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
-  def deleteBucket(name: String): Future[Unit]
-  def headBucket(name: String): Future[BucketInfo]
-  /** `owner`'s buckets, ordered by name. */
-  def listBuckets(owner: String): Future[Vector[BucketInfo]]
+  def deleteBucket(request: DeleteBucketRequest): Future[Unit]
+  def headBucket(request: HeadBucketRequest): Future[BucketInfo]
+  /** The owner's buckets, ordered by name. */
+  def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]]
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order. A missing bucket fails the whole call with `NoSuchBucket`. */
-  def deleteObjects(bucket: String, objects: Vector[ObjectIdentifier]): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
+  def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]
 
   def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo]
   def uploadPart(request: UploadPartRequest): Future[PartInfo]
   def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo]
-  def abortMultipartUpload(bucket: String, key: String, uploadId: String): Future[Unit]
+  def abortMultipartUpload(request: AbortUploadRequest): Future[Unit]
   def listParts(request: ListPartsRequest): Future[ListPartsResult]
   def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult]

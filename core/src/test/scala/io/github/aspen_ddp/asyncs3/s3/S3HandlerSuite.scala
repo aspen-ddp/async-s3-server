@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
-import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.time.{Clock, Instant, ZoneOffset}
@@ -16,7 +16,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
   /** A backend holding bucket `b`, owned by `Creds`. */
   private def withBucket(): InMemoryBackend =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket("b", Creds.accessKeyId), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("b", Creds.accessKeyId)), 5.seconds)
     backend
 
   private val default = new S3Handler(S3Config(), provider, withBucket(), clock)

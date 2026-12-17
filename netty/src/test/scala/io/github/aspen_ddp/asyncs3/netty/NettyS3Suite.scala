@@ -7,7 +7,7 @@ import io.github.aspen_ddp.asyncs3.s3.{RequestContext, Resource, S3Config, S3Err
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
@@ -38,7 +38,7 @@ class NettyS3Suite extends AnyFunSuite:
   /** A backend holding buckets `b` and `bucket`, owned by `Creds`. */
   private def backend(): InMemoryBackend =
     val backend = InMemoryBackend()
-    for name <- Seq("b", "bucket") do Await.result(backend.createBucket(name, Creds.accessKeyId), 5.seconds)
+    for name <- Seq("b", "bucket") do Await.result(backend.createBucket(CreateBucketRequest(name, Creds.accessKeyId)), 5.seconds)
     backend
 
   private def withServer[T](f: NettyServer => T): T = withHandler(new S3Handler(S3Config(), provider, backend()))(f)
