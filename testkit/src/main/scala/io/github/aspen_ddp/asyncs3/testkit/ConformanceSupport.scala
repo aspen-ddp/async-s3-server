@@ -23,7 +23,9 @@ import scala.util.{Failure, Success, Try}
   *     `executionContext`, so a backend whose events run on the test thread (Aspen's lockstep `TestNetwork`) works.
   *   - `settle()` runs after every test body, passed or failed: a backend waits there for its background work
   *     (Aspen: `waitForTransactionsToComplete()`).
-  *   - Each test fails, rather than hangs, once `conformanceTimeout` has passed.
+  *   - A body or `settle()` whose future never completes fails the test once `conformanceTimeout` has passed. A
+  *     thread that blocks cannot be rescued, though: on a serial or lockstep context the blocked thread is the
+  *     one that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails by its own limit).
   *
   * Every test uses fresh bucket names and owners, so one backend may also be shared by all of them.
   */
@@ -35,17 +37,17 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** Runs after every test body, whether it passed or failed. A failure here fails a test that passed. */
   protected def settle(): Future[Unit] = Future.unit
 
-  /** How long one test may take, its body and `settle()` apart. */
+  /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */
   protected def conformanceTimeout: FiniteDuration = 30.seconds
 
-  /** Registers a conformance test: `body` under [[Conformance.timed]], then `settle()`. The body's failure wins
+  /** Registers a conformance test: `body`, then `settle()`, each under [[Conformance.timed]]. The body's failure wins
     * over `settle()`'s; an exception thrown while building `body` counts as the body's failure.
     */
   protected def conformance(name: String)(body: => Future[Assertion]): Unit =
     test(name):
       val ran = Conformance.timed(name, conformanceTimeout)(Future.delegate(body))
       ran.transformWith: outcome =>
-        Future.delegate(settle()).transform: settled =>
+        Conformance.timed(s"$name: settle()", conformanceTimeout)(Future.delegate(settle())).transform: settled =>
           (outcome, settled) match
             case (Failure(e), _) => Failure(e)
             case (_, Failure(e)) => Failure(e)

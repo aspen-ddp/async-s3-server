@@ -281,7 +281,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - `backend` is read only inside test bodies, so a suite may build a backend per test in `withFixture`
 - `settle()` runs after every test body, passed or failed; the body's failure wins over `settle()`'s, and a failing
   `settle()` fails a passing test. Aspen overrides it with `waitForTransactionsToComplete()`
-- `conformanceTimeout` (30 s) bounds each test's body (`Conformance.timed`), so a hung backend fails the test
+- `conformanceTimeout` (30 s) bounds a test's body and then its `settle()`, each (`Conformance.timed`), so a
+  future that never completes fails the test. A blocked thread is not rescued: on the serial or lockstep context
+  it is the thread that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails only by its
+  own limit). `NoBlockingSuite` fails if testkit's main sources call `Await.`, `Thread.sleep`, `CountDownLatch`,
+  `.wait(` or `blocking(`
 - Fresh bucket names and owners in every test, so one backend may be shared by all of them
 - Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
   (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
@@ -293,7 +297,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `completeUpload`, `oneAfterAnother`
 - Runners (testkit tests): `InMemoryBackendConformanceSuite` (one shared backend on the global pool);
   `PerTestBackendConformanceSuite` (a fresh backend per test on the serial context, in `AspenShapedSuite`, a copy of
-  `IntegrationTestSuite`'s members: catches blocking code and name clashes); `BucketStageConformanceSuite` and
+  `IntegrationTestSuite`'s members: catches bounded blocking and name clashes); `BucketStageConformanceSuite` and
   `ObjectStageConformanceSuite` (over `StagedBackend`, which refuses later areas' operations: each area stands
   alone); `ConformanceSupportSuite` (timeout and `settle()` semantics)
 

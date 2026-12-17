@@ -40,4 +40,5 @@ those of the areas before it: `BucketConformance`, `ObjectConformance`, `Listing
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
-than hanging the build.
+than hanging the build when its body's future, or `settle()`'s, never completes. (A backend that blocks the test
+thread itself cannot be rescued that way.)

@@ -55,3 +55,9 @@ class ConformanceSupportSuite extends AnyFunSuite:
   test("a failing settle fails an otherwise passing test"):
     val (events, _) = run(() => Future.successful(succeed), () => Future.failed(IllegalStateException("stuck")))
     assert(failedMessage(events).contains("stuck"))
+
+  test("a settle that never completes fails the test after the timeout"):
+    val start = System.nanoTime()
+    val (events, _) = run(() => Future.successful(succeed), () => Future.never, limit = 200.millis)
+    assert((System.nanoTime() - start).nanos < 5.seconds)
+    assert(failedMessage(events).contains("probe: settle() did not complete within 200 milliseconds"))

@@ -24,7 +24,8 @@ package io.github.aspen_ddp.asyncs3.testkit
   * [[MultipartConformance]].
   *
   * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
-  * `TestNetwork`). Each test fails after `conformanceTimeout` (30 seconds unless overridden) rather than hang.
+  * `TestNetwork`). A test whose body or `settle()` never completes fails after `conformanceTimeout` (30 seconds
+  * unless overridden, each) rather than hang.
   */
 trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
