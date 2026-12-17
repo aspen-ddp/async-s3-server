@@ -7,5 +7,6 @@ import scala.concurrent.ExecutionContext
 /** The conformance suite with one backend, on the global pool, shared by every test: the tests' fresh names keep
   * them apart.
   */
-class InMemoryBackendConformanceSuite extends AsyncFunSuite with BucketConformance with ObjectConformance with ListingConformance:
+class InMemoryBackendConformanceSuite extends AsyncFunSuite with BucketConformance with ObjectConformance with ListingConformance
+  with MultipartConformance:
   protected val backend = InMemoryBackend()(using ExecutionContext.global)
