@@ -56,6 +56,18 @@ class ListingSuite extends AnyFunSuite:
     assert(p.offer("b", "b") == Listing.Step.Done)
     assert(p.result.truncated && p.result.nextAfter.contains("a/"))
 
+  test("a pager counts a key offered twice twice, and after skips both"):
+    val p = Listing.Pager[Int]("", None, None, 2)
+    assert(p.offer("a", 1) == Listing.Step.Continue)
+    assert(p.offer("a", 2) == Listing.Step.Continue)
+    assert(p.offer("b", 3) == Listing.Step.Done)
+    assert(p.result == ListingPage(Vector(Listed.Entry("a", 1), Listed.Entry("a", 2)), true))
+    val q = Listing.Pager[Int]("", None, Some("a"), 2)
+    assert(q.offer("a", 1) == Listing.Step.Continue)
+    assert(q.offer("a", 2) == Listing.Step.Continue)
+    assert(q.offer("b", 3) == Listing.Step.Continue)
+    assert(q.result == ListingPage(Vector(Listed.Entry("b", 3)), false))
+
   test("pager: maxKeys 0 is done before any offer and not truncated"):
     val p = Listing.Pager[String]("", None, None, 0)
     assert(p.done && p.offer("a", "a") == Listing.Step.Done && p.result == ListingPage(Vector.empty, false))
