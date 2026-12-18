@@ -57,9 +57,10 @@ object Listing:
   /** One page of a listing, built from keys pushed one at a time: for backends whose ordered scans are asynchronous
     * or seek. Offer keys from `start` on, in `Utf8Order`, until `offer` answers `Done` or the keys run out; then
     * take `result`. A key may be offered more than once (a backend with several values under one key, such as the
-    * uploads of an object key): each offer is counted and listed, and `after` skips every offer of keys `<= after`. A scan by UTF-8 bytes may start at `startBytes`, and seek to `successorBytes(g)` on
-    * `SkipGroup(g)`. The scan may leave keys out (keys it does not list, keys of a group it skips), as
-    * long as those it offers are in order. Rules as `page`. Mutable and not thread safe: one per listing.
+    * uploads of an object key): each offer is counted and listed, and `after` skips every offer of keys `<= after`.
+    * A scan by UTF-8 bytes may start at `startBytes`, and seek to `successorBytes(g)` on `SkipGroup(g)`. The scan may
+    * leave keys out (keys it does not list, keys of a group it skips), as long as those it offers are in order. Rules
+    * as `page`. Mutable and not thread safe: one per listing.
     */
   final class Pager[A](prefix: String, delimiter: Option[String], after: Option[String], maxKeys: Int):
     require(maxKeys >= 0, s"maxKeys must not be negative: $maxKeys")
