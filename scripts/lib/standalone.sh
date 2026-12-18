@@ -85,13 +85,15 @@ standalone_start() {
     return 1
   fi
   if [[ -n "${S3_ENDPOINT:-}" ]]; then
-    local authority=${S3_ENDPOINT#*://}
-    authority=${authority%%/*}
+    local authority=${S3_ENDPOINT%/}
+    authority=${authority#http://}
     S3_PORT=${authority##*:}
-    if [[ "$authority" == "$S3_PORT" || ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
+    if [[ "$authority" == "$S3_ENDPOINT" || "$authority" == */* || "$authority" == "$S3_PORT" \
+        || ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
       echo "standalone.sh: S3_ENDPOINT must be http://host:port, not $S3_ENDPOINT" >&2
       return 1
     fi
+    S3_ENDPOINT=${S3_ENDPOINT%/}
     export S3_PORT S3_ENDPOINT
     return 0
   fi

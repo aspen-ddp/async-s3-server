@@ -78,9 +78,13 @@ scripts/smoke/mountpoint-s3.sh
 `scripts/s3-tests/phase1-pass-list.txt`: it fails only if a listed test did not pass, and names the tests that pass
 but are not listed yet. To add them, run
 `python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml --pass-list scripts/s3-tests/phase1-pass-list.txt --update`
-(it only adds; a test is removed from the list by hand). With `S3_ENDPOINT=http://host:port` set, the smoke scripts
+(it only adds; a test is removed from the list by hand).
+
+With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
-`S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it. As of 2026-12-17, 240 of 998
+`S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
+
+As of 2026-12-17, 240 of 998
 tests pass (24.0%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
 encryption, CopyObject, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
 for a recorded reason, are in `Backlog.txt`.

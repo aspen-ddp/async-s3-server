@@ -73,11 +73,21 @@ rm -f "$repo"/target/standalone-*.log
 
 case=external-endpoint-starts-nothing
 before=$(jvms)
-out=$(S3_ENDPOINT=http://127.0.0.1:1 run 'standalone_start --key a:b && echo "port=$S3_PORT endpoint=$S3_ENDPOINT"'); status=$?
+out=$(S3_ENDPOINT=http://127.0.0.1:1 run 'standalone_start --key a:b && echo "port=$S3_PORT endpoint=$S3_ENDPOINT"')
+status=$?
 if (( status != 0 )); then fail $case "failed: $out"
 elif ! grep -q '^port=1 endpoint=http://127.0.0.1:1$' <<<"$out"; then fail $case "port/endpoint: $out"
 elif [[ "$(jvms)" != "$before" ]]; then fail $case "a server was started"
 else pass $case; fi
+
+case=external-endpoint-scheme-and-slash
+out=$(S3_ENDPOINT=https://127.0.0.1:1 run 'standalone_start --key a:b'); status=$?
+if (( status == 0 )) || ! grep -q 'must be http://host:port' <<<"$out"; then fail $case "https accepted: $out"
+else
+  out=$(S3_ENDPOINT=http://127.0.0.1:7/ run 'standalone_start --key a:b && echo "port=$S3_PORT endpoint=$S3_ENDPOINT"')
+  if grep -q '^port=7 endpoint=http://127.0.0.1:7$' <<<"$out"; then pass $case
+  else fail $case "trailing slash: $out"; fi
+fi
 
 case=cache-rebuilt-when-a-class-dir-is-missing
 cache="$repo/target/standalone.classpath"

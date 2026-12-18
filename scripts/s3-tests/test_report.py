@@ -38,7 +38,7 @@ class ReportTest(unittest.TestCase):
 
     def run_main(self, *argv):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             status = main(list(argv))
         return status, out.getvalue()
 
@@ -135,6 +135,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("excepted: 1", out)
         self.assertIn("excepted but passing (the list can shrink)", out)
+        self.assertIn("newly passing: 0", out)
+        self.assertNotIn("--update", out)
         self.assertIn(nid("b"), out)
 
     def test_an_exception_not_on_the_pass_list_is_an_error(self):
@@ -144,6 +146,13 @@ class ReportTest(unittest.TestCase):
         status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", exc)
         self.assertEqual(status, 2)
         self.assertIn(nid("other"), out)
+
+    def test_a_missing_exceptions_file_is_an_error(self):
+        path = self.write("j.xml", junit(("a", None)))
+        plist = self.write("pass.txt", f"{nid('a')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", "/nonexistent/exc.txt")
+        self.assertEqual(status, 2)
+        self.assertIn("exc.txt", out)
 
     def test_exception_comments_and_blank_lines_are_ignored(self):
         path = self.write("j.xml", junit(("a", "failure")))

@@ -104,19 +104,22 @@ def main(argv):
     args = parser.parse_args(argv)
     results = parse_junit(args.junit)
     pass_list = read_pass_list(args.pass_list)
-    exceptions = read_pass_list(args.exceptions) if args.exceptions else set()
-    exceptions = {line.split("#", 1)[0].strip() for line in exceptions}
     try:
+        exceptions = read_pass_list(args.exceptions) if args.exceptions else set()
+        exceptions = {line.split("#", 1)[0].strip() for line in exceptions}
         checked, passing = apply_exceptions(results, pass_list, exceptions)
-    except ValueError as e:
-        print(f"report.py: {e}")
+    except (OSError, ValueError) as e:
+        print(f"report.py: {e}", file=sys.stderr)
         return 2
     report = compare(results, checked, args.subset)
     if args.update:
         updated = pass_list | {t for t, ok in results.items() if ok}
         with open(args.pass_list, "w") as f:
             f.writelines(t + "\n" for t in sorted(updated))
+        pass_list = updated
         report = compare(results, updated - exceptions, args.subset)
+    # Only regressions leave out the exceptions: an excepted test that passed is on the list, so not newly passing.
+    report.newly_passing = sorted({t for t, ok in results.items() if ok} - pass_list)
     report.excepted = len(exceptions)
     report.excepted_passing = passing
     print(format_report(report))
