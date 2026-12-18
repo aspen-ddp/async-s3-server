@@ -341,6 +341,12 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories (the server log is kept, and its path
   printed, when the script fails): scripts that source it must not set their own EXIT trap, and register their own
   cleanup (an unmount) with `standalone_on_exit`, run first, last registered first
+- `scripts/lib/keys.sh` holds the access keys of the scripts (`SMOKE_*`, `S3TESTS_MAIN/ALT/TENANT_*`). With
+  `S3_ENDPOINT=http://host:port` set, `standalone_start` starts nothing and sets `S3_PORT` from it, so the smoke scripts
+  and `run.sh` run against another server (which must know those keys); nothing is stopped on exit.
+  `S3TESTS_EXCEPTIONS=<file>` (`node-id  # reason` lines) names pass-listed tests that are known gaps of that server:
+  `report.py --exceptions` leaves them out of the regressions, prints `excepted: N` and lists those that passed;
+  an exception not on the pass list exits 2
 - The FUSE scripts (s3fs, mountpoint-s3) avoid rename, chmod and `cp -r` (s3fs does those with CopyObject;
   Mountpoint refuses them), and check what the mount wrote through the AWS CLI; `aws s3api list-objects-v2` needs
   `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)

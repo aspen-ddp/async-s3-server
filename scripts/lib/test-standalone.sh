@@ -71,6 +71,14 @@ elif [[ -n "$(jvms)" ]]; then fail $case "a server is still running"
 else pass $case; fi
 rm -f "$repo"/target/standalone-*.log
 
+case=external-endpoint-starts-nothing
+before=$(jvms)
+out=$(S3_ENDPOINT=http://127.0.0.1:1 run 'standalone_start --key a:b && echo "port=$S3_PORT endpoint=$S3_ENDPOINT"'); status=$?
+if (( status != 0 )); then fail $case "failed: $out"
+elif ! grep -q '^port=1 endpoint=http://127.0.0.1:1$' <<<"$out"; then fail $case "port/endpoint: $out"
+elif [[ "$(jvms)" != "$before" ]]; then fail $case "a server was started"
+else pass $case; fi
+
 case=cache-rebuilt-when-a-class-dir-is-missing
 cache="$repo/target/standalone.classpath"
 saved=$(cat "$cache")

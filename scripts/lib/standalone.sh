@@ -4,14 +4,16 @@
 #   standalone_mktemp work                                         # sets $work
 #   standalone_start --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"   # sets S3_PORT and S3_ENDPOINT
 #
+# With S3_ENDPOINT set (http://host:port) in the environment, standalone_start starts nothing: it sets S3_PORT from the
+# endpoint and the script runs against that server, which must know the keys of keys.sh. Nothing is stopped on exit.
+#
 # On exit, however the script ends, the server is stopped and every directory from standalone_mktemp is removed. The
 # server's output is kept (and its path printed) when the script exits with a non-zero status. A script that sources
 # this library must not set its own EXIT trap, which would replace this one: it registers its own cleanup (an unmount,
 # say) with standalone_on_exit.
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-SMOKE_ACCESS_KEY=smoke-access-key
-SMOKE_SECRET_KEY='smoke/secret+key='
+source "$(dirname "${BASH_SOURCE[0]}")/keys.sh"
 
 _standalone_pid=""
 _standalone_log=""
@@ -74,12 +76,24 @@ _standalone_cache_fresh() {
   for entry in "${entries[@]}"; do [[ -e "$entry" ]] || return 1; done
 }
 
-# Starts the server on a free port with the given extra flags (at least one --key), waits until it listens, and
-# exports S3_PORT and S3_ENDPOINT. Fails, printing the server's output, if it exits or is not listening within 60 s.
+# With S3_ENDPOINT set, starts nothing and sets S3_PORT from it (the flags are ignored). Otherwise starts the server
+# on a free port with the given extra flags (at least one --key), waits until it listens, and exports S3_PORT and
+# S3_ENDPOINT. Fails, printing the server's output, if it exits or is not listening within 60 s.
 standalone_start() {
   if [[ -n "$_standalone_pid" ]]; then
     echo "standalone.sh: a server is already running (pid $_standalone_pid)" >&2
     return 1
+  fi
+  if [[ -n "${S3_ENDPOINT:-}" ]]; then
+    local authority=${S3_ENDPOINT#*://}
+    authority=${authority%%/*}
+    S3_PORT=${authority##*:}
+    if [[ "$authority" == "$S3_PORT" || ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
+      echo "standalone.sh: S3_ENDPOINT must be http://host:port, not $S3_ENDPOINT" >&2
+      return 1
+    fi
+    export S3_PORT S3_ENDPOINT
+    return 0
   fi
   local cp log
   cp=$(standalone_classpath) || return 1

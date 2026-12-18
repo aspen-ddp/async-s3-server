@@ -6,6 +6,10 @@
 #   scripts/s3-tests/run.sh                    # the full run (several minutes)
 #   scripts/s3-tests/run.sh -k bucket_list     # extra arguments go to pytest
 #
+# With S3_ENDPOINT=http://host:port set, it runs against that server (which must know the keys of
+# scripts/lib/keys.sh) instead of starting the standalone one. S3TESTS_EXCEPTIONS=<file> lists pass-listed tests that
+# are known gaps of that server ("node-id  # reason" per line); see report.py --exceptions.
+#
 # Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (default
 # scripts/s3-tests/phase1-pass-list.txt). Needs uv; the first run builds a venv in target/s3-tests-venv.
 # Output: target/s3-tests/{junit.xml,pytest.log,s3tests.conf}. The ceph checkout is left untouched.
@@ -32,15 +36,15 @@ if [[ "$(cat "$venv/.requirements.sha256" 2>/dev/null)" != "$wanted" ]]; then
   echo "$wanted" > "$venv/.requirements.sha256"
 fi
 
-main_key=0555b35654ad1656d804 main_secret='h7GhxuBLTrlhVUyxSPUKUV8r/2EI4ngqJxD7iBdBYLhwluN30JaT3Q=='
-alt_key=NOPQRSTUVWXYZABCDEFG alt_secret=nopqrstuvwxyzabcdefghijklmnabcdefghijklm
-tenant_key=HIJKLMNOPQRSTUVWXYZA tenant_secret=opqrstuvwxyzabcdefghijklmnopqrstuvwxyzab
-standalone_start --key "$main_key:$main_secret" --key "$alt_key:$alt_secret" --key "$tenant_key:$tenant_secret"
+standalone_start --key "$S3TESTS_MAIN_KEY:$S3TESTS_MAIN_SECRET" --key "$S3TESTS_ALT_KEY:$S3TESTS_ALT_SECRET" \
+  --key "$S3TESTS_TENANT_KEY:$S3TESTS_TENANT_SECRET"
+host=${S3_ENDPOINT#*://}
+host=${host%:*}
 
 # Owner identity in this server is the access key id, so each user's user_id and display_name is its access key.
 cat > "$out/s3tests.conf" <<CONF
 [DEFAULT]
-host = 127.0.0.1
+host = $host
 port = $S3_PORT
 is_secure = False
 ssl_verify = False
@@ -51,27 +55,27 @@ iam name prefix = s3-tests-
 iam path prefix = /s3-tests/
 
 [s3 main]
-display_name = $main_key
-user_id = $main_key
+display_name = $S3TESTS_MAIN_KEY
+user_id = $S3TESTS_MAIN_KEY
 email = tester@ceph.com
 api_name = us-east-1
-access_key = $main_key
-secret_key = $main_secret
+access_key = $S3TESTS_MAIN_KEY
+secret_key = $S3TESTS_MAIN_SECRET
 
 [s3 alt]
-display_name = $alt_key
-user_id = $alt_key
+display_name = $S3TESTS_ALT_KEY
+user_id = $S3TESTS_ALT_KEY
 email = john.doe@example.com
-access_key = $alt_key
-secret_key = $alt_secret
+access_key = $S3TESTS_ALT_KEY
+secret_key = $S3TESTS_ALT_SECRET
 
 [s3 tenant]
-display_name = $tenant_key
-user_id = $tenant_key
+display_name = $S3TESTS_TENANT_KEY
+user_id = $S3TESTS_TENANT_KEY
 email = tenanteduser@example.com
 tenant = testx
-access_key = $tenant_key
-secret_key = $tenant_secret
+access_key = $S3TESTS_TENANT_KEY
+secret_key = $S3TESTS_TENANT_SECRET
 
 [iam]
 email = s3@example.com
@@ -114,4 +118,7 @@ fi
 # Extra pytest arguments (-k ...) make a partial run: only the pass-listed tests that ran are checked.
 subset=()
 (( $# > 0 )) && subset=(--subset)
-python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" --pass-list "$S3TESTS_PASS_LIST" "${subset[@]}"
+exceptions=()
+[[ -n "${S3TESTS_EXCEPTIONS:-}" ]] && exceptions=(--exceptions "$S3TESTS_EXCEPTIONS")
+python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" --pass-list "$S3TESTS_PASS_LIST" \
+  "${subset[@]}" "${exceptions[@]}"

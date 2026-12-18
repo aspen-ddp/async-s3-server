@@ -117,6 +117,42 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("regressions: 0", out)
 
+    def test_an_excepted_failing_test_is_not_a_regression(self):
+        path = self.write("j.xml", junit(("a", None), ("b", "failure")))
+        plist = self.write("pass.txt", f"{nid('a')}\n{nid('b')}\n")
+        exc = self.write("exc.txt", f"{nid('b')}  # known gap\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", exc)
+        self.assertEqual(status, 0, out)
+        self.assertIn("regressions: 0", out)
+        self.assertIn("excepted: 1", out)
+        self.assertNotIn("excepted but passing", out)
+
+    def test_an_excepted_passing_test_is_listed_and_does_not_fail(self):
+        path = self.write("j.xml", junit(("a", None), ("b", None)))
+        plist = self.write("pass.txt", f"{nid('a')}\n{nid('b')}\n")
+        exc = self.write("exc.txt", f"{nid('b')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", exc)
+        self.assertEqual(status, 0, out)
+        self.assertIn("excepted: 1", out)
+        self.assertIn("excepted but passing (the list can shrink)", out)
+        self.assertIn(nid("b"), out)
+
+    def test_an_exception_not_on_the_pass_list_is_an_error(self):
+        path = self.write("j.xml", junit(("a", None)))
+        plist = self.write("pass.txt", f"{nid('a')}\n")
+        exc = self.write("exc.txt", f"{nid('other')}  # typo\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", exc)
+        self.assertEqual(status, 2)
+        self.assertIn(nid("other"), out)
+
+    def test_exception_comments_and_blank_lines_are_ignored(self):
+        path = self.write("j.xml", junit(("a", "failure")))
+        plist = self.write("pass.txt", f"{nid('a')}\n")
+        exc = self.write("exc.txt", f"# header\n\n   # indented\n  {nid('a')}   # why\n")
+        status, out = self.run_main("--junit", path, "--pass-list", plist, "--exceptions", exc)
+        self.assertEqual(status, 0, out)
+        self.assertIn("excepted: 1", out)
+
     def test_an_empty_run_reports_zero_percent(self):
         self.assertTrue(format_report(Report(0, 0, [], [])).startswith("s3-tests: 0 passed of 0 (0.0%)"))
 
