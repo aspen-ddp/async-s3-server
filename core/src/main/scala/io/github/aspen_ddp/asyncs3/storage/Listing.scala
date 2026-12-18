@@ -46,6 +46,81 @@ object Listing:
   def start(prefix: String, after: Option[String]): String =
     after.filter(a => Utf8Order.gt(a, prefix)).getOrElse(prefix)
 
+  /** What a [[Pager]] asks of the scan after a key: offer the next key; ignore every key starting with `group`
+    * (offering them is harmless, a backend may seek to the first key past them, see `successorBytes`); or stop.
+    */
+  enum Step:
+    case Continue
+    case SkipGroup(group: String)
+    case Done
+
+  /** One page of a listing, built from keys pushed one at a time: for backends whose ordered scans are asynchronous
+    * or seek. Offer keys from `start` on, in `Utf8Order` and distinct, until `offer` answers `Done` or the keys run
+    * out; then take `result`. The scan may leave keys out (keys it does not list, keys of a group it skips), as
+    * long as those it offers are in order. Rules as `page`. Mutable and not thread safe: one per listing.
+    */
+  final class Pager[A](prefix: String, delimiter: Option[String], after: Option[String], maxKeys: Int):
+    require(maxKeys >= 0, s"maxKeys must not be negative: $maxKeys")
+    private val delim = delimiter.filter(_.nonEmpty)
+    private val items = Vector.newBuilder[Listed[A]]
+    private var count = 0
+    private var truncated = false
+    private var group = after.flatMap(groupOf) // the group last returned (or `after`'s): its keys are skipped
+    private var finished = maxKeys == 0
+
+    /** Where the scan starts (inclusive) */
+    def start: String = Listing.start(prefix, after)
+
+    /** Whether the page is complete: nothing more need be offered */
+    def done: Boolean = finished
+
+    def offer(key: String, value: A): Step =
+      if finished then Step.Done
+      else if Utf8Order.lt(key, prefix) || after.exists(a => Utf8Order.lteq(key, a)) then Step.Continue
+      else if !key.startsWith(prefix) then
+        finished = true
+        Step.Done
+      else
+        group.filter(key.startsWith) match
+          case Some(g) => Step.SkipGroup(g)
+          case None =>
+            if count == maxKeys then
+              truncated = true
+              finished = true
+              Step.Done
+            else
+              count += 1
+              groupOf(key) match
+                case Some(g) =>
+                  items += Listed.CommonPrefix(g)
+                  group = Some(g)
+                  Step.SkipGroup(g)
+                case None =>
+                  items += Listed.Entry(key, value)
+                  Step.Continue
+
+    def result: ListingPage[A] = ListingPage(items.result(), truncated)
+
+    private def groupOf(key: String): Option[String] =
+      if !key.startsWith(prefix) then None
+      else
+        delim.flatMap: d =>
+          val i = key.indexOf(d, prefix.length)
+          if i < 0 then None else Some(key.substring(0, i + d.length))
+
+  def pager[A](prefix: String, delimiter: Option[String], after: Option[String], maxKeys: Int): Pager[A] =
+    Pager(prefix, delimiter, after, maxKeys)
+
+  /** The least byte string greater than the UTF-8 of every key starting with `group`: its UTF-8 with the last byte
+    * incremented (UTF-8 has no 0xFF byte, so nothing carries). For backends whose scans seek by UTF-8 bytes; the
+    * result need not be valid UTF-8.
+    */
+  def successorBytes(group: String): Array[Byte] =
+    require(group.nonEmpty, "successorBytes of an empty group")
+    val bytes = group.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    bytes(bytes.length - 1) = (bytes(bytes.length - 1) + 1).toByte
+    bytes
+
   /** One page of the listing of `entries`: sorted by key in `Utf8Order`, keys distinct, starting anywhere at or
     * before `start(prefix, after)`. Lists the keys starting with `prefix` and greater than `after`; if `after`,
     * past `prefix`, contains the delimiter, the keys of that group are skipped too. With a (non-empty)
@@ -55,32 +130,8 @@ object Listing:
     */
   def page[A](entries: Iterator[(String, A)], prefix: String, delimiter: Option[String], after: Option[String],
     maxKeys: Int): ListingPage[A] =
-    require(maxKeys >= 0, s"maxKeys must not be negative: $maxKeys")
-    val delim = delimiter.filter(_.nonEmpty)
-    def groupOf(key: String): Option[String] =
-      if !key.startsWith(prefix) then None
-      else
-        delim.flatMap: d =>
-          val i = key.indexOf(d, prefix.length)
-          if i < 0 then None else Some(key.substring(0, i + d.length))
-    val items = Vector.newBuilder[Listed[A]]
-    var count = 0
-    var truncated = false
-    var group = after.flatMap(groupOf) // the group last returned (or `after`'s): its keys are skipped
-    var done = maxKeys == 0
-    while !done && entries.hasNext do
+    val pager = Pager[A](prefix, delimiter, after, maxKeys)
+    while !pager.done && entries.hasNext do
       val (key, value) = entries.next()
-      if Utf8Order.lt(key, prefix) || after.exists(a => Utf8Order.lteq(key, a)) then ()
-      else if !key.startsWith(prefix) then done = true
-      else if group.exists(key.startsWith) then ()
-      else if count == maxKeys then
-        truncated = true
-        done = true
-      else
-        count += 1
-        groupOf(key) match
-          case Some(g) =>
-            items += Listed.CommonPrefix(g)
-            group = Some(g)
-          case None => items += Listed.Entry(key, value)
-    ListingPage(items.result(), truncated)
+      pager.offer(key, value)
+    pager.result

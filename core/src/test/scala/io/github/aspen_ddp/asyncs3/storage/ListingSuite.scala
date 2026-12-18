@@ -2,6 +2,8 @@ package io.github.aspen_ddp.asyncs3.storage
 
 import org.scalatest.funsuite.AnyFunSuite
 
+import java.nio.charset.StandardCharsets.UTF_8
+
 class ListingSuite extends AnyFunSuite:
 
   test("Utf8Order compares code points, unlike String.compareTo"):
@@ -30,3 +32,38 @@ class ListingSuite extends AnyFunSuite:
     val ks = Seq("a/1", "a/2").map(k => k -> k)
     assert(Listing.page(ks.iterator, "", Some(""), None, 10).entries == Vector("a/1", "a/2"))
     intercept[IllegalArgumentException](Listing.page(ks.iterator, "", None, None, -1))
+
+  test("pager: entries Continue, a new group SkipGroup, its later keys SkipGroup, past the prefix Done"):
+    val p = Listing.pager[String]("p/", Some("/"), None, 10)
+    assert(p.start == "p/")
+    assert(p.offer("a", "a") == Listing.Step.Continue) // before the prefix: ignored
+    assert(p.offer("p/1", "p/1") == Listing.Step.Continue)
+    assert(p.offer("p/d/1", "x") == Listing.Step.SkipGroup("p/d/"))
+    assert(p.offer("p/d/2", "x") == Listing.Step.SkipGroup("p/d/"))
+    assert(p.offer("q", "q") == Listing.Step.Done)
+    assert(p.done)
+    assert(p.result == ListingPage(Vector(Listed.Entry("p/1", "p/1"), Listed.CommonPrefix("p/d/")), false))
+
+  test("pager: after inside a group skips that group; a key skipped by the caller is never missed"):
+    val p = Listing.pager[String]("", Some("/"), Some("a/x"), 10)
+    assert(p.offer("a/y", "a/y") == Listing.Step.SkipGroup("a/"))
+    assert(p.offer("c", "c") == Listing.Step.Continue) // the caller sought past a/ and left b out
+    assert(p.result.entries == Vector("c") && p.result.commonPrefixes.isEmpty)
+
+  test("pager: a full page is truncated by the next item, even one found after a skipped group"):
+    val p = Listing.pager[String]("", Some("/"), None, 1)
+    assert(p.offer("a/1", "x") == Listing.Step.SkipGroup("a/"))
+    assert(p.offer("b", "b") == Listing.Step.Done)
+    assert(p.result.truncated && p.result.nextAfter.contains("a/"))
+
+  test("pager: maxKeys 0 is done before any offer and not truncated"):
+    val p = Listing.pager[String]("", None, None, 0)
+    assert(p.done && p.offer("a", "a") == Listing.Step.Done && p.result == ListingPage(Vector.empty, false))
+
+  test("successorBytes is greater than every key starting with the group, and the least such byte string"):
+    assert(Listing.successorBytes("a/").toSeq == "a0".getBytes(UTF_8).toSeq)
+    val g = "x\uE000" // ends in a 3-byte character
+    val s = Listing.successorBytes(g)
+    val bytes = g.getBytes(UTF_8)
+    assert(s.length == bytes.length && s.last == (bytes.last + 1).toByte && s.init.sameElements(bytes.init))
+    intercept[IllegalArgumentException](Listing.successorBytes(""))
