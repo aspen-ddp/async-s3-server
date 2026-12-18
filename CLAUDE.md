@@ -115,7 +115,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `InvalidRange`. Listing: keys in UTF-8 byte
   order (`Listing.Utf8Order`, code points; not `String.compareTo`), `after` exclusive, and an `after` containing the
   delimiter past the prefix skips its whole group (rgw); `maxKeys` 0 is an empty, untruncated page. `Listing.page`
-  implements this over a key-ordered scan from `Listing.start(prefix, after)`.
+  implements this over a key-ordered scan from `Listing.start(prefix, after)`; `Listing.Pager` over a scan that is
+  asynchronous or seeks: it is offered one key at a time and answers `Continue`, `SkipGroup(g)` (the scan may seek to
+  `Listing.successorBytes(g)`) or `Done`, and `startBytes` starts a byte-ordered scan past the group of `after`.
   Multipart uploads list by key, then `uploadId` (ids should sort by creation). `storage.Multipart` holds what
   every backend shares: `complete` (part checks, ETag, checksum), `partChecksum`, `etag`; `GetObjectRequest.partNumber`
   serves one part (`InvalidPart` past the count). CompleteMultipartUpload is

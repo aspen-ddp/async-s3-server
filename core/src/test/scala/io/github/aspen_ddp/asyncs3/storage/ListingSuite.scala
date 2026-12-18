@@ -34,7 +34,7 @@ class ListingSuite extends AnyFunSuite:
     intercept[IllegalArgumentException](Listing.page(ks.iterator, "", None, None, -1))
 
   test("pager: entries Continue, a new group SkipGroup, its later keys SkipGroup, past the prefix Done"):
-    val p = Listing.pager[String]("p/", Some("/"), None, 10)
+    val p = Listing.Pager[String]("p/", Some("/"), None, 10)
     assert(p.start == "p/")
     assert(p.offer("a", "a") == Listing.Step.Continue) // before the prefix: ignored
     assert(p.offer("p/1", "p/1") == Listing.Step.Continue)
@@ -45,19 +45,19 @@ class ListingSuite extends AnyFunSuite:
     assert(p.result == ListingPage(Vector(Listed.Entry("p/1", "p/1"), Listed.CommonPrefix("p/d/")), false))
 
   test("pager: after inside a group skips that group; a key skipped by the caller is never missed"):
-    val p = Listing.pager[String]("", Some("/"), Some("a/x"), 10)
+    val p = Listing.Pager[String]("", Some("/"), Some("a/x"), 10)
     assert(p.offer("a/y", "a/y") == Listing.Step.SkipGroup("a/"))
     assert(p.offer("c", "c") == Listing.Step.Continue) // the caller sought past a/ and left b out
     assert(p.result.entries == Vector("c") && p.result.commonPrefixes.isEmpty)
 
   test("pager: a full page is truncated by the next item, even one found after a skipped group"):
-    val p = Listing.pager[String]("", Some("/"), None, 1)
+    val p = Listing.Pager[String]("", Some("/"), None, 1)
     assert(p.offer("a/1", "x") == Listing.Step.SkipGroup("a/"))
     assert(p.offer("b", "b") == Listing.Step.Done)
     assert(p.result.truncated && p.result.nextAfter.contains("a/"))
 
   test("pager: maxKeys 0 is done before any offer and not truncated"):
-    val p = Listing.pager[String]("", None, None, 0)
+    val p = Listing.Pager[String]("", None, None, 0)
     assert(p.done && p.offer("a", "a") == Listing.Step.Done && p.result == ListingPage(Vector.empty, false))
 
   test("successorBytes is greater than every key starting with the group, and the least such byte string"):
@@ -67,3 +67,11 @@ class ListingSuite extends AnyFunSuite:
     val bytes = g.getBytes(UTF_8)
     assert(s.length == bytes.length && s.last == (bytes.last + 1).toByte && s.init.sameElements(bytes.init))
     intercept[IllegalArgumentException](Listing.successorBytes(""))
+
+  test("pager: startBytes is past the group of after, else the UTF-8 of start"):
+    assert(Listing.Pager[String]("", Some("/"), Some("a/x"), 10).startBytes.toSeq == Listing.successorBytes("a/").toSeq)
+    assert(Listing.Pager[String]("", Some("/"), Some("d/"), 10).startBytes.toSeq == Listing.successorBytes("d/").toSeq)
+    assert(Listing.Pager[String]("p/", Some("/"), Some("a"), 10).startBytes.toSeq == "p/".getBytes(UTF_8).toSeq)
+    assert(Listing.Pager[String]("", None, Some("a/x"), 10).startBytes.toSeq == "a/x".getBytes(UTF_8).toSeq)
+    // after before the prefix: its group is not one of this listing's
+    assert(Listing.Pager[String]("p/", Some("/"), Some("a/x"), 10).startBytes.toSeq == "p/".getBytes(UTF_8).toSeq)

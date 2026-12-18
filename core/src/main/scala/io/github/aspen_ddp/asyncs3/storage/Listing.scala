@@ -56,7 +56,8 @@ object Listing:
 
   /** One page of a listing, built from keys pushed one at a time: for backends whose ordered scans are asynchronous
     * or seek. Offer keys from `start` on, in `Utf8Order` and distinct, until `offer` answers `Done` or the keys run
-    * out; then take `result`. The scan may leave keys out (keys it does not list, keys of a group it skips), as
+    * out; then take `result`. A scan by UTF-8 bytes may start at `startBytes`, and seek to `successorBytes(g)` on
+    * `SkipGroup(g)`. The scan may leave keys out (keys it does not list, keys of a group it skips), as
     * long as those it offers are in order. Rules as `page`. Mutable and not thread safe: one per listing.
     */
   final class Pager[A](prefix: String, delimiter: Option[String], after: Option[String], maxKeys: Int):
@@ -70,6 +71,12 @@ object Listing:
 
     /** Where the scan starts (inclusive) */
     def start: String = Listing.start(prefix, after)
+
+    /** Where a scan by UTF-8 bytes starts (inclusive): past the group of `after`, whose keys are all skipped, when
+      * `after` falls in one; else the UTF-8 of `start`
+      */
+    def startBytes: Array[Byte] =
+      after.flatMap(groupOf).fold(start.getBytes(java.nio.charset.StandardCharsets.UTF_8))(successorBytes)
 
     /** Whether the page is complete: nothing more need be offered */
     def done: Boolean = finished
@@ -107,9 +114,6 @@ object Listing:
         delim.flatMap: d =>
           val i = key.indexOf(d, prefix.length)
           if i < 0 then None else Some(key.substring(0, i + d.length))
-
-  def pager[A](prefix: String, delimiter: Option[String], after: Option[String], maxKeys: Int): Pager[A] =
-    Pager(prefix, delimiter, after, maxKeys)
 
   /** The least byte string greater than the UTF-8 of every key starting with `group`: its UTF-8 with the last byte
     * incremented (UTF-8 has no 0xFF byte, so nothing carries). For backends whose scans seek by UTF-8 bytes; the
