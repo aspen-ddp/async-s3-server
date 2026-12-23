@@ -1,16 +1,18 @@
-"""Compares an s3-tests JUnit report with the pass list: the pass rate, the pass-listed tests that did not pass
-(regressions), and the passing tests the list does not have yet.
+"""Compares an s3-tests JUnit report with the pass lists: the pass rate, the pass-listed tests that did not pass
+(regressions), and the passing tests no list has yet.
 
   python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml --pass-list scripts/s3-tests/phase1-pass-list.txt
-      [--subset] [--update] [--exceptions FILE]
+      [--pass-list scripts/s3-tests/phase2-pass-list.txt] [--subset] [--update] [--exceptions FILE]
+
+--pass-list may be repeated: the lists are one set for every check.
 
 Exits 1 if there are regressions. A pass-listed test missing from the report is a regression, unless --subset says
 the run was partial (pytest -k ...): then only the pass-listed tests that ran are checked. --update adds every test
-that passed to the pass list; it never removes one, so a regression stays listed (and reported) until fixed or
-removed by hand.
+that passed and is on no list to the last list given; it never removes one, so a regression stays listed (and
+reported) until fixed or removed by hand.
 
 --exceptions names a file of pass-listed tests that are known gaps of the server under test (lines `node-id  # reason`;
-blank and `#` lines are ignored). They are removed from the pass list before regressions are computed, so they never
+blank and `#` lines are ignored). They are removed from the pass lists before regressions are computed, so they never
 fail the run; one that passed is listed ("the list can shrink"). An exception naming a test not on the pass list is an
 error: exit 2.
 """
@@ -97,13 +99,15 @@ def read_pass_list(path):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--junit", required=True)
-    parser.add_argument("--pass-list", required=True)
+    parser.add_argument("--pass-list", required=True, action="append",
+                        help="may be repeated; --update adds to the last")
     parser.add_argument("--subset", action="store_true", help="a partial run: check only the listed tests that ran")
     parser.add_argument("--exceptions", help="a file of pass-listed tests that are known gaps (node-id  # reason)")
-    parser.add_argument("--update", action="store_true", help="add every test that passed to the pass list")
+    parser.add_argument("--update", action="store_true", help="add the newly passing tests to the last pass list")
     args = parser.parse_args(argv)
     results = parse_junit(args.junit)
-    pass_list = read_pass_list(args.pass_list)
+    lists = [read_pass_list(path) for path in args.pass_list]
+    pass_list = set().union(*lists)
     try:
         exceptions = read_pass_list(args.exceptions) if args.exceptions else set()
         exceptions = {line.split("#", 1)[0].strip() for line in exceptions}
@@ -113,11 +117,11 @@ def main(argv):
         return 2
     report = compare(results, checked, args.subset)
     if args.update:
-        updated = pass_list | {t for t, ok in results.items() if ok}
-        with open(args.pass_list, "w") as f:
-            f.writelines(t + "\n" for t in sorted(updated))
-        pass_list = updated
-        report = compare(results, updated - exceptions, args.subset)
+        added = {t for t, ok in results.items() if ok} - pass_list
+        with open(args.pass_list[-1], "w") as f:
+            f.writelines(t + "\n" for t in sorted(lists[-1] | added))
+        pass_list |= added
+        report = compare(results, pass_list - exceptions, args.subset)
     # Only regressions leave out the exceptions: an excepted test that passed is on the list, so not newly passing.
     report.newly_passing = sorted({t for t, ok in results.items() if ok} - pass_list)
     report.excepted = len(exceptions)

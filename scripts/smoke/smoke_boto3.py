@@ -6,6 +6,7 @@ import tempfile
 
 import boto3
 from boto3.s3.transfer import TransferConfig
+from botocore.exceptions import ClientError
 
 MIB = 1024 * 1024
 BUCKET = "smoke-boto3"
@@ -22,6 +23,17 @@ def sha256(path):
         for chunk in iter(lambda: f.read(MIB), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def refused(call, **request):
+    """The call fails with 412 Precondition Failed."""
+    try:
+        call(**request)
+    except ClientError as e:
+        status = e.response["ResponseMetadata"]["HTTPStatusCode"]
+        check(status == 412, f"{request}: status {status}")
+    else:
+        check(False, f"{request}: not refused")
 
 
 def main():
@@ -51,6 +63,13 @@ def main():
     listed = [o["Key"] for page in pages for o in page.get("Contents", [])]
     check(len(pages) == 3, f"{len(pages)} pages")
     check(listed == keys, f"listed {listed}")
+
+    etag = s3.put_object(Bucket=BUCKET, Key="cond", Body=b"first", IfNoneMatch="*")["ETag"]
+    refused(s3.put_object, Bucket=BUCKET, Key="cond", Body=b"second", IfNoneMatch="*")
+    refused(s3.delete_object, Bucket=BUCKET, Key="cond", IfMatch='"bad"')
+    s3.delete_object(Bucket=BUCKET, Key="cond", IfMatch=etag)
+    left = s3.list_objects_v2(Bucket=BUCKET, Prefix="cond").get("KeyCount")
+    check(left == 0, f"{left} objects left after the conditional delete")
 
     everything = keys + ["small", "large"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})

@@ -22,10 +22,10 @@ Decided, kept as they are
 - `InvalidChunkSizeError` is answered with status 403 and `Chunk`/`BadChunkSize` elements from memory of AWS's
   response; the code and message are confirmed by client reports, the status is not (AWS's docs could not be read
   when it was written)
+- `If-None-Match` with an ETag on a write stays `NotImplemented` (AWS documents only `*`); four s3-tests fail for it:
+  test_put_object_ifnonmatch_good, test_put_object_ifnonmatch_failed, test_put_object_if_match and
+  test_multipart_put_object_if_match
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - CopyObject, and UploadPartCopy (`x-amz-copy-source` with `uploadId`). s3fs needs CopyObject to rename, chmod or
   touch a file (scripts/smoke/s3fs.sh avoids those)
-- Conditional deletes: `ETag`, `LastModifiedTime`, `Size` in DeleteObjects' `Object`; `If-Match`,
-  `x-amz-if-match-last-modified-time`, `x-amz-if-match-size` on DeleteObject (test_delete_object_if_match_*)
-- Conditional PUT (`If-Match`, `If-None-Match: *` reach the backend as a precondition, which Phase 1 backends refuse)

@@ -12,7 +12,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
@@ -104,8 +104,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
-  (`precondition`, `versionId`, ...) with `NotImplemented`; a later-phase operation (`copyObject`) has a default
-  that refuses it, so backends need not implement it yet. Bucket `created` and object `lastModified` are kept to the
+  (`versionId`, ...) with `NotImplemented`; a later-phase operation (`copyObject`) has a default
+  that refuses it, so backends need not implement it yet. Conditional writes and deletes are part of the contract:
+  a `precondition` (`WritePrecondition.check`, judged at commit) or `condition` (`DeleteCondition.check`, judged
+  as the object is removed) is honoured, never ignored; PUT and Complete over no object fail `If-Match` with
+  `NoSuchKey`, a delete of one succeeds. Bucket `created` and object `lastModified` are kept to the
   millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
   serves read-only views of an object's immutable chunks captured under its lock (an overwrite never alters a GET
   under way). Backends own their `ExecutionContext`, may be called concurrently, are strongly
@@ -145,8 +148,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     non-ASCII octets read as UTF-8 when valid, else ISO-8859-1); more than 2048 UTF-8 bytes of names and values →
     `MetadataTooLarge`. `NotImplemented`:
     `x-amz-server-side-encryption*`, `x-amz-tagging`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
-    `If-None-Match` other than `*`; `If-Match`/`If-None-Match: *` go to the backend as a `precondition`, which
-    Phase 1 backends refuse. Ignored: ACL headers, `x-amz-storage-class`. Answer `200` with `ETag`,
+    `If-None-Match` other than `*`, `If-Unmodified-Since`. `If-Match` (an ETag or `*`) or `If-None-Match: *` goes to
+    the backend as a `precondition` (false → `412`, `If-Match` over no object → `404`); both → `InvalidRequest`.
+    Ignored: `If-Modified-Since`, ACL headers, `x-amz-storage-class`. Answer `200` with `ETag`,
     `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`: the checksum the body carried, or S3's default, a
     CRC64NVME the server computes (`S3Handler.defaultChecksum`, also for UploadPart; `BodyDigests.checksumDefaulted`
     marks it), stored like a sent one and so shown by checksum mode and listings
@@ -168,7 +172,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
     the count. In checksum mode a part shows its own checksum (`ObjectData.partChecksum`) with the object's
     `x-amz-checksum-type` (s3-tests)
-  - DeleteObject `204`, a missing key too; `If-Match`, `x-amz-if-match-last-modified-time` or `x-amz-if-match-size` → `NotImplemented` (refused, never ignored)
+  - DeleteObject `204`, a missing key too, whatever its conditions. `If-Match` (an ETag or `*`),
+    `x-amz-if-match-last-modified-time` (an HTTP date or ISO-8601, compared at whole seconds) and
+    `x-amz-if-match-size` (`DeleteConditions`; unparsable → `InvalidArgument`) go to the backend as a `condition`,
+    all of which must hold, else `412`. `If-None-Match` and `If-Unmodified-Since` → `NotImplemented`;
+    `If-Modified-Since` is ignored
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
     `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped
@@ -197,8 +205,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     checksum or payload hash deletes nothing
   - Whole-request `MalformedXML` (nothing deleted): root not `Delete` (any namespace), no `Object` or more than
     1000, an `Object` without a non-empty `Key`, a `Key` or `VersionId` given twice or holding elements, more than 8000 elements (`MaxElements`, bounding the parse
-    tree's memory), bad XML or a DTD. `ETag`, `LastModifiedTime` or `Size` in an
-    `Object` (conditional delete) → `NotImplemented`. `Quiet` is on when its trimmed text is `true` in any case.
+    tree's memory), bad XML or a DTD. `ETag`, `LastModifiedTime` and `Size` in an
+    `Object` are its `condition`, as DeleteObject's headers; one that does not parse, is given twice or holds
+    elements makes the whole request `MalformedXML`. `Quiet` is on when its trimmed text is `true` in any case.
     Keys are taken untrimmed; an empty `VersionId` is none
   - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`, a
     `VersionId` other than `null` → `InvalidArgument` (`null` is the current object). The backend gets the rest
@@ -231,8 +240,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     or `ETag`, either given twice or holding elements (`XmlElement.leafText`). `ETag` trimmed, quotes removed; a
     part's `Checksum<ALG>` as sent. Headers: one `x-amz-checksum-<alg>` is the object's checksum (a trailing `-N`
     removed); `x-amz-checksum-type` (`COMPOSITE`/`FULL_OBJECT`, any case, else `InvalidRequest`; must be the
-    upload's type, else `InvalidRequest`); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`/`If-None-Match: *` → backend
-    precondition (Phase 1 backends: `NotImplemented`)
+    upload's type, else `InvalidRequest`); `x-amz-mp-object-size` (digits, else `InvalidArgument`); `If-Match`,
+    `If-None-Match` and `If-Unmodified-Since` as on PutObject. A condition that fails leaves the upload and its parts
+    as they were
   - `Multipart.complete` checks, in order: part numbers ascending (`InvalidPartOrder`; a number repeated in a
     row counts once, its last entry winning, as rgw: s3-tests `test_multipart_resend_first_finishes_last`); each part uploaded
     with that ETag and, when sent, that checksum (`InvalidPart`; a subset of the parts may be listed, the rest are
@@ -244,9 +254,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     checked only against an algorithm chosen at Create: differs → `BadDigest`; sent for an upload without an
     algorithm → `InvalidRequest`
   - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
-    returned (rgw), once `x-amz-mp-object-size`, the checksum and the checksum type agree with it
-    (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + rawPath, else `http://<Host><rawPath>`), `Bucket`, `Key`,
-    quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
+    returned (rgw), whatever the condition, once `x-amz-mp-object-size`, the checksum and the checksum type agree
+    with it (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + rawPath,
+    else `http://<Host><rawPath>`), `Bucket`, `Key`, quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
   - ListParts (`GET ?uploadId=`): `max-parts` as `max-keys` (`ListOperations.parseCount`, ArgumentName
     `max-parts`), `part-number-marker` (digits fitting an `Int`, else `InvalidArgument`). `200` `ListPartsResult`:
@@ -330,7 +340,7 @@ sbt core/test     # core only
 sbt netty/test    # netty only
 sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test and staged)
 scripts/smoke/aws-cli.sh   # also boto3, rclone, restic, mc, s3fs, mountpoint-s3 .sh: real clients vs StandaloneServer (77 = tool missing)
-scripts/s3-tests/run.sh    # ceph/s3-tests vs scripts/s3-tests/phase1-pass-list.txt (exit 1 = a listed test regressed)
+scripts/s3-tests/run.sh    # ceph/s3-tests vs the pass lists in scripts/s3-tests/ (exit 1 = a listed test regressed)
 python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report and cleanup shim
 scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orphan JVM, log kept, exit hooks, cache)
 ```
@@ -355,4 +365,7 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
 - The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its access key, because owner identity
   here is the access key id; `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
-- The pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout
+- There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes),
+  checked as one (`report.py --pass-list`, repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
+  replaces both
+- A pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

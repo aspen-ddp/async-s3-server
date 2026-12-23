@@ -1,0 +1,14 @@
+s3tests/functional/test_s3.py::test_atomic_conditional_write_1mb
+s3tests/functional/test_s3.py::test_atomic_dual_conditional_write_1mb
+s3tests/functional/test_s3.py::test_delete_object_if_match
+s3tests/functional/test_s3.py::test_delete_object_if_match_last_modified_time
+s3tests/functional/test_s3.py::test_delete_object_if_match_size
+s3tests/functional/test_s3.py::test_delete_objects_if_match
+s3tests/functional/test_s3.py::test_delete_objects_if_match_last_modified_time
+s3tests/functional/test_s3.py::test_delete_objects_if_match_size
+s3tests/functional/test_s3.py::test_put_object_ifmatch_failed
+s3tests/functional/test_s3.py::test_put_object_ifmatch_good
+s3tests/functional/test_s3.py::test_put_object_ifmatch_nonexisted_failed
+s3tests/functional/test_s3.py::test_put_object_ifmatch_overwrite_existed_good
+s3tests/functional/test_s3.py::test_put_object_ifnonmatch_nonexisted_good
+s3tests/functional/test_s3.py::test_put_object_ifnonmatch_overwrite_existed_failed

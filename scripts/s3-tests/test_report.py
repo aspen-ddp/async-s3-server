@@ -162,6 +162,33 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(status, 0, out)
         self.assertIn("excepted: 1", out)
 
+    def test_several_pass_lists_are_one_set(self):
+        path = self.write("j.xml", junit(("a", "failure"), ("b", "failure"), ("c", None), ("d", None)))
+        one = self.write("one.txt", f"{nid('a')}\n{nid('c')}\n")
+        two = self.write("two.txt", f"{nid('b')}\n{nid('d')}\n")
+        lists = ("--junit", path, "--pass-list", one, "--pass-list", two)
+        status, out = self.run_main(*lists)
+        self.assertEqual(status, 1, out)
+        self.assertIn(f"regressions: 2\n  {nid('a')}\n  {nid('b')}\n", out)
+        self.assertIn("newly passing: 0", out)
+        exc = self.write("exc.txt", f"{nid('a')}\n{nid('b')}\n")
+        status, out = self.run_main(*lists, "--exceptions", exc)
+        self.assertEqual(status, 0, out)
+        self.assertIn("excepted: 2", out)
+
+    def test_update_adds_to_the_last_pass_list_only(self):
+        path = self.write("j.xml", junit(("a", None), ("b", None), ("c", None)))
+        first = f"# phase 1\n{nid('a')}\n"
+        one = self.write("one.txt", first)
+        two = self.write("two.txt", f"{nid('b')}\n")
+        status, out = self.run_main("--junit", path, "--pass-list", one, "--pass-list", two, "--update")
+        self.assertEqual(status, 0, out)
+        self.assertIn("newly passing: 0", out)
+        with open(one) as f:
+            self.assertEqual(f.read(), first)
+        with open(two) as f:
+            self.assertEqual(f.read(), f"{nid('b')}\n{nid('c')}\n")
+
     def test_an_empty_run_reports_zero_percent(self):
         self.assertTrue(format_report(Report(0, 0, [], [])).startswith("s3-tests: 0 passed of 0 (0.0%)"))
 

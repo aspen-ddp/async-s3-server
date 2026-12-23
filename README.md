@@ -8,6 +8,16 @@ The build has three modules: `core`, which holds the server-agnostic HTTP types 
 no server dependencies; `netty`, an adapter that serves `core` over Netty; and `testkit`, the conformance suite
 every storage backend runs against itself, published so other projects can test their backends.
 
+## Conditional writes and deletes
+
+PutObject and CompleteMultipartUpload take `If-Match` (an ETag or `*`) and `If-None-Match: *`; DeleteObject takes
+`If-Match`, `x-amz-if-match-last-modified-time` and `x-amz-if-match-size`, and DeleteObjects the `ETag`,
+`LastModifiedTime` and `Size` of each `Object`. A condition that does not hold is `412 PreconditionFailed`
+(`404 NoSuchKey` for `If-Match` on a write with no object; a delete of a missing key succeeds). The backend judges
+them: `WritePrecondition.check` when it commits a write, `DeleteCondition.check` when it removes an object.
+`If-None-Match` with an ETag on a write, and other conditions a write or delete does not support, are refused with
+`NotImplemented`.
+
 ## Testing a backend
 
 `testkit`'s `StorageBackendConformance` is a ScalaTest `AsyncFunSuite` trait holding the behaviour every
@@ -75,17 +85,23 @@ scripts/smoke/mountpoint-s3.sh
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from
 [ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
 (or `S3TESTS_DIR`). It writes `target/s3-tests/junit.xml` and compares it with
-`scripts/s3-tests/phase1-pass-list.txt`: it fails only if a listed test did not pass, and names the tests that pass
-but are not listed yet. To add them, run
-`python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml --pass-list scripts/s3-tests/phase1-pass-list.txt --update`
-(it only adds; a test is removed from the list by hand).
+`scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes), as one list: it
+fails only if a listed test did not pass, and names the tests that pass but are not listed yet. To add them to the
+Phase 2 list, run
+
+```
+python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml \
+  --pass-list scripts/s3-tests/phase1-pass-list.txt --pass-list scripts/s3-tests/phase2-pass-list.txt --update
+```
+
+(it only adds, to the last list given; a test is removed from a list by hand).
 
 With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-17, 240 of 998
-tests pass (24.0%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
+As of 2026-12-22, 254 of 999
+tests pass (25.4%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
 encryption, CopyObject, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
 for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

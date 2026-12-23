@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs ceph/s3-tests (test_s3.py and test_headers.py) against the standalone in-memory server and compares the result
-# with the Phase 1 pass list. Exits 1 if a pass-listed test did not pass; failing tests outside the list are expected.
-# Exits 2 if pytest did not complete a run.
+# with the Phase 1 and Phase 2 pass lists. Exits 1 if a pass-listed test did not pass; failing tests outside the lists
+# are expected. Exits 2 if pytest did not complete a run.
 #
 #   scripts/s3-tests/run.sh                    # the full run (several minutes)
 #   scripts/s3-tests/run.sh -k bucket_list     # extra arguments go to pytest
@@ -10,14 +10,20 @@
 # scripts/lib/keys.sh) instead of starting the standalone one. S3TESTS_EXCEPTIONS=<file> lists pass-listed tests that
 # are known gaps of that server ("node-id  # reason" per line); see report.py --exceptions.
 #
-# Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (default
-# scripts/s3-tests/phase1-pass-list.txt). Needs uv; the first run builds a venv in target/s3-tests-venv.
+# Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (one list, in place of both
+# scripts/s3-tests/phase1-pass-list.txt and phase2-pass-list.txt). Needs uv; the first run builds a venv in
+# target/s3-tests-venv.
 # Output: target/s3-tests/{junit.xml,pytest.log,s3tests.conf}. The ceph checkout is left untouched.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 
 S3TESTS_DIR=${S3TESTS_DIR:-$REPO_ROOT/../ceph/src/test/rgw/s3-tests}
-S3TESTS_PASS_LIST=${S3TESTS_PASS_LIST:-$REPO_ROOT/scripts/s3-tests/phase1-pass-list.txt}
+if [[ -n "${S3TESTS_PASS_LIST:-}" ]]; then
+  pass_lists=(--pass-list "$S3TESTS_PASS_LIST")
+else
+  pass_lists=(--pass-list "$REPO_ROOT/scripts/s3-tests/phase1-pass-list.txt"
+    --pass-list "$REPO_ROOT/scripts/s3-tests/phase2-pass-list.txt")
+fi
 [[ -f "$S3TESTS_DIR/s3tests/functional/test_s3.py" ]] || {
   echo "run.sh: no s3-tests checkout at $S3TESTS_DIR (set S3TESTS_DIR)" >&2; exit 2; }
 command -v uv >/dev/null || { echo "run.sh: uv is required (https://docs.astral.sh/uv/)" >&2; exit 2; }
@@ -120,5 +126,5 @@ subset=()
 (( $# > 0 )) && subset=(--subset)
 exceptions=()
 [[ -n "${S3TESTS_EXCEPTIONS:-}" ]] && exceptions=(--exceptions "$S3TESTS_EXCEPTIONS")
-python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" --pass-list "$S3TESTS_PASS_LIST" \
+python3 -I "$REPO_ROOT/scripts/s3-tests/report.py" --junit "$out/junit.xml" "${pass_lists[@]}" \
   "${subset[@]}" "${exceptions[@]}"
