@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.{Executors, ThreadLocalRandom, TimeUnit, TimeoutException}
@@ -105,6 +106,32 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
 
   /** All of a read object's bytes. */
   protected def bodyOf(data: ObjectData): Future[Array[Byte]] = ByteStream.readAll(data.body, Int.MaxValue)
+
+  protected def bytes(s: String): Array[Byte] = s.getBytes(UTF_8)
+
+  /** The stored object's bytes. */
+  protected def readObject(bucket: String, key: String): Future[Array[Byte]] =
+    backend.getObject(GetObjectRequest(bucket, key)).flatMap(bodyOf)
+
+  /** The stored object's bytes, as text. */
+  protected def content(bucket: String, key: String): Future[String] = readObject(bucket, key).map(String(_, UTF_8))
+
+  /** Runs the writes of `key` at once, each paired with the bytes it would store: one succeeds, the others fail
+    * `PreconditionFailed`, and the winner's bytes are stored.
+    */
+  protected def exactlyOneWins(bucket: String, key: String,
+    writes: Seq[(String, () => Future[ObjectInfo])]): Future[Assertion] =
+    val started = writes.map((_, write) => write().transform(Success(_)))
+    for
+      outcomes <- Future.sequence(started)
+      stored <- content(bucket, key)
+    yield
+      val winners = writes.zip(outcomes).collect { case ((body, _), Success(_)) => body }
+      val refused = outcomes.count:
+        case Failure(_: S3Error.PreconditionFailed) => true
+        case _ => false
+      assert(winners.size == 1 && refused == writes.size - 1, outcomes)
+      assert(stored == winners.head)
 
   /** A body that records reads and cancellation; it holds `bytes`. */
   protected final class RecordingStream(bytes: Array[Byte] = Array.emptyByteArray) extends ByteStream:

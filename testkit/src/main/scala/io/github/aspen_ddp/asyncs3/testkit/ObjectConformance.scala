@@ -4,10 +4,11 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.temporal.ChronoUnit
 import org.scalatest.Assertion
-import scala.concurrent.Future
+import scala.concurrent.{Future, Promise}
 import scala.util.{Failure, Success}
 
 /** Object operations: putObject, getObject, headObject, deleteObject and deleteObjects, on top of the bucket
@@ -23,12 +24,6 @@ trait ObjectConformance extends ConformanceSupport:
     yield ()
 
   private val x = "x".getBytes(UTF_8)
-
-  private def bytes(s: String): Array[Byte] = s.getBytes(UTF_8)
-
-  /** The object's bytes, as text. */
-  private def content(bucket: String, key: String): Future[String] =
-    backend.getObject(GetObjectRequest(bucket, key)).flatMap(bodyOf).map(String(_, UTF_8))
 
   conformance("putObject stores the bytes; headObject and getObject return the same info"):
     val bytes = "hello, objects".getBytes(UTF_8)
@@ -237,32 +232,61 @@ trait ObjectConformance extends ConformanceSupport:
       stored <- content(b, "k")
     yield assert(body.reads == 0 && body.cancelled && stored == "old")
 
-  /** Eight concurrent PUTs of `key` under `precondition`, with distinct bodies: one succeeds, the others fail
-    * `PreconditionFailed`, and the winner's bytes are stored.
-    */
-  private def exactlyOneWins(bucket: String, key: String, precondition: WritePrecondition): Future[Assertion] =
-    val bodies = (1 to 8).map(n => s"writer $n")
-    val puts = bodies.map(body => conditional(bucket, key, bytes(body), precondition).transform(Success(_)))
-    for
-      outcomes <- Future.sequence(puts)
-      stored <- content(bucket, key)
-    yield
-      val winners = bodies.zip(outcomes).collect { case (body, Success(_)) => body }
-      val refused = outcomes.count:
-        case Failure(_: S3Error.PreconditionFailed) => true
-        case _ => false
-      assert(winners.size == 1 && refused == 7, outcomes)
-      assert(stored == winners.head)
+  /** Eight concurrent PUTs of `key` under `precondition`, with distinct bodies: exactly one wins. */
+  private def onePutWins(bucket: String, key: String, precondition: WritePrecondition): Future[Assertion] =
+    exactlyOneWins(bucket, key, (1 to 8).map: n =>
+      val body = s"writer $n"
+      body -> (() => conditional(bucket, key, bytes(body), precondition)))
 
   conformance("of 8 concurrent If-None-Match: * PUTs of one key exactly one succeeds"):
-    newBucket().flatMap(exactlyOneWins(_, "k", WritePrecondition.IfNoneMatch))
+    newBucket().flatMap(onePutWins(_, "k", WritePrecondition.IfNoneMatch))
 
   conformance("of 8 concurrent If-Match PUTs on one ETag exactly one succeeds"):
     for
       b <- newBucket()
       old <- putBytes(b, "k", bytes("old"))
-      result <- exactlyOneWins(b, "k", WritePrecondition.IfMatch(old.etag))
+      result <- onePutWins(b, "k", WritePrecondition.IfMatch(old.etag))
     yield result
+
+  /** A PUT of `text` under `precondition` whose digests are held back: `run` runs once the backend has read the
+    * whole body, and only after it do the digests arrive. So the condition that answers is the one at commit.
+    */
+  private def overtaken(bucket: String, key: String, text: String, precondition: WritePrecondition)(
+    run: => Future[Any]): Future[ObjectInfo] =
+    val data = bytes(text)
+    val digests = Promise[BodyDigests]()
+    val ended = Promise[Unit]()
+    val body = new ByteStream:
+      private val inner = ByteStream(data)
+      def read(): Future[Option[ByteBuffer]] = inner.read().map: chunk =>
+        if chunk.isEmpty then ended.trySuccess(())
+        chunk
+      def cancel(): Unit = inner.cancel()
+    val put = backend.putObject(PutObjectRequest(bucket, key, data.length.toLong, body, digests.future, "OWNER",
+      precondition = Some(precondition)))
+    for
+      _ <- ended.future
+      _ <- run
+      _ = digests.success(digestsOf(data))
+      info <- put
+    yield info
+
+  conformance("If-None-Match: * is judged at commit: a key stored while the body arrived fails the PUT"):
+    for
+      b <- newBucket()
+      _ <- failure[S3Error.PreconditionFailed](
+        overtaken(b, "k", "held", WritePrecondition.IfNoneMatch)(putBytes(b, "k", bytes("plain"))))
+      stored <- content(b, "k")
+    yield assert(stored == "plain")
+
+  conformance("If-Match is judged at commit: an object replaced while the body arrived fails the PUT"):
+    for
+      b <- newBucket()
+      old <- putBytes(b, "k", bytes("old"))
+      _ <- failure[S3Error.PreconditionFailed](
+        overtaken(b, "k", "held", WritePrecondition.IfMatch(old.etag))(putBytes(b, "k", bytes("newer"))))
+      stored <- content(b, "k")
+    yield assert(stored == "newer")
 
   conformance("a conditional delete deletes on a match and fails PreconditionFailed otherwise"):
     // For each condition, on its own key: one that does not hold (none for *), then one that does.

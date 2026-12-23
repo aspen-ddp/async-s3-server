@@ -34,11 +34,6 @@ trait MultipartConformance extends ConformanceSupport:
   protected def completeUpload(bucket: String, key: String, uploadId: String, parts: PartInfo*): Future[ObjectInfo] =
     backend.completeMultipartUpload(completing(bucket, key, uploadId, parts*))
 
-  private def readObject(bucket: String, key: String): Future[Array[Byte]] =
-    backend.getObject(GetObjectRequest(bucket, key)).flatMap(bodyOf)
-
-  private def bytes(s: String): Array[Byte] = s.getBytes(UTF_8)
-
   conformance("createMultipartUpload records the upload; ids sort by creation"):
     val meta = ObjectMetadata(contentType = Some("text/plain"), user = Vector("a" -> "1"))
     for
@@ -261,12 +256,32 @@ trait MultipartConformance extends ConformanceSupport:
       right <- matching(b, "k", old.etag)
       info <- backend.completeMultipartUpload(right)
       replaced <- readObject(b, "k")
+      // A refused upload is still there: it lists its part, and completes once the condition holds.
+      mismatched <- backend.listParts(ListPartsRequest(b, "k", wrong.uploadId))
+      _ <- backend.completeMultipartUpload(wrong.copy(precondition = Some(WritePrecondition.IfMatch(info.etag))))
       missing <- matching(b, "none", "*")
       _ <- failure[S3Error.NoSuchKey](backend.completeMultipartUpload(missing))
       _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "none")))
+      _ <- backend.completeMultipartUpload(missing.copy(precondition = None))
+      created <- content(b, "none")
     yield
+      assert(mismatched.parts.map(_.partNumber) == Vector(1) && created == "new")
       assert(kept.sameElements(bytes("old")))
       assert(info.partsCount.contains(1) && replaced.sameElements(bytes("new")))
+
+  conformance("of 8 uploads of one key completed concurrently with If-None-Match: * exactly one succeeds"):
+    for
+      b <- newBucket()
+      completions <- oneAfterAnother(1 to 8): n =>
+        val body = s"upload $n"
+        for
+          u <- upload(b, "k")
+          p <- part(b, "k", u.uploadId, 1, bytes(body))
+        yield
+          val request = completing(b, "k", u.uploadId, p).copy(precondition = Some(WritePrecondition.IfNoneMatch))
+          body -> (() => backend.completeMultipartUpload(request))
+      result <- exactlyOneWins(b, "k", completions)
+    yield result
 
   conformance("a conditional completion repeated after it succeeded answers the object"):
     for
