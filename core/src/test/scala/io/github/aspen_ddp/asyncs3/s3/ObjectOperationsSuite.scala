@@ -161,23 +161,81 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(r2.status == 400 && code(b2).contains("EntityTooLarge"))
     assert(Seq(s1, s2).forall(s => s.reads.get == 0 && s.cancelled))
 
-  test("later-phase PUT and DELETE headers are NotImplemented and store nothing"):
+  test("later-phase PUT headers are NotImplemented and store nothing"):
     val h = handler()
     for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-tagging" -> "a=b",
-        "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x",
-        "If-None-Match" -> "\"abc\"") do
+        "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x") do
       val stream = Recording("x".getBytes(UTF_8))
       val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs), Some(stream))
       assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
       assert(stream.cancelled, hs)
     assert(get(h, "k")._1.status == 404)
-    assert(get(h, "k", Headers("If-Match" -> "\"abc\""), method = "DELETE")._1.status == 501)
-    for hs <- Seq("x-amz-if-match-last-modified-time" -> "Wed, 21 Oct 2015 07:28:00 GMT", "X-Amz-If-Match-Size" -> "3")
-    do
-      put(h, "d", "abc".getBytes(UTF_8))
-      val (r, body) = get(h, "d", Headers(hs), method = "DELETE")
-      assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
-      assert(get(h, "d")._1.status == 200, hs)
+
+  /** The quoted ETag of `bar`. */
+  private val BarTag = "\"37b51d194a7513e45b56f6524f2d51f2\""
+
+  test("conditional PUTs: 200, 412 and 404 as S3 answers them"):
+    val h = handler()
+    def write(key: String, body: String, header: (String, String)): (Int, Option[String]) =
+      val (r, doc) = put(h, key, body.getBytes(UTF_8), Headers(header))
+      (r.status, Option.when(r.status != 200)(code(doc)).flatten)
+    def stored(key: String): String = new String(get(h, key)._2, UTF_8)
+    val refused = (412, Some("PreconditionFailed"))
+    assert(write("k", "bar", "If-None-Match" -> "*") == (200, None))
+    assert(write("k", "new", "If-None-Match" -> "*") == refused)
+    assert(stored("k") == "bar")
+    for tag <- Seq(BarTag, BarTag.stripPrefix("\"").stripSuffix("\""), "*") do
+      assert(write("k", "bar", "If-Match" -> tag) == (200, None), tag)
+    assert(write("k", "new", "If-Match" -> "\"abc\"") == refused)
+    assert(write("k", "new", "If-Match" -> "") == refused)
+    assert(stored("k") == "bar")
+    assert(write("none", "new", "If-Match" -> BarTag) == (404, Some("NoSuchKey")))
+    assert(get(h, "none")._1.status == 404)
+
+  test("If-None-Match with an ETag on a PUT is NotImplemented; with If-Match it is InvalidRequest"):
+    val h = handler()
+    for (headers, status, expected) <- Seq(
+        (Headers("If-None-Match" -> "\"abc\""), 501, "NotImplemented"),
+        (Headers("If-Match" -> "\"a\"", "If-None-Match" -> "*"), 400, "InvalidRequest"),
+        (Headers("If-Match" -> "\"a\"", "If-None-Match" -> "\"abc\""), 400, "InvalidRequest"),
+        // A repeated header is all of its values, not the first one.
+        (Headers("If-None-Match" -> "*", "If-None-Match" -> "\"abc\""), 501, "NotImplemented")) do
+      val stream = Recording("x".getBytes(UTF_8))
+      val (r, body) = put(h, "k", "x".getBytes(UTF_8), headers, Some(stream))
+      assert(r.status == status && code(body).contains(expected), headers)
+      assert(stream.cancelled, headers)
+    assert(get(h, "k")._1.status == 404)
+
+  private def delete(h: S3Handler, key: String, headers: (String, String)*): (HttpResponse, Array[Byte]) =
+    get(h, key, Headers(headers*), method = "DELETE")
+
+  test("conditional DELETEs: 204 and 412; 204 for a missing key"):
+    val h = handler()
+    for (name, no, yes) <- Seq(
+        ("If-Match", "\"abc\"", BarTag),
+        ("If-Match", "", "*"),
+        ("x-amz-if-match-last-modified-time", "Sun, 06 Dec 2026 08:09:11 GMT", LastModified),
+        ("x-amz-if-match-last-modified-time", "2026-12-06T08:09:09Z", "2026-12-06T08:09:10Z"),
+        ("X-Amz-If-Match-Size", "4", " 3 ")) do
+      put(h, "d", "bar".getBytes(UTF_8))
+      val (refused, body) = delete(h, "d", name -> no)
+      assert(refused.status == 412 && code(body).contains("PreconditionFailed"), (name, no))
+      assert(get(h, "d")._1.status == 200, (name, no))
+      assert(delete(h, "d", name -> yes)._1.status == 204, (name, yes))
+      assert(get(h, "d")._1.status == 404, (name, yes))
+      assert(delete(h, "d", name -> no)._1.status == 204, (name, "missing"))
+
+  test("a DELETE condition that does not parse is InvalidArgument and deletes nothing"):
+    val h = handler()
+    put(h, "d", "bar".getBytes(UTF_8))
+    for headers <- Seq(
+        Seq("x-amz-if-match-last-modified-time" -> "yesterday"),
+        Seq("x-amz-if-match-size" -> "x"),
+        Seq("x-amz-if-match-size" -> "-1"),
+        Seq("x-amz-if-match-size" -> "3", "x-amz-if-match-size" -> "4")) do
+      val (r, body) = delete(h, "d", headers*)
+      assert(r.status == 400 && code(body).contains("InvalidArgument"), headers)
+      assert(get(h, "d")._1.status == 200, headers)
 
   /** Makes `key` a multipart object of a 5 MiB part and the 3-byte part `end`; returns its quoted ETag. */
   private def multipart(h: S3Handler, key: String): String =

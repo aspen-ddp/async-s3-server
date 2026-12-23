@@ -195,6 +195,24 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     val doc = ok(complete(h, "k", id, parts))
     assert(TestXml.child(doc, "Location").contains("https://s3.public.example:8443/bkt1/k"))
 
+  test("a completion's condition: 412 over an object, the upload stays; 200 once it holds"):
+    val h = handler()
+    val old = "old".getBytes(UTF_8)
+    send(h, signed("PUT", path("k"), payload = SigV4.sha256Hex(old), body = ByteStream(old),
+      headers = Headers("Content-Length" -> "3")))
+    val id = create(h, "k")
+    val etag = uploadPart(h, "k", id, 1, tail)._1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    def completing(headers: (String, String)*) = complete(h, "k", id, Seq(1 -> etag), Headers(headers*))
+    val (r, body) = completing("If-None-Match" -> "*")
+    assert(r.status == 412 && code(body).contains("PreconditionFailed"))
+    val (both, bothBody) = completing("If-None-Match" -> "*", "If-Match" -> "*")
+    assert(both.status == 400 && code(bothBody).contains("InvalidRequest"))
+    assert(new String(send(h, signed("GET", path("k")))._2, UTF_8) == "old")
+    assert(send(h, signed("GET", path("k"), s"uploadId=$id"))._1.status == 200)
+    assert(send(h, signed("DELETE", path("k")))._1.status == 204)
+    ok(completing("If-None-Match" -> "*"))
+    assert(new String(send(h, signed("GET", path("k")))._2, UTF_8) == "end")
+
   private def checksumOf(alg: ChecksumAlgorithm, bytes: Array[Byte]): String =
     val d = alg.newDigest()
     d.update(ByteBuffer.wrap(bytes))

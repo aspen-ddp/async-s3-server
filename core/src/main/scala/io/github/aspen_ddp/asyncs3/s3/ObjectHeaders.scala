@@ -89,12 +89,21 @@ object ObjectHeaders:
       .find(n => RefusedNames.contains(n) || RefusedPrefixes.exists(n.startsWith))
       .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))
 
-  /** `If-Match` and `If-None-Match: *` become the backend's precondition (Phase 2); another `If-None-Match` is
-    * refused here.
+  /** `If-Match` and `If-None-Match: *` become the backend's precondition. Refused here: the two together
+    * (InvalidRequest, they contradict each other) and another `If-None-Match` (NotImplemented).
     */
   def writePrecondition(headers: Headers): Either[S3Error, Option[WritePrecondition]] =
-    (headers.get("If-Match"), headers.get("If-None-Match")) match
-      case (_, Some(v)) if v.trim != "*" => Left(S3Error.NotImplemented("If-None-Match other than * is not implemented"))
-      case (_, Some(_)) => Right(Some(WritePrecondition.IfNoneMatch))
+    (combined(headers, "If-Match"), combined(headers, "If-None-Match")) match
+      case (Some(_), Some(_)) =>
+        Left(S3Error.InvalidRequest("If-Match and If-None-Match cannot be combined on a write"))
+      case (None, Some(v)) if v.trim != "*" =>
+        Left(S3Error.NotImplemented("If-None-Match other than * is not implemented"))
+      case (None, Some(_)) => Right(Some(WritePrecondition.IfNoneMatch))
       case (Some(v), None) => Right(Some(WritePrecondition.IfMatch(Preconditions.unquote(v.trim))))
       case (None, None) => Right(None)
+
+  /** The header's value, a repeated header's values joined with `,` (RFC 9110, section 5.3): a condition sent twice
+    * is judged or refused as a whole, never by its first value alone.
+    */
+  private[s3] def combined(headers: Headers, name: String): Option[String] =
+    Option(headers.getAll(name)).filter(_.nonEmpty).map(_.mkString(","))

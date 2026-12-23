@@ -35,7 +35,7 @@ object Preconditions:
   private[s3] def unquote(t: String): String =
     if t.length >= 2 && t.startsWith("\"") && t.endsWith("\"") then t.substring(1, t.length - 1) else t
 
-  private def parseDate(v: String): Option[Instant] =
+  private[s3] def parseDate(v: String): Option[Instant] =
     parseDate(v, ZonedDateTime.now(ZoneOffset.UTC).getYear)
 
   private val Rfc850 = """[A-Za-z]+, (\d{2})-([A-Za-z]{3})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT""".r

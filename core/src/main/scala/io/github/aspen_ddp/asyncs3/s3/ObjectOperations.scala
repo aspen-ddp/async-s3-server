@@ -74,20 +74,17 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
               val headers = describe(request, info, range).set("Content-Length", length.toString)
               Future.successful(HttpResponse(range.fold(200)(_ => 206), headers))
 
-  /** DeleteObject's conditions (Phase 2): refused rather than ignored, so that a delete never happens unchecked. */
-  private val DeleteConditions = Seq("If-Match", "x-amz-if-match-last-modified-time", "x-amz-if-match-size")
-
   def deleteObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
     val checked =
       for
         _ <- versionCheck(request.query)
-        _ <- Either.cond(!DeleteConditions.exists(request.http.headers.contains), (),
-          S3Error.NotImplemented("Conditional deletes are not implemented"))
-      yield ()
+        condition <- DeleteConditions.fromHeaders(request.http.headers)
+      yield condition
     checked match
       case Left(error) => Future.failed(error)
-      case Right(()) => backend.deleteObject(DeleteObjectRequest(bucket, key)).map(_ => HttpResponse(204))
+      case Right(condition) =>
+        backend.deleteObject(DeleteObjectRequest(bucket, key, condition = condition)).map(_ => HttpResponse(204))
 
   /** The conditions, then the range: `Right(None)` serves the whole object. */
   private def select(headers: Headers, info: ObjectInfo): Either[S3Error, Option[ByteRange]] =

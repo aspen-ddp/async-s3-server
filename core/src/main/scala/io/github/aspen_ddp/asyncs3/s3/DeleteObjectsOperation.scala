@@ -2,8 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{DeleteObjectsRequest, DeleteResult, HeadBucketRequest, ObjectIdentifier,
-  StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{DeleteCondition, DeleteObjectsRequest, DeleteResult, HeadBucketRequest,
+  ObjectIdentifier, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.{ExecutionContext, Future}
@@ -61,10 +61,8 @@ object DeleteObjectsOperation:
   /** The most elements parsed: room for `Object`, `Key`, `VersionId` and a few more per object. */
   val MaxElements: Int = 8 * MaxObjects
 
-  /** A requested deletion: the key as sent, and its `VersionId` (non-empty) as sent. */
-  private final case class Entry(key: String, versionId: Option[String])
-
-  private val Conditions = Seq("ETag", "LastModifiedTime", "Size")
+  /** A requested deletion: the key as sent, its `VersionId` (non-empty) as sent, and its conditions. */
+  private final case class Entry(key: String, versionId: Option[String], condition: Option[DeleteCondition])
 
   /** Quiet mode and the entries, or a failure of the whole request. */
   private def parse(body: Array[Byte]): Either[S3Error, (Boolean, Vector[Entry])] =
@@ -74,23 +72,20 @@ object DeleteObjectsOperation:
       else
         val parsed = objects.map: o =>
           for
-            key <- o.leafText("Key")
+            key <- o.leafText("Key").flatMap(_.filter(_.nonEmpty).toRight(S3Error.MalformedXML()))
             versionId <- o.leafText("VersionId")
-          yield (key.filter(_.nonEmpty), versionId.filter(_.nonEmpty))
-        if parsed.exists(p => p.isLeft || p.exists(_._1.isEmpty)) then Left(S3Error.MalformedXML())
-        else if objects.exists(o => Conditions.exists(o.child(_).isDefined)) then
-          Left(S3Error.NotImplemented("Conditional deletes are not implemented"))
-        else
+            condition <- DeleteConditions.fromXml(o)
+          yield Entry(key, versionId.filter(_.nonEmpty), condition)
+        parsed.collectFirst { case Left(error) => error }.toLeft:
           val quiet = root.child("Quiet").exists(_.text.trim.equalsIgnoreCase("true"))
-          val entries = parsed.collect { case Right((Some(key), versionId)) => Entry(key, versionId) }
-          Right((quiet, entries))
+          (quiet, parsed.collect { case Right(entry) => entry })
 
   /** The core's own per-key checks: key length and version id (`null` is the current object). */
   private def identify(entry: Entry): Either[S3Error, ObjectIdentifier] =
     val keyBytes = entry.key.getBytes(UTF_8).length
     if keyBytes > Router.MaxKeyBytes then Left(S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
     else if entry.versionId.exists(_ != "null") then Left(S3Error.InvalidArgument("Invalid version id specified"))
-    else Right(ObjectIdentifier(entry.key))
+    else Right(ObjectIdentifier(entry.key, condition = entry.condition))
 
   private def render(quiet: Boolean, outcomes: Vector[(Entry, Either[S3Error, DeleteResult])]): Array[Byte] =
     val w = XmlWriter()

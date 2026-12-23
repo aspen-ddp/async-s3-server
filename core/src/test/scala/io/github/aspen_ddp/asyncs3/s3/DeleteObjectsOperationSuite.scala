@@ -177,14 +177,49 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     assert(r2.status == 400 && code(b2).contains("MalformedXML"))
     assert(exists(h, "a"))
 
-  test("conditional deletes are NotImplemented and delete nothing"):
+  private val ModifiedIso = "2026-12-06T08:09:10.000Z"
+  private val ModifiedHttp = "Sun, 06 Dec 2026 08:09:10 GMT"
+
+  private def conditionalObject(key: String, conditions: String): String =
+    s"<Object><Key>$key</Key>$conditions</Object>"
+
+  test("each object's conditions are judged on their own"):
+    val h = handler()
+    Seq("a", "b", "c", "d").foreach(put(h, _))
+    val etag = run(h, "HEAD", path("a"))._1.headers.get("ETag").get
+    val result = ok(post(h, "<Delete>" +
+      conditionalObject("a", s"<ETag>${XmlWriter.escape(etag)}</ETag>") +
+      conditionalObject("b", "<Size>9</Size>") +
+      conditionalObject("c", s"<LastModifiedTime>$ModifiedIso</LastModifiedTime>") +
+      conditionalObject("d", s"<LastModifiedTime> $ModifiedHttp </LastModifiedTime>") +
+      "</Delete>"))
+    assert(keysOf(result, "Deleted") == Vector("a", "c", "d"))
+    val errors = entries(result, "Error")
+    assert(keysOf(result, "Error") == Vector("b"))
+    assert(TestXml.child(errors.head, "Code").contains("PreconditionFailed"))
+    assert(!exists(h, "a") && exists(h, "b") && !exists(h, "c") && !exists(h, "d"))
+
+  test("an empty ETag is a condition that is false"):
     val h = handler()
     put(h, "a")
-    for condition <- Seq("<ETag>x</ETag>", "<LastModifiedTime>2026-12-06T08:09:10.000Z</LastModifiedTime>",
-        "<Size>1</Size>") do
-      val (r, body) = post(h, s"<Delete><Object><Key>a</Key></Object><Object><Key>a</Key>$condition</Object></Delete>")
-      assert(r.status == 501 && code(body).contains("NotImplemented"), condition)
-      assert(exists(h, "a"))
+    val result = ok(post(h, s"<Delete>${conditionalObject("a", "<ETag></ETag>")}</Delete>"))
+    assert(entries(result, "Error").flatMap(TestXml.child(_, "Code")) == Vector("PreconditionFailed"))
+    assert(exists(h, "a"))
+
+  test("a condition that does not parse is MalformedXML and deletes nothing"):
+    val h = handler()
+    put(h, "a"); put(h, "b")
+    for condition <- Seq("<Size>x</Size>", "<Size>-1</Size>", "<LastModifiedTime>x</LastModifiedTime>",
+        "<ETag>a</ETag><ETag>b</ETag>", "<ETag>a<b/></ETag>") do
+      val (r, body) = post(h, s"<Delete>${objects(Seq("a"))}${conditionalObject("b", condition)}</Delete>")
+      assert(r.status == 400 && code(body).contains("MalformedXML"), condition)
+      assert(exists(h, "a") && exists(h, "b"), condition)
+
+  test("1000 objects with every condition are within the element limit"):
+    val every = "<VersionId>null</VersionId><ETag>x</ETag>" +
+      s"<LastModifiedTime>$ModifiedIso</LastModifiedTime><Size>1</Size>"
+    val xml = (1 to 1000).map(i => conditionalObject(s"k$i", every)).mkString("<Delete>", "", "</Delete>")
+    assert(keysOf(ok(post(handler(), xml)), "Deleted").size == 1000)
 
   test("a body that fails verification deletes nothing"):
     val h = handler()
