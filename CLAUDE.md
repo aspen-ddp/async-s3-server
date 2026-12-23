@@ -216,7 +216,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `200` `DeleteResult`, one entry per `Object` in request order: `Deleted` (`Key`, `VersionId` when sent,
     `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
     (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,
-    `x-amz-bypass-governance-retention`, `x-amz-expected-bucket-owner`, `x-amz-request-payer`
+    `x-amz-bypass-governance-retention`, `x-amz-expected-bucket-owner`, `x-amz-request-payer`, and the condition
+    headers (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `x-amz-if-match-*`): its
+    conditions are in the XML
 - Multipart (`MultipartOperations`; limits in `storage.Multipart`: parts 1-10000, at most 5 GiB, all but the
   last at least 5 MiB in a completion):
   - CreateMultipartUpload (`POST ?uploads`): metadata and refused headers as PutObject (`ObjectHeaders.metadata`,
@@ -224,7 +226,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `x-amz-checksum-type` (`COMPOSITE`/`FULL_OBJECT`, any case; else, or without an algorithm → `InvalidRequest`;
     default `FULL_OBJECT` for CRC64NVME, else `COMPOSITE`; CRC64NVME+`COMPOSITE` or SHA*+`FULL_OBJECT` →
     `InvalidRequest`). `200` `InitiateMultipartUploadResult` (`Bucket`, `Key`, `UploadId`), with
-    `x-amz-checksum-algorithm`/`x-amz-checksum-type` headers when set. The body is not read
+    `x-amz-checksum-algorithm`/`x-amz-checksum-type` headers when set. The body is not read. Condition headers are
+    ignored, here and on UploadPart: neither replaces an object
   - UploadPart: `partNumber` absent, not digits or outside 1-10000 → `InvalidArgument` (ArgumentName
     `partNumber`); no length → `MissingContentLength`; over 5 GiB → `EntityTooLarge`;
     `x-amz-server-side-encryption*` → `NotImplemented` (all refused unread, body cancelled). The backend checks

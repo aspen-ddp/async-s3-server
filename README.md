@@ -15,8 +15,15 @@ PutObject and CompleteMultipartUpload take `If-Match` (an ETag or `*`) and `If-N
 `LastModifiedTime` and `Size` of each `Object`. A condition that does not hold is `412 PreconditionFailed`
 (`404 NoSuchKey` for `If-Match` on a write with no object; a delete of a missing key succeeds). The backend judges
 them: `WritePrecondition.check` when it commits a write, `DeleteCondition.check` when it removes an object.
-`If-None-Match` with an ETag on a write, and other conditions a write or delete does not support, are refused with
-`NotImplemented`.
+
+Refused with `NotImplemented`: `If-None-Match` with an ETag and `If-Unmodified-Since` on PutObject and
+CompleteMultipartUpload; `If-None-Match` and `If-Unmodified-Since` on DeleteObject. Ignored: `If-Modified-Since` on
+these three, and every condition header on DeleteObjects (whose conditions are in its XML), CreateMultipartUpload and
+UploadPart.
+
+A client that repeats a conditional PutObject it had already won, its answer lost say, gets `412`: the object it wrote
+now fails the condition (unless that object meets it, as any does `If-Match: *`). It can read the object back and
+compare. A repeated CompleteMultipartUpload answers the object it made, while the key still holds it.
 
 ## Testing a backend
 

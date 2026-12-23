@@ -303,7 +303,10 @@ final case class ListUploadsResult(
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
-  * never a stale one, and changes nothing.
+  * never a stale one, and changes nothing. A call with a condition that cannot tell whether its own write or delete
+  * happened fails with `InternalError` or `ServiceUnavailable`, never with the condition's error and never with
+  * success; what it finds may settle its answer: the object a completion's parts produced (`CompleteUploadRequest`),
+  * or, for a delete, that there is no object.
   *
   * Every method may be called concurrently from any thread. A backend owns its
   * `ExecutionContext` and must be strongly consistent: once a call's Future completes, every later call sees its
