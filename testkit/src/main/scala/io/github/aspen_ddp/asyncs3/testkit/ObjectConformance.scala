@@ -5,8 +5,10 @@ import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
 import java.nio.charset.StandardCharsets.UTF_8
+import java.time.temporal.ChronoUnit
+import org.scalatest.Assertion
 import scala.concurrent.Future
-import scala.util.Success
+import scala.util.{Failure, Success}
 
 /** Object operations: putObject, getObject, headObject, deleteObject and deleteObjects, on top of the bucket
   * operations. No listing.
@@ -21,6 +23,12 @@ trait ObjectConformance extends ConformanceSupport:
     yield ()
 
   private val x = "x".getBytes(UTF_8)
+
+  private def bytes(s: String): Array[Byte] = s.getBytes(UTF_8)
+
+  /** The object's bytes, as text. */
+  private def content(bucket: String, key: String): Future[String] =
+    backend.getObject(GetObjectRequest(bucket, key)).flatMap(bodyOf).map(String(_, UTF_8))
 
   conformance("putObject stores the bytes; headObject and getObject return the same info"):
     val bytes = "hello, objects".getBytes(UTF_8)
@@ -178,20 +186,162 @@ trait ObjectConformance extends ConformanceSupport:
       _ <- backend.deleteBucket(DeleteBucketRequest(b))
     yield assert(e.bucket == b)
 
+  // Conditional writes and deletes.
+
+  conformance("If-None-Match: * stores a new key and fails PreconditionFailed over an object"):
+    for
+      b <- newBucket()
+      info <- conditional(b, "k", bytes("first"), WritePrecondition.IfNoneMatch)
+      _ <- failure[S3Error.PreconditionFailed](
+        conditional(b, "k", bytes("second"), WritePrecondition.IfNoneMatch))
+      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      stored <- content(b, "k")
+    yield assert(head == info && stored == "first")
+
+  conformance("If-Match replaces the object it names, or any with *, and fails PreconditionFailed over another"):
+    for
+      b <- newBucket()
+      first <- putBytes(b, "k", bytes("first"))
+      second <- conditional(b, "k", bytes("second"), WritePrecondition.IfMatch(first.etag))
+      _ <- failure[S3Error.PreconditionFailed](
+        conditional(b, "k", bytes("stale"), WritePrecondition.IfMatch(first.etag)))
+      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      kept <- content(b, "k")
+      _ <- conditional(b, "k", bytes("any"), WritePrecondition.IfMatch("*"))
+      replaced <- content(b, "k")
+    yield assert(head == second && kept == "second" && replaced == "any")
+
+  conformance("If-Match of a missing key fails NoSuchKey, and so does one of a deleted key; " +
+    "If-None-Match then succeeds"):
+    for
+      b <- newBucket()
+      _ <- oneAfterAnother(Seq("*", "0" * 32)): tag =>
+        failure[S3Error.NoSuchKey](conditional(b, "k", x, WritePrecondition.IfMatch(tag)))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      info <- putBytes(b, "k", x)
+      _ <- backend.deleteObject(DeleteObjectRequest(b, "k"))
+      _ <- oneAfterAnother(Seq("*", info.etag)): tag =>
+        failure[S3Error.NoSuchKey](conditional(b, "k", x, WritePrecondition.IfMatch(tag)))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      _ <- conditional(b, "k", bytes("again"), WritePrecondition.IfNoneMatch)
+      stored <- content(b, "k")
+    yield assert(stored == "again")
+
+  conformance("a PUT whose condition is false cancels its body unread"):
+    val body = RecordingStream(x)
+    for
+      b <- newBucket()
+      _ <- putBytes(b, "k", bytes("old"))
+      _ <- failure[S3Error.PreconditionFailed](backend.putObject(PutObjectRequest(b, "k", 1, body, Future.never,
+        "OWNER", precondition = Some(WritePrecondition.IfNoneMatch))))
+      stored <- content(b, "k")
+    yield assert(body.reads == 0 && body.cancelled && stored == "old")
+
+  /** Eight concurrent PUTs of `key` under `precondition`, with distinct bodies: one succeeds, the others fail
+    * `PreconditionFailed`, and the winner's bytes are stored.
+    */
+  private def exactlyOneWins(bucket: String, key: String, precondition: WritePrecondition): Future[Assertion] =
+    val bodies = (1 to 8).map(n => s"writer $n")
+    val puts = bodies.map(body => conditional(bucket, key, bytes(body), precondition).transform(Success(_)))
+    for
+      outcomes <- Future.sequence(puts)
+      stored <- content(bucket, key)
+    yield
+      val winners = bodies.zip(outcomes).collect { case (body, Success(_)) => body }
+      val refused = outcomes.count:
+        case Failure(_: S3Error.PreconditionFailed) => true
+        case _ => false
+      assert(winners.size == 1 && refused == 7, outcomes)
+      assert(stored == winners.head)
+
+  conformance("of 8 concurrent If-None-Match: * PUTs of one key exactly one succeeds"):
+    newBucket().flatMap(exactlyOneWins(_, "k", WritePrecondition.IfNoneMatch))
+
+  conformance("of 8 concurrent If-Match PUTs on one ETag exactly one succeeds"):
+    for
+      b <- newBucket()
+      old <- putBytes(b, "k", bytes("old"))
+      result <- exactlyOneWins(b, "k", WritePrecondition.IfMatch(old.etag))
+    yield result
+
+  conformance("a conditional delete deletes on a match and fails PreconditionFailed otherwise"):
+    // For each condition, on its own key: one that does not hold (none for *), then one that does.
+    val conditions: Seq[(String, ObjectInfo => (Option[DeleteCondition], DeleteCondition))] =
+      def seconds(info: ObjectInfo) = info.lastModified.truncatedTo(ChronoUnit.SECONDS)
+      Seq(
+        "etag" -> (i => (Some(DeleteCondition(etag = Some("0" * 32))), DeleteCondition(etag = Some(i.etag)))),
+        "any" -> (_ => (None, DeleteCondition(etag = Some("*")))),
+        "time" -> (i => (Some(DeleteCondition(lastModified = Some(seconds(i).minusSeconds(1)))),
+          DeleteCondition(lastModified = Some(seconds(i))))),
+        "size" -> (i => (Some(DeleteCondition(size = Some(i.size + 1))), DeleteCondition(size = Some(i.size)))))
+    def delete(b: String, key: String, condition: DeleteCondition) =
+      backend.deleteObject(DeleteObjectRequest(b, key, condition = Some(condition)))
+    newBucket().flatMap: b =>
+      oneAfterAnother(conditions): (key, of) =>
+        for
+          _ <- putBytes(b, key, bytes("body"))
+          info <- backend.headObject(HeadObjectRequest(b, key))
+          (no, yes) = of(info)
+          _ <- oneAfterAnother(no.toSeq)(c => failure[S3Error.PreconditionFailed](delete(b, key, c)))
+          kept <- content(b, key)
+          result <- delete(b, key, yes)
+          _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, key)))
+        yield assert(kept == "body" && result == DeleteResult(), key)
+      .map(_ => succeed)
+
+  conformance("a conditional delete of a missing key succeeds"):
+    val condition = DeleteCondition(Some("0" * 32), Some(java.time.Instant.EPOCH), Some(99))
+    for
+      b <- newBucket()
+      result <- backend.deleteObject(DeleteObjectRequest(b, "missing", condition = Some(condition)))
+      any <- backend.deleteObject(DeleteObjectRequest(b, "missing", condition = Some(DeleteCondition(Some("*")))))
+    yield assert(result == DeleteResult() && any == DeleteResult())
+
+  conformance("deleteObjects judges each identifier's own condition"):
+    val wrong = Some(DeleteCondition(size = Some(99)))
+    for
+      b <- newBucket()
+      a <- putBytes(b, "a", x)
+      _ <- oneAfterAnother(Seq("b", "c"))(putBytes(b, _, x))
+      ids = Vector(ObjectIdentifier("a", condition = Some(DeleteCondition(Some(a.etag)))),
+        ObjectIdentifier("b", condition = wrong), ObjectIdentifier("c"),
+        ObjectIdentifier("missing", condition = wrong))
+      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      _ <- keysAre(b, present = Seq("b"), absent = Seq("a", "c", "missing"))
+      kept <- content(b, "b")
+    yield
+      assert(results.map(_._1) == ids && kept == "x")
+      results.map(_._2) match
+        case Vector(Right(first), Left(_: S3Error.PreconditionFailed), Right(third), Right(fourth)) =>
+          assert(Seq(first, third, fourth).forall(_ == DeleteResult()))
+        case other => fail(s"unexpected results: $other")
+
+  conformance("deleteObjects of one key twice, once with a false condition, answers both mentions in order"):
+    val ids = Vector(ObjectIdentifier("a", condition = Some(DeleteCondition(size = Some(99)))), ObjectIdentifier("a"))
+    for
+      b <- newBucket()
+      _ <- putBytes(b, "a", x)
+      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      _ <- keysAre(b, present = Seq.empty, absent = Seq("a"))
+    yield
+      assert(results.map(_._1) == ids)
+      // The false condition is judged on the object, or, if the other mention went first, on nothing.
+      results(0)._2 match
+        case Right(_) | Left(_: S3Error.PreconditionFailed) => ()
+        case other => fail(s"unexpected result: $other")
+      assert(results(1)._2 == Right(DeleteResult()))
+
   // Phase 1 limits and checks every backend makes (the SPI's scaladoc states them).
 
-  conformance("later-phase object fields are NotImplemented, and a refused PUT's body is cancelled"):
-    val body = RecordingStream()
+  conformance("a versionId is NotImplemented"):
     for
       b <- newBucket()
       _ <- oneAfterAnother(Seq[() => Future[?]](
-        () => backend.putObject(PutObjectRequest(b, "k", 0, body, Future.never, "o",
-          precondition = Some(WritePrecondition.IfNoneMatch))),
         () => backend.getObject(GetObjectRequest(b, "k", versionId = Some("v"))),
         () => backend.headObject(HeadObjectRequest(b, "k", versionId = Some("v"))),
         () => backend.deleteObject(DeleteObjectRequest(b, "k", versionId = Some("v")))))(f =>
         failure[S3Error.NotImplemented](f()))
-    yield assert(body.cancelled)
+    yield succeed
 
   conformance("deleteObjects with a versionId is NotImplemented and deletes nothing"):
     val ids = Vector(ObjectIdentifier("a"), ObjectIdentifier("a", Some("v1")))

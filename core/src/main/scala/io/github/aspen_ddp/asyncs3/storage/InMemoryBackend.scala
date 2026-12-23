@@ -60,11 +60,19 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")
 
+  private def checkPrecondition(b: BucketState, key: String, precondition: Option[WritePrecondition]): Unit =
+    precondition.foreach(p => orThrow(p.check(key, b.objects.get(key).map(_.info))))
+
+  /** Removes `key`'s object, if there is one and `condition` allows it. */
+  private def delete(b: BucketState, key: String, condition: Option[DeleteCondition]): Either[S3Error, DeleteResult] =
+    val checked = (for c <- condition; o <- b.objects.get(key) yield c.check(o.info)).getOrElse(Right(()))
+    checked.map: _ =>
+      b.objects.remove(key)
+      DeleteResult()
+
   def putObject(request: PutObjectRequest): Future[ObjectInfo] =
     val checked = locked:
-      if request.precondition.isDefined then throw NotImplemented("Conditional writes are not implemented")
-      bucket(request.bucket)
-      ()
+      checkPrecondition(bucket(request.bucket), request.key, request.precondition)
     checked
       .recoverWith:
         case e =>
@@ -79,6 +87,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     if digests.length != request.length || chunks.iterator.map(_.length.toLong).sum != request.length then
       throw IncompleteBody()
     val b = bucket(request.bucket)
+    checkPrecondition(b, request.key, request.precondition)
     val info = ObjectInfo(
       key = request.key,
       size = request.length,
@@ -135,16 +144,13 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = locked:
     refuseVersion(request.versionId)
-    bucket(request.bucket).objects.remove(request.key)
-    DeleteResult()
+    orThrow(delete(bucket(request.bucket), request.key, request.condition))
 
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
     locked:
-      val objects = bucket(request.bucket).objects
+      val b = bucket(request.bucket)
       request.objects.foreach(id => refuseVersion(id.versionId))
-      request.objects.map: id =>
-        objects.remove(id.key)
-        id -> Right(DeleteResult())
+      request.objects.map(id => id -> delete(b, id.key, id.condition))
 
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
     val ListObjectsRequest(name, prefix, delimiter, after, maxKeys) = request
@@ -190,7 +196,6 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
           info
 
   def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo] = locked:
-    if request.precondition.isDefined then throw NotImplemented("Conditional writes are not implemented")
     val b = bucket(request.bucket)
     b.uploads.get(request.uploadId).filter(_.info.key == request.key) match
       case None =>
@@ -200,6 +205,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
           case None => throw NoSuchUpload(request.uploadId)
       case Some(up) =>
         val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
+        checkPrecondition(b, request.key, request.precondition)
         val info = ObjectInfo(request.key, c.size, c.etag, now(), up.info.owner, up.info.metadata, c.checksum,
           Some(c.parts.size))
         val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)

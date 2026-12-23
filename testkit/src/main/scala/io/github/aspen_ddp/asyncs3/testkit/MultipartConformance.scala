@@ -225,16 +225,58 @@ trait MultipartConformance extends ConformanceSupport:
       _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))
     yield succeed
 
-  conformance("a completion with a precondition is NotImplemented"):
+  conformance("a completion with If-None-Match: * over an object fails PreconditionFailed " +
+    "and leaves the upload usable"):
+    for
+      b <- newBucket()
+      old <- putBytes(b, "k", bytes("old"))
+      u <- upload(b, "k")
+      p <- part(b, "k", u.uploadId, 1, bytes("new"))
+      request = completing(b, "k", u.uploadId, p)
+      _ <- failure[S3Error.PreconditionFailed](
+        backend.completeMultipartUpload(request.copy(precondition = Some(WritePrecondition.IfNoneMatch))))
+      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      kept <- readObject(b, "k")
+      parts <- backend.listParts(ListPartsRequest(b, "k", u.uploadId))
+      _ <- backend.completeMultipartUpload(request)
+      completed <- readObject(b, "k")
+    yield
+      assert(head == old && kept.sameElements(bytes("old")))
+      assert(parts.parts == Vector(p))
+      assert(completed.sameElements(bytes("new")))
+
+  conformance("a completion with If-Match: true, false, and of a missing key"):
+    /** An upload of `key` with one part, and its completion under `If-Match: etag`. */
+    def matching(b: String, key: String, etag: String): Future[CompleteUploadRequest] =
+      for
+        u <- upload(b, key)
+        p <- part(b, key, u.uploadId, 1, bytes("new"))
+      yield completing(b, key, u.uploadId, p).copy(precondition = Some(WritePrecondition.IfMatch(etag)))
+    for
+      b <- newBucket()
+      old <- putBytes(b, "k", bytes("old"))
+      wrong <- matching(b, "k", "0" * 32)
+      _ <- failure[S3Error.PreconditionFailed](backend.completeMultipartUpload(wrong))
+      kept <- readObject(b, "k")
+      right <- matching(b, "k", old.etag)
+      info <- backend.completeMultipartUpload(right)
+      replaced <- readObject(b, "k")
+      missing <- matching(b, "none", "*")
+      _ <- failure[S3Error.NoSuchKey](backend.completeMultipartUpload(missing))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "none")))
+    yield
+      assert(kept.sameElements(bytes("old")))
+      assert(info.partsCount.contains(1) && replaced.sameElements(bytes("new")))
+
+  conformance("a conditional completion repeated after it succeeded answers the object"):
     for
       b <- newBucket()
       u <- upload(b, "k")
-      p <- part(b, "k", u.uploadId, 1, bytes("x"))
-      request = completing(b, "k", u.uploadId, p)
-      _ <- failure[S3Error.NotImplemented](
-        backend.completeMultipartUpload(request.copy(precondition = Some(WritePrecondition.IfNoneMatch))))
+      p <- part(b, "k", u.uploadId, 1, bytes("one"))
+      request = completing(b, "k", u.uploadId, p).copy(precondition = Some(WritePrecondition.IfNoneMatch))
       info <- backend.completeMultipartUpload(request)
-    yield assert(info.partsCount.contains(1))
+      again <- backend.completeMultipartUpload(request)
+    yield assert(again == info)
 
   // ---- Listing parts and uploads ----
 

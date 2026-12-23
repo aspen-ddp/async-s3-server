@@ -4,6 +4,7 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import scala.concurrent.Future
 
 /** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity).
@@ -67,10 +68,42 @@ final case class ByteRange(first: Long, last: Long):
 final case class ObjectData(info: ObjectInfo, range: Option[ByteRange], body: ByteStream,
   partChecksum: Option[Checksum] = None)
 
-/** A condition on the object a write replaces (conditional PUT, Phase 2). */
+/** A condition on the object a write replaces (`StorageBackend` says when it is judged). */
 enum WritePrecondition:
+  /** `If-Match`: the object's ETag is `etag` (no quotes); `"*"`: there is any object. */
   case IfMatch(etag: String)
   case IfNoneMatch // If-None-Match: *
+
+  /** Whether a write of `key` over `existing` (`None`: no object) may proceed. `IfNoneMatch` over an object, and
+    * `IfMatch` of another ETag, fail `PreconditionFailed`; `IfMatch` over no object fails `NoSuchKey`.
+    */
+  def check(key: String, existing: Option[ObjectInfo]): Either[S3Error, Unit] = this match
+    case IfNoneMatch =>
+      if existing.isEmpty then Right(()) else Left(S3Error.PreconditionFailed("If-None-Match"))
+    case IfMatch(etag) =>
+      existing match
+        case None => Left(S3Error.NoSuchKey(key))
+        case Some(info) if etag == "*" || etag == info.etag => Right(())
+        case Some(_) => Left(S3Error.PreconditionFailed("If-Match"))
+
+/** The conditions of a delete on the object it removes; all those set must hold. `etag` has no quotes, and `"*"`
+  * is any object. `lastModified` compares with the object's at whole seconds, as `Last-Modified` shows it.
+  */
+final case class DeleteCondition(
+  etag: Option[String] = None,
+  lastModified: Option[Instant] = None,
+  size: Option[Long] = None):
+
+  /** Whether `existing` may be deleted; else `PreconditionFailed` naming the first condition that does not hold, in
+    * the order ETag, time, size. A delete of a missing object is not checked: it succeeds.
+    */
+  def check(existing: ObjectInfo): Either[S3Error, Unit] =
+    def seconds(t: Instant): Instant = t.truncatedTo(ChronoUnit.SECONDS)
+    if etag.exists(e => e != "*" && e != existing.etag) then Left(S3Error.PreconditionFailed("If-Match"))
+    else if lastModified.exists(seconds(_) != seconds(existing.lastModified)) then
+      Left(S3Error.PreconditionFailed("x-amz-if-match-last-modified-time"))
+    else if size.exists(_ != existing.size) then Left(S3Error.PreconditionFailed("x-amz-if-match-size"))
+    else Right(())
 
 /** The object a copy reads from. */
 final case class CopySource(bucket: String, key: String, versionId: Option[String] = None)
@@ -80,6 +113,10 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
   * `etag = digests.md5Hex` and the checksum from `digests`. A failed read or digest commits nothing, and the
   * previous object (if any) stays. A backend that fails before the end cancels `body`. Digests whose `length`
   * differs from the request's `length` fail `IncompleteBody` and commit nothing.
+  *
+  * With a `precondition`, the object is replaced only if `WritePrecondition.check` passes on the object it replaces
+  * at the moment of the commit; otherwise the call fails with the check's error and changes nothing. A backend may
+  * also fail so before reading `body`, which it then cancels.
   */
 final case class PutObjectRequest(
   bucket: String,
@@ -122,12 +159,19 @@ final case class GetObjectRequest(
 
 final case class HeadObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
 
-final case class DeleteObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
+/** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
+  * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
+  * check's error and the object stays.
+  */
+final case class DeleteObjectRequest(bucket: String, key: String, versionId: Option[String] = None,
+  condition: Option[DeleteCondition] = None)
 
 /** What a delete did. Phase 1: always the defaults (S3 answers a delete of a missing key with success). */
 final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Boolean = false)
 
-final case class ObjectIdentifier(key: String, versionId: Option[String] = None)
+/** One object of a DeleteObjects; `condition` as in `DeleteObjectRequest`, for this mention of `key` only. */
+final case class ObjectIdentifier(key: String, versionId: Option[String] = None,
+  condition: Option[DeleteCondition] = None)
 
 final case class DeleteObjectsRequest(bucket: String, objects: Vector[ObjectIdentifier])
 
@@ -202,6 +246,11 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
   * checksum the client sent (`x-amz-checksum-*`), to verify against the parts'; `objectSize` is
   * `x-amz-mp-object-size`, to verify against the parts' total (`InvalidRequest` on a mismatch);
   * `checksumType` is `x-amz-checksum-type`, which must be the upload's (`InvalidRequest`).
+  *
+  * With a `precondition`, the object becomes visible only if `WritePrecondition.check` passes on the object it
+  * replaces at that moment; otherwise the call fails with the check's error and leaves the object, the upload and its
+  * parts as they were, to be completed again or aborted. A repeat of a completion that succeeded, or that is still
+  * running, answers that object whatever its condition.
   */
 final case class CompleteUploadRequest(
   bucket: String,
@@ -250,7 +299,13 @@ final case class ListUploadsResult(
 
 /** Where S3 data lives. Every operation takes a request case class, so later phases add fields with defaults
   * without breaking backends; a Phase 1 backend refuses a request that sets a later-phase field with
-  * `NotImplemented` (or keeps the default of a later-phase operation). Every method may be called concurrently from any thread. A backend owns its
+  * `NotImplemented` (or keeps the default of a later-phase operation).
+  *
+  * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
+  * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
+  * never a stale one, and changes nothing.
+  *
+  * Every method may be called concurrently from any thread. A backend owns its
   * `ExecutionContext` and must be strongly consistent: once a call's Future completes, every later call sees its
   * effect. Failures are `S3Error`s (`NoSuchBucket`, `NoSuchKey`, `NoSuchUpload`, ...); any other failure becomes
   * `InternalError`. Names reaching a backend are valid (the core checks bucket names and key lengths).
@@ -271,9 +326,10 @@ trait StorageBackend:
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
-  /** One result per identifier, in order; a repeated identifier gets one result per mention. A missing bucket
-    * fails the whole call with `NoSuchBucket`. A Phase 1 backend refuses any identifier with a `versionId` by
-    * failing the whole call with `NotImplemented`, before deleting anything.
+  /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
+    * mention. An identifier whose condition fails has that error as its result and leaves the others unaffected. A
+    * missing bucket fails the whole call with `NoSuchBucket`. A Phase 1 backend refuses any identifier with a
+    * `versionId` by failing the whole call with `NotImplemented`, before deleting anything.
     */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]

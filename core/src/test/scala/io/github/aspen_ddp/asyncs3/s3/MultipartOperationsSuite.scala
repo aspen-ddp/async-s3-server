@@ -347,12 +347,6 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(body.cancelled && body.reads.get == 0)
     assert(MultipartOperations.MaxCompleteBytes == 8L << 20)
 
-  test("If-None-Match on completion is NotImplemented"):
-    val h = handler()
-    val (id, parts) = twoParts(h)
-    val (r, body) = complete(h, "k", id, parts, Headers("If-None-Match" -> "*"))
-    assert(r.status == 501 && code(body).contains("NotImplemented"))
-
   // ---- ListParts and ListMultipartUploads ----
 
   private def elements(doc: Element, name: String): Vector[Element] =

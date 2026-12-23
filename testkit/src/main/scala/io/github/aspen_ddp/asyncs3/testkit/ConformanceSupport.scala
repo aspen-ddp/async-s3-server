@@ -97,6 +97,12 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
     backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(chunks*),
       Future.successful(digestsOf(bytes, checksum)), owner, metadata))
 
+  /** Puts `bytes` under `precondition`. */
+  protected def conditional(bucket: String, key: String, bytes: Array[Byte],
+    precondition: WritePrecondition): Future[ObjectInfo] =
+    backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(bytes),
+      Future.successful(digestsOf(bytes)), "OWNER", precondition = Some(precondition)))
+
   /** All of a read object's bytes. */
   protected def bodyOf(data: ObjectData): Future[Array[Byte]] = ByteStream.readAll(data.body, Int.MaxValue)
 

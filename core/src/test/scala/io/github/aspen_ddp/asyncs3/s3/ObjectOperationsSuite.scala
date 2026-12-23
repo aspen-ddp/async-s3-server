@@ -165,7 +165,7 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     val h = handler()
     for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-tagging" -> "a=b",
         "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x",
-        "If-None-Match" -> "*", "If-Match" -> "\"abc\"", "If-None-Match" -> "\"abc\"") do
+        "If-None-Match" -> "\"abc\"") do
       val stream = Recording("x".getBytes(UTF_8))
       val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs), Some(stream))
       assert(r.status == 501 && code(body).contains("NotImplemented"), hs)
