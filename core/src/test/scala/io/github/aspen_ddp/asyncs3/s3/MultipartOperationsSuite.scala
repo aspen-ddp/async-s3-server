@@ -213,6 +213,16 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     ok(completing("If-None-Match" -> "*"))
     assert(new String(send(h, signed("GET", path("k")))._2, UTF_8) == "end")
 
+  test("a completion with If-Unmodified-Since is NotImplemented and completes nothing"):
+    val h = handler()
+    val id = create(h, "k")
+    val etag = uploadPart(h, "k", id, 1, tail)._1.headers.get("ETag").get.stripPrefix("\"").stripSuffix("\"")
+    val (r, body) = complete(h, "k", id, Seq(1 -> etag),
+      Headers("If-Unmodified-Since" -> "Sat, 29 Oct 1994 19:43:31 GMT"))
+    assert(r.status == 501 && code(body).contains("NotImplemented"))
+    assert(send(h, signed("GET", path("k")))._1.status == 404)
+    assert(send(h, signed("GET", path("k"), s"uploadId=$id"))._1.status == 200)
+
   private def checksumOf(alg: ChecksumAlgorithm, bytes: Array[Byte]): String =
     val d = alg.newDigest()
     d.update(ByteBuffer.wrap(bytes))

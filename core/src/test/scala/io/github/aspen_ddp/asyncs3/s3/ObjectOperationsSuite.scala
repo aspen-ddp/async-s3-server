@@ -237,6 +237,27 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(r.status == 400 && code(body).contains("InvalidArgument"), headers)
       assert(get(h, "d")._1.status == 200, headers)
 
+  test("a write or delete with a condition the server does not support is NotImplemented and changes nothing"):
+    val h = handler()
+    put(h, "k", "bar".getBytes(UTF_8))
+    val since = "If-Unmodified-Since" -> "Sat, 29 Oct 1994 19:43:31 GMT"
+    for headers <- Seq(Headers(since), Headers(since, "If-Match" -> "*")) do
+      val stream = Recording("new".getBytes(UTF_8))
+      val (r, body) = put(h, "k", "new".getBytes(UTF_8), headers, Some(stream))
+      assert(r.status == 501 && code(body).contains("NotImplemented"), headers)
+      assert(stream.reads.get == 0 && stream.cancelled, headers)
+    for header <- Seq(since, "If-None-Match" -> "*", "If-None-Match" -> BarTag) do
+      val (r, body) = delete(h, "k", header)
+      assert(r.status == 501 && code(body).contains("NotImplemented"), header)
+    assert(new String(get(h, "k")._2, UTF_8) == "bar")
+
+  test("If-Modified-Since is ignored on writes and deletes"):
+    val h = handler()
+    val since = "If-Modified-Since" -> LastModified
+    assert(put(h, "k", "bar".getBytes(UTF_8), Headers(since))._1.status == 200)
+    assert(delete(h, "k", since)._1.status == 204)
+    assert(get(h, "k")._1.status == 404)
+
   /** Makes `key` a multipart object of a 5 MiB part and the 3-byte part `end`; returns its quoted ETag. */
   private def multipart(h: S3Handler, key: String): String =
     val (c, cBody) = send(h, signed("POST", s"/bkt1/$key", "uploads"))

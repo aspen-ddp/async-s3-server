@@ -250,6 +250,7 @@ trait ObjectConformance extends ConformanceSupport:
 
   /** A PUT of `text` under `precondition` whose digests are held back: `run` runs once the backend has read the
     * whole body, and only after it do the digests arrive. So the condition that answers is the one at commit.
+    * A PUT that ends before its body does, or a `run` that fails, fails at once.
     */
   private def overtaken(bucket: String, key: String, text: String, precondition: WritePrecondition)(
     run: => Future[Any]): Future[ObjectInfo] =
@@ -264,9 +265,12 @@ trait ObjectConformance extends ConformanceSupport:
       def cancel(): Unit = inner.cancel()
     val put = backend.putObject(PutObjectRequest(bucket, key, data.length.toLong, body, digests.future, "OWNER",
       precondition = Some(precondition)))
+    // Not the PUT's own error as it is: the caller expects that of the commit, and would take it for one.
+    put.onComplete: result =>
+      ended.tryFailure(RuntimeException(s"the PUT ended before its body was read: $result", result.failed.getOrElse(null)))
     for
       _ <- ended.future
-      _ <- run
+      _ <- run.andThen { case Failure(e) => digests.tryFailure(e) }
       _ = digests.success(digestsOf(data))
       info <- put
     yield info
