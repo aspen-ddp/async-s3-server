@@ -173,6 +173,7 @@ trait CopyConformance extends MultipartConformance:
         // The copies are deleted first.
         _ <- delete(a -> "near")
         _ <- delete(b -> "again")
+        _ <- settle()
         kept <- copying(b -> "far", a -> "kept")
         _ <- delete(a -> "kept")
         survivor <- make(kind, a, "src")
@@ -199,11 +200,13 @@ trait CopyConformance extends MultipartConformance:
         other <- copying(a -> "k", a -> "other")
         _ <- later(scratch, source.lastModified)
         first <- copying(a -> "k", a -> "k", metadata = Some(Replacement))
+        _ <- settle()
         _ <- holds(a -> "k", first, kind)
         second <- copying(a -> "k", a -> "k", metadata = Some(Original), precondition =
           Some(WritePrecondition.IfMatch(source.etag)))
         _ <- failure[S3Error.PreconditionFailed](copying(a -> "k", a -> "k", metadata = Some(Replacement),
           precondition = Some(WritePrecondition.IfNoneMatch)))
+        _ <- settle()
         _ <- holds(a -> "k", second, kind)
         _ <- delete(a -> "k")
         _ <- settle()
@@ -236,11 +239,14 @@ trait CopyConformance extends MultipartConformance:
         unchanged <- head(a -> "dst")
         text <- content(a, "dst")
         matched <- copying(a -> "src", a -> "dst", precondition = Some(WritePrecondition.IfMatch(old.etag)))
+        _ <- settle()
         _ <- holds(a -> "dst", matched, kind)
         any <- copying(a -> "src", a -> "dst", precondition = Some(WritePrecondition.IfMatch("*")))
+        _ <- settle()
         _ <- holds(a -> "dst", any, kind)
         made <- copying(a -> "src", a -> "new", precondition = Some(WritePrecondition.IfNoneMatch))
         _ <- holds(a -> "new", made, kind)
+        _ <- settle()
         _ <- holds(a -> "src", source, kind)
       yield
         assert(refused == refusal)
@@ -256,6 +262,7 @@ trait CopyConformance extends MultipartConformance:
       copying(bucket -> source, bucket -> to, precondition = Some(precondition)).transform(Success(_))
     for
       outcomes <- Future.sequence(started)
+      _ <- settle()
       stored <- readObject(bucket, to)
       headed <- head(bucket -> to)
     yield
@@ -357,8 +364,10 @@ trait CopyConformance extends MultipartConformance:
       made <- copying(a -> "src", a -> "dst", precondition = Some(WritePrecondition.IfNoneMatch))
       _ <- delete(a -> "dst")
       again <- copying(a -> "src", a -> "dst")
+      _ <- settle()
       text <- content(a, "dst")
-    yield assert(made.etag == source.etag && again.etag == source.etag && text == "new")
+      kept <- content(a, "src")
+    yield assert(made.etag == source.etag && again.etag == source.etag && text == "new" && kept == "new")
 
   conformance("copyObject over another copy of the same object leaves every other copy intact"):
     val data = varied(9 << 20, 5)
@@ -369,6 +378,7 @@ trait CopyConformance extends MultipartConformance:
       _ <- copying(a -> "src", a -> "two")
       _ <- copying(a -> "one", a -> "two")
       _ <- copying(a -> "src", a -> "one")
+      _ <- settle()
       // Over its own source.
       back <- copying(a -> "two", a -> "src")
       _ <- delete(a -> "two")
@@ -406,6 +416,7 @@ trait CopyConformance extends MultipartConformance:
           if overwrite.isEmpty then overwrite = Some(putBytes(a, "src", after, Replacement))
           Right(()))
         replaced <- overwrite.get
+        _ <- settle()
         got <- readObject(a, "dst")
       yield
         val source = seen.get
