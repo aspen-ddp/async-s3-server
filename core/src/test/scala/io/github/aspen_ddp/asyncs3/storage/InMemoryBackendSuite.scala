@@ -48,10 +48,11 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
     assert(runs.get > 0)
 
-  test("copyObject is NotImplemented until Phase 2"):
+  test("copyObject of a source version is NotImplemented"):
     val backend = InMemoryBackend()
     await(backend.createBucket(CreateBucketRequest("b1", "o")))
-    Try(Await.result(backend.copyObject(CopyObjectRequest("b1", "k", CopySource("b1", "s"), "o")), 5.seconds)) match
+    val copy = CopyObjectRequest("b1", "k", CopySource("b1", "s", Some("v1")), "o")
+    Try(Await.result(backend.copyObject(copy), 5.seconds)) match
       case Failure(_: S3Error.NotImplemented) => ()
       case other => fail(s"expected NotImplemented, got $other")
 

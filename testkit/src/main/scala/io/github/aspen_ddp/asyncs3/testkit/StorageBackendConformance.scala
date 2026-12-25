@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
-/** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all four areas.
+/** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all five areas.
   *
   * A backend's own suite mixes it into an `AsyncFunSuite` and supplies `backend`. With one backend shared by
   * every test (the tests use fresh bucket names and owners, so they stay apart):
@@ -21,7 +21,7 @@ package io.github.aspen_ddp.asyncs3.testkit
   *
   * A backend built area by area mixes the area traits instead, in this order, each needing only the operations
   * of those before it: [[BucketConformance]], [[ObjectConformance]], [[ListingConformance]],
-  * [[MultipartConformance]].
+  * [[MultipartConformance]], [[CopyConformance]].
   *
   * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
   * `TestNetwork`). A test whose body or `settle()` never completes fails after `conformanceTimeout` (30 seconds
@@ -29,3 +29,4 @@ package io.github.aspen_ddp.asyncs3.testkit
   */
 trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
+  with CopyConformance

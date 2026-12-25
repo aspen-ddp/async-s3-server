@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, InMemoryBackend, ObjectInfo,
   ObjectMetadata, WritePrecondition}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
+import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -54,7 +55,15 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
         "%2Fb%2Fk" -> CopySource("b", "k"),
         "b/a%3Fb?versionId=null" -> CopySource("b", "a?b"),
         "b/k?versionId=null" -> CopySource("b", "k"),
-        "b/%E2%9C%93" -> CopySource("b", "✓")) do
+        "b/%E2%9C%93" -> CopySource("b", "✓"),
+        // Unencoded, as the byte string a header holds: one char per byte.
+        "b/" + String("✓".getBytes(UTF_8), ISO_8859_1) -> CopySource("b", "✓"),
+        "b/a%2Bb" -> CopySource("b", "a+b"),
+        "b/a%25b" -> CopySource("b", "a%b"),
+        "b/a%2520b" -> CopySource("b", "a%20b"),
+        "b/a b" -> CopySource("b", "a b"),
+        "b/a%20b c" -> CopySource("b", "a b c"),
+        "b/dir%2Fk/x" -> CopySource("b", "dir/k/x")) do
       assert(CopyOperation.parseSource(header) == Right(expected), header)
 
   test("parseSource refuses a source without a key, one that does not decode, and another version"):

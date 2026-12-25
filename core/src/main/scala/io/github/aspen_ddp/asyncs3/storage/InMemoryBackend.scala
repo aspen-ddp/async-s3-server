@@ -99,6 +99,18 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     b.objects(request.key) = StoredObject(info, chunks)
     info
 
+  /** The copy shares the source's bytes and part table: nothing that stores an object changes either. */
+  override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] = locked:
+    refuseVersion(request.source.versionId)
+    val source = stored(request.source.bucket, request.source.key)
+    val b = bucket(request.bucket)
+    orThrow(request.selectSource(source.info))
+    checkPrecondition(b, request.key, request.precondition)
+    val info = source.info.copy(key = request.key, lastModified = now(), owner = request.owner,
+      metadata = request.metadata.getOrElse(source.info.metadata))
+    b.objects(request.key) = source.copy(info = info)
+    info
+
   /** Reads `body` to its end, copying each buffer, so the stored bytes belong to the backend alone. */
   private def readChunks(body: ByteStream, acc: Vector[Array[Byte]]): Future[Vector[Array[Byte]]] =
     body.read().flatMap:

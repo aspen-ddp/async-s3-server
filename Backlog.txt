@@ -25,7 +25,12 @@ Decided, kept as they are
 - `If-None-Match` with an ETag on a write stays `NotImplemented` (AWS documents only `*`); four s3-tests fail for it:
   test_put_object_ifnonmatch_good, test_put_object_ifnonmatch_failed, test_put_object_if_match and
   test_multipart_put_object_if_match
+- CopyObject keeps the source's ETag and parts, as rgw does; AWS gives a copy of a multipart object a new, plain
+  ETag, which would mean reading all its data
+- A different `x-amz-checksum-algorithm` on a copy (or any, where the source's checksum is composite or absent) stays
+  `NotImplemented`: computing it would mean reading the data
+- test_copy_object_dest_if_none_match fails (an ETag in `If-None-Match`, above)
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
-- CopyObject, and UploadPartCopy (`x-amz-copy-source` with `uploadId`). s3fs needs CopyObject to rename, chmod or
-  touch a file (scripts/smoke/s3fs.sh avoids those)
+- UploadPartCopy (`x-amz-copy-source` with `uploadId`). Clients use it to copy objects over 5 GiB, boto3's managed
+  copy above its multipart threshold, and s3fs to rename files over 512 MiB

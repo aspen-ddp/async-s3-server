@@ -128,10 +128,20 @@ final case class PutObjectRequest(
   metadata: ObjectMetadata = ObjectMetadata(),
   precondition: Option[WritePrecondition] = None)
 
-/** A CopyObject (Phase 2): no body; the backend copies `source` (ideally without moving data). `metadata` is the
-  * new object's (`x-amz-metadata-directive: REPLACE`), or `None` to keep the source's (`COPY`). `selectSource`
-  * checks the `x-amz-copy-source-if-*` conditions against the source, in the same snapshot as the copy;
-  * `precondition` is on the object replaced. ETag and checksum are the source's.
+/** A CopyObject: `key` of `bucket` becomes a copy of `source`, replacing any object there. There is no body; the
+  * backend copies, ideally without moving data, and whatever later happens to the source or the copy leaves the
+  * other as it was.
+  *
+  * The copy has the source's content, size, ETag, checksum, parts count and part boundaries, so `partNumber` reads
+  * work on a copy of a multipart object as on the source. Its owner is `owner`, its last-modified the time of the
+  * copy, and its metadata `metadata` (`x-amz-metadata-directive: REPLACE`) or, with `None` (`COPY`), the source's.
+  * The source may be in another bucket, or be `key` itself (the core refuses that without new metadata).
+  *
+  * `selectSource` judges the source (the `x-amz-copy-source-if-*` conditions and what else depends on the source):
+  * it sees the info of exactly what is then copied, from one snapshot, and its `Left` fails the call. A backend that
+  * retries may call it again, on the source as it then is. `precondition` is on the object replaced, as for
+  * `PutObjectRequest`. A missing source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a
+  * call that fails for any of these changes nothing.
   */
 final case class CopyObjectRequest(
   bucket: String,
@@ -299,7 +309,7 @@ final case class ListUploadsResult(
 
 /** Where S3 data lives. Every operation takes a request case class, so later phases add fields with defaults
   * without breaking backends; a Phase 1 backend refuses a request that sets a later-phase field with
-  * `NotImplemented` (or keeps the default of a later-phase operation).
+  * `NotImplemented` (or keeps the default of an operation added after Phase 1).
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
@@ -323,7 +333,7 @@ trait StorageBackend:
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]]
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
-  /** Phase 2. The default refuses it, so backends need not implement it before then. */
+  /** See `CopyObjectRequest`. The default refuses it, so backends need not implement it. */
   def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
     Future.failed(S3Error.NotImplemented("CopyObject is not implemented"))
   def getObject(request: GetObjectRequest): Future[ObjectData]

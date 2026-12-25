@@ -12,12 +12,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -39,9 +39,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
-  and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...), CopyObject and
-  UploadPartCopy (`x-amz-copy-source`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`
-  (even without `partNumber`). Other query parameters (`x-id`,
+  and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...),
+  UploadPartCopy (`x-amz-copy-source` with `uploadId`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is
+  always `UploadPart` (even without `partNumber`); any other `PUT` of an object with `x-amz-copy-source` is
+  `CopyObject`. Other query parameters (`x-id`,
   `response-*`, `versionId`) do not affect routing
 - `S3Error` is a sealed hierarchy of S3's exact codes, statuses and extra fields (sizes, keys, ...), with no stack
   trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path),
@@ -104,8 +105,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
-  (`versionId`, ...) with `NotImplemented`; a later-phase operation (`copyObject`) has a default
-  that refuses it, so backends need not implement it yet. Conditional writes and deletes are part of the contract:
+  (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so
+  backends need not implement it. A copy has the source's content, ETag, checksum, parts count and part boundaries,
+  and `selectSource` sees the info of exactly what is copied. Conditional writes and deletes are part of the contract:
   a `precondition` (`WritePrecondition.check`, judged at commit) or `condition` (`DeleteCondition.check`, judged
   as the object is removed) is honoured, never ignored; PUT and Complete over no object fail `If-Match` with
   `NoSuchKey`, a delete of one succeeds. Bucket `created` and object `lastModified` are kept to the
@@ -177,6 +179,17 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `x-amz-if-match-size` (`DeleteConditions`; unparsable → `InvalidArgument`) go to the backend as a `condition`,
     all of which must hold, else `412`. `If-None-Match` and `If-Unmodified-Since` → `NotImplemented`;
     `If-Modified-Since` is ignored
+- CopyObject (`CopyOperation`; the request's body is not used; owner = the requester):
+  - `x-amz-copy-source` is `[/]bucket/key`, percent-decoded (a `+` stays a `+`), with an optional `?versionId=`, split
+    off before decoding; `null` is the current object. Another version, no key, or bad encoding → `InvalidArgument`
+  - `x-amz-metadata-directive`: `COPY` (the default) keeps the source's metadata whatever was sent, `REPLACE` takes
+    the request's, anything else → `InvalidArgument`. Onto itself without `REPLACE` → `InvalidRequest`
+  - `x-amz-copy-source-if-*` combine as on GET, every failure a `412`. Then a source over 5 GiB → `InvalidRequest`;
+    then `x-amz-checksum-algorithm` other than the source's own full-object checksum's → `NotImplemented`. All three
+    are judged in the request's `selectSource`. `If-Match` / `If-None-Match: *` are the target's, as on PUT
+  - `NotImplemented`: what PUT refuses, `x-amz-tagging-directive: REPLACE`, `x-amz-copy-source-range`,
+    `x-amz-copy-source-server-side-encryption-*`
+  - Answer: `CopyObjectResult` with `LastModified`, `ETag`, and the checksum with its type, if any
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
     `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped
@@ -323,7 +336,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Fresh bucket names and owners in every test, so one backend may be shared by all of them
 - Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
   (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
-  `partNumber` reads)
+  `partNumber` reads); copy (`copyObject`, over all of them)
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -360,15 +373,15 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3TESTS_EXCEPTIONS=<file>` (`node-id  # reason` lines) names pass-listed tests that are known gaps of that server:
   `report.py --exceptions` leaves them out of the regressions, prints `excepted: N` and lists those that passed;
   an exception not on the pass list exits 2
-- The FUSE scripts (s3fs, mountpoint-s3) avoid rename, chmod and `cp -r` (s3fs does those with CopyObject;
-  Mountpoint refuses them), and check what the mount wrote through the AWS CLI; `aws s3api list-objects-v2` needs
-  `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
+- The s3fs script renames, chmods and touches (s3fs does those with CopyObject; files over 512 MiB would need
+  UploadPartCopy); mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
+  `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
   pytest plugin, swaps in a ListObjectsV2 listing for cleanup only
 - The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its access key, because owner identity
   here is the access key id; `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
-- There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes),
-  checked as one (`report.py --pass-list`, repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
+- There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes,
+  CopyObject), checked as one (`report.py --pass-list`, repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
   replaces both
 - A pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

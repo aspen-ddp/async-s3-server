@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # s3fs smoke test against the standalone in-memory server: mount a bucket, write files (one large enough for
 # multipart) and a directory through the mount, read them back, unmount; check the objects through S3 and a fresh
-# mount, delete through it. No rename, chmod or touch: s3fs does those with CopyObject, which is Phase 2. Exits 77 if
-# s3fs is not installed.
+# mount, rename, chmod and touch a small and the large file (s3fs does those with CopyObject; files over 512 MiB would
+# need UploadPartCopy), delete through it. Exits 77 if s3fs is not installed.
 set -euo pipefail
 command -v s3fs >/dev/null || { echo "SKIP s3fs: s3fs not installed"; exit 77; }
 command -v aws >/dev/null || command -v uvx >/dev/null || { echo "SKIP s3fs: needs aws or uvx to make the bucket"; exit 77; }
@@ -52,7 +52,29 @@ s3 s3api head-object --bucket smoke-s3fs --key large --query ETag --output text 
 mount_bucket
 cmp "$mnt/large" "$work/src/large"
 cmp "$mnt/sub/nested" "$work/src/sub/nested"
-rm -r "$mnt/sub" "$mnt/file1" "$mnt/file2" "$mnt/file3" "$mnt/large"
+
+# Rename copies the object and deletes the old key; chmod and touch copy it onto itself with new metadata. A copy keeps
+# the ETag, which shows the data was not sent again.
+etag_of() { s3 s3api head-object --bucket smoke-s3fs --key "$1" --query ETag --output text; }
+file1_etag=$(etag_of file1)
+large_etag=$(etag_of large)
+mv "$mnt/file1" "$mnt/moved1"
+mv "$mnt/large" "$mnt/sub/moved-large"
+chmod 600 "$mnt/moved1" "$mnt/sub/moved-large"
+touch -m -d '2001-02-03 04:05:06 UTC' "$mnt/moved1" "$mnt/sub/moved-large"
+unmount_bucket
+
+[ "$(etag_of moved1)" = "$file1_etag" ] || { echo "ETag of moved1 changed" >&2; exit 1; }
+[ "$(etag_of sub/moved-large)" = "$large_etag" ] || { echo "ETag of sub/moved-large changed" >&2; exit 1; }
+mount_bucket
+[ ! -e "$mnt/file1" ] && [ ! -e "$mnt/large" ] || { echo "renamed files still under their old names" >&2; exit 1; }
+cmp "$mnt/moved1" "$work/src/file1"
+cmp "$mnt/sub/moved-large" "$work/src/large"
+for f in moved1 sub/moved-large; do
+  got=$(stat -c '%a %Y' "$mnt/$f")
+  [ "$got" = "600 981173106" ] || { echo "$f: mode and mtime '$got', expected '600 981173106'" >&2; exit 1; }
+done
+rm -r "$mnt/sub" "$mnt/moved1" "$mnt/file2" "$mnt/file3"
 [ -z "$(ls -A "$mnt")" ] || { echo "mount not empty after rm: $(ls -A "$mnt")" >&2; exit 1; }
 unmount_bucket
 left=$(s3 s3api list-objects-v2 --bucket smoke-s3fs --no-paginate --query KeyCount --output text)

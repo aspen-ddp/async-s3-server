@@ -10,6 +10,7 @@ from botocore.exceptions import ClientError
 
 MIB = 1024 * 1024
 BUCKET = "smoke-boto3"
+COPIES = "smoke-boto3-copies"
 
 
 def check(condition, message):
@@ -56,6 +57,25 @@ def main():
         s3.download_file(BUCKET, "large", back, Config=config)
         check(sha256(source) == sha256(back), "downloaded large object differs")
 
+        # CopyObject, one request whatever the size (boto3's managed copy would send UploadPartCopy): the multipart
+        # object keeps its ETag, and the copy outlives its source.
+        s3.create_bucket(Bucket=COPIES)
+        small = {"Bucket": BUCKET, "Key": "small"}
+        s3.copy_object(Bucket=COPIES, Key="small", CopySource=small, MetadataDirective="REPLACE",
+                       Metadata={"colour": "blue"})
+        head = s3.head_object(Bucket=COPIES, Key="small")
+        check(head["Metadata"] == {"colour": "blue"}, f"metadata of the copy {head['Metadata']}")
+        check(s3.get_object(Bucket=COPIES, Key="small")["Body"].read() == b"abcdefgh", "small copy differs")
+        refused(s3.copy_object, Bucket=COPIES, Key="other", CopySource=small, CopySourceIfMatch='"bad"')
+        copied = s3.copy_object(Bucket=COPIES, Key="large", CopySource={"Bucket": BUCKET, "Key": "large"})
+        check(copied["CopyObjectResult"]["ETag"] == etag, f"ETag of the copy {copied['CopyObjectResult']['ETag']}")
+        s3.delete_object(Bucket=BUCKET, Key="large")
+        os.remove(back)
+        s3.download_file(COPIES, "large", back, Config=config)
+        check(sha256(source) == sha256(back), "the copy of the large object differs")
+        s3.delete_objects(Bucket=COPIES, Delete={"Objects": [{"Key": "small"}, {"Key": "large"}]})
+        s3.delete_bucket(Bucket=COPIES)
+
     keys = [f"p/{n:02d}" for n in range(25)]
     for key in keys:
         s3.put_object(Bucket=BUCKET, Key=key, Body=key.encode())
@@ -71,7 +91,7 @@ def main():
     left = s3.list_objects_v2(Bucket=BUCKET, Prefix="cond").get("KeyCount")
     check(left == 0, f"{left} objects left after the conditional delete")
 
-    everything = keys + ["small", "large"]
+    everything = keys + ["small"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})
     check(not deleted.get("Errors"), f"delete errors {deleted.get('Errors')}")
     s3.delete_bucket(Bucket=BUCKET)
