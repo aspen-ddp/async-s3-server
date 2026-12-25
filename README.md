@@ -29,11 +29,15 @@ compare. A repeated CompleteMultipartUpload answers the object it made, while th
 
 A `PUT` with `x-amz-copy-source` copies an object, within a bucket or between buckets, onto itself included (with
 `x-amz-metadata-directive: REPLACE`). The copy keeps the source's ETag, checksum and parts, also for a multipart
-object, where AWS would give it a new ETag. The source may be up to 5 GiB; larger ones need UploadPartCopy, which is
-not implemented. The `x-amz-copy-source-if-*` conditions fail with `412`, and `If-Match` and `If-None-Match: *` apply
-to the object replaced, as on PUT. Refused with `NotImplemented`: what PutObject refuses, tag replacement, the
-source's encryption headers, `x-amz-copy-source-range`, and an `x-amz-checksum-algorithm` other than that of the
-source's own full-object checksum (another would mean reading the data).
+object, where AWS would give it a new ETag. The source may be up to 5 GiB. The `x-amz-copy-source-if-*` conditions fail
+with `412`, and `If-Match` and `If-None-Match: *` apply to the object replaced, as on PUT. Refused with
+`NotImplemented`: what PutObject refuses, tag replacement, the source's encryption headers, `x-amz-copy-source-range`,
+and an `x-amz-checksum-algorithm` other than that of the source's own full-object checksum (another would mean reading
+the data).
+
+UploadPartCopy is not implemented and answers `501`. Sources over 5 GiB need it, and managed copies switch to it at
+their multipart threshold, 8 MB by default in boto3's `copy()` and in `aws s3 cp`, `mv` and `sync` between buckets, so
+they fail for larger objects. Call `copy_object` directly, or raise `multipart_threshold`.
 
 A backend implements it with `StorageBackend.copyObject`; without it, the answer is `NotImplemented`.
 
