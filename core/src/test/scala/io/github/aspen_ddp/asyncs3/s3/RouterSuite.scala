@@ -98,14 +98,20 @@ class RouterSuite extends AnyFunSuite:
     val cases = Seq(
       route("PUT", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
       route("DELETE", "/b", "lifecycle"), route("GET", "/b/k", "tagging"), route("PUT", "/b/k", "retention"),
-      route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"), route("PUT", "/b/k", "", copy))
+      route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"),
+      route("PUT", "/b/k", "partNumber=1&uploadId=u", copy))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
     assert(route("PUT", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
     assert(route("GET", "/b", "versioning").map(_.operation) == Right(Operation.GetBucketVersioning))
-    assert(route("PUT", "/b/k", "", copy).left.toOption.get.getMessage.contains("CopyObject"))
     val partCopy = route("PUT", "/b/k", "partNumber=1&uploadId=u", copy)
     assert(partCopy.left.toOption.get.getMessage.contains("UploadPartCopy"))
 
   test("a PUT with uploadId is UploadPart even without partNumber, so it never overwrites the object"):
     assert(route("PUT", "/b/k", "uploadId=u").map(_.operation) == Right(Operation.UploadPart))
     assert(route("PUT", "/b/k", "partNumber=1").map(_.operation) == Right(Operation.PutObject))
+
+  test("a PUT with x-amz-copy-source and no uploadId is CopyObject"):
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    for q <- Seq("", "partNumber=1", "x-id=CopyObject") do
+      assert(route("PUT", "/b/k", q, copy).map(_.operation) == Right(Operation.CopyObject), q)
+    assert(route("PUT", "/b", "", copy).map(_.operation) == Right(Operation.CreateBucket))

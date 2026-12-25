@@ -29,15 +29,15 @@ enum Resource:
   case Bucket(name: String)
   case Object(bucket: String, key: String)
 
-/** The Phase 1 operations, named as S3's API actions. */
+/** The operations served, named as S3's API actions. */
 enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
-    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts
+    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject
 
 final case class S3Request(operation: Operation, resource: Resource, query: QueryParams, http: HttpRequest)
 
-/** Maps a path-style request to an S3 operation. Operations outside Phase 1 are `NotImplemented`. */
+/** Maps a path-style request to an S3 operation. Operations the server does not have are `NotImplemented`. */
 object Router:
   import S3Error.*
 
@@ -115,7 +115,7 @@ object Router:
             case "HEAD" => Right(HeadObject)
             case "PUT" if req.headers.contains("x-amz-copy-source") =>
               if q.contains("uploadId") then Left(NotImplemented("UploadPartCopy is not implemented"))
-              else Left(NotImplemented("CopyObject is not implemented"))
+              else Right(CopyObject)
             // Any uploadId means UploadPart: its handler rejects a missing partNumber, where PutObject would
             // overwrite the whole object with one part.
             case "PUT" if q.contains("uploadId") => Right(UploadPart)

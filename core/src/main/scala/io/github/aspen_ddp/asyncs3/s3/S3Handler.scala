@@ -42,6 +42,7 @@ class S3Handler(
   private val lists = ListOperations(backend)
   private val batchDeletes = DeleteObjectsOperation(backend)
   private val multipart = MultipartOperations(backend, config.publicEndpoint)
+  private val copies = CopyOperation(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -85,6 +86,7 @@ class S3Handler(
       case Operation.ListObjects => lists.listObjects(request, context)
       case Operation.ListObjectsV2 => lists.listObjectsV2(request, context)
       case Operation.PutObject => objects.putObject(request, context)
+      case Operation.CopyObject => copies.copyObject(request, context)
       case Operation.GetObject => objects.getObject(request, context)
       case Operation.HeadObject => objects.headObject(request, context)
       case Operation.DeleteObject => objects.deleteObject(request, context)

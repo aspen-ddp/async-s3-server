@@ -1,0 +1,208 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, InMemoryBackend, ObjectInfo,
+  ObjectMetadata, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
+import java.time.Instant
+import org.scalatest.funsuite.AnyFunSuite
+
+class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
+
+  private val Source = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o",
+    checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")))
+  private val Result = Source.copy(key = "dst", lastModified = Instant.parse("2026-12-07T01:02:03.004Z"))
+  private val Before = "Sun, 06 Dec 2026 08:09:09 GMT"
+  private val At = "Sun, 06 Dec 2026 08:09:10 GMT"
+
+  private def stub(source: Either[S3Error, ObjectInfo] = Right(Source), result: ObjectInfo = Result): CopyStubBackend =
+    CopyStubBackend(InMemoryBackend(clock), source, result)
+
+  /** A PUT of `/dst-bucket/dst` copying `from`. */
+  private def copy(backend: CopyStubBackend, from: String = "/src/k", headers: Seq[(String, String)] = Nil,
+    path: String = "/dst-bucket/dst"): (HttpResponse, Array[Byte]) =
+    val all = Headers((("x-amz-copy-source" -> from) +: headers)*)
+    send(S3Handler(S3Config(), provider, backend, clock), signed("PUT", path, headers = all))
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  /** The request is refused with `status` and `error`, before the backend is called. */
+  private def refused(status: Int, error: String, headers: Seq[(String, String)] = Nil, from: String = "/src/k",
+    path: String = "/dst-bucket/dst"): Unit =
+    val backend = stub()
+    val (r, body) = copy(backend, from, headers, path)
+    assert(r.status == status && code(body).contains(error), s"$from $headers")
+    assert(backend.requests.isEmpty, s"$from $headers")
+
+  /** The backend was called, and answered `status` and `error`. */
+  private def failed(status: Int, error: String, headers: Seq[(String, String)] = Nil,
+    source: Either[S3Error, ObjectInfo] = Right(Source)): Unit =
+    val backend = stub(source)
+    val (r, body) = copy(backend, headers = headers)
+    assert(r.status == status && code(body).contains(error), headers)
+    assert(backend.requests.size == 1)
+
+  test("parseSource reads [/]bucket/key, percent-decoded, with a + kept"):
+    for (header, expected) <- Seq(
+        "/b/k" -> CopySource("b", "k"),
+        "b/k" -> CopySource("b", "k"),
+        "b/dir/k/" -> CopySource("b", "dir/k/"),
+        "b//k" -> CopySource("b", "/k"),
+        "b/a%20b" -> CopySource("b", "a b"),
+        "b/a+b" -> CopySource("b", "a+b"),
+        "%2Fb%2Fk" -> CopySource("b", "k"),
+        "b/a%3Fb?versionId=null" -> CopySource("b", "a?b"),
+        "b/k?versionId=null" -> CopySource("b", "k"),
+        "b/%E2%9C%93" -> CopySource("b", "✓")) do
+      assert(CopyOperation.parseSource(header) == Right(expected), header)
+
+  test("parseSource refuses a source without a key, one that does not decode, and another version"):
+    for header <- Seq("", "/", "b", "/b", "b/", "//k", "b/%zz", "b/%C3", "b/k?versionId=x", "b/k?versionId=",
+        "b/k?other=1", "b/k?", "b/k?versionId=null&x=1") do
+      assert(CopyOperation.parseSource(header).left.map(_.code) == Left("InvalidArgument"), header)
+
+  test("parseSource limits the key as a request path's is"):
+    assert(CopyOperation.parseSource("b/" + "a" * 1024).isRight)
+    assert(CopyOperation.parseSource("b/" + "a" * 1025) == Left(S3Error.KeyTooLongError(1025)))
+
+  test("the backend is asked to copy the parsed source, keeping the source's metadata"):
+    val backend = stub()
+    val (r, _) = copy(backend, "/src/a%20b")
+    assert(r.status == 200)
+    val Vector(request) = backend.requests: @unchecked
+    assert(request.bucket == "dst-bucket" && request.key == "dst")
+    assert(request.source == CopySource("src", "a b"))
+    assert(request.owner == Creds.accessKeyId)
+    assert(request.metadata.isEmpty && request.precondition.isEmpty)
+
+  test("the reply is a CopyObjectResult with LastModified, ETag, checksum and type"):
+    val (r, body) = copy(stub())
+    assert(r.status == 200)
+    assert(r.headers.get("Content-Type").contains("application/xml"))
+    val doc = TestXml.parse(body)
+    assert(doc.getLocalName == "CopyObjectResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    assert(TestXml.child(doc, "LastModified").contains("2026-12-07T01:02:03.004Z"))
+    assert(TestXml.child(doc, "ETag").contains("\"abc\""))
+    assert(TestXml.child(doc, "ChecksumCRC32").contains("AAAAAA=="))
+    assert(TestXml.child(doc, "ChecksumType").contains("FULL_OBJECT"))
+
+  test("a composite checksum is shown with its parts count; an object without one shows none"):
+    val composite = Result.copy(partsCount = Some(3),
+      checksum = Some(Checksum(ChecksumAlgorithm.SHA256, "xyz=", ChecksumType.Composite)))
+    val doc = TestXml.parse(copy(stub(result = composite))._2)
+    assert(TestXml.child(doc, "ChecksumSHA256").contains("xyz=-3"))
+    assert(TestXml.child(doc, "ChecksumType").contains("COMPOSITE"))
+    val plain = TestXml.parse(copy(stub(result = Result.copy(checksum = None)))._2)
+    assert(TestXml.child(plain, "ChecksumType").isEmpty && TestXml.child(plain, "ChecksumCRC32").isEmpty)
+
+  test("directive COPY or none ignores any metadata sent, even malformed"):
+    val sent = Seq("Content-Type" -> "text/plain", "x-amz-meta-big" -> "a" * 3000)
+    for directive <- Seq(Nil, Seq("x-amz-metadata-directive" -> "COPY")) do
+      val backend = stub()
+      val (r, _) = copy(backend, headers = directive ++ sent)
+      assert(r.status == 200)
+      assert(backend.requests.head.metadata.isEmpty)
+
+  test("directive REPLACE passes the request's metadata only"):
+    val backend = stub()
+    val (r, _) = copy(backend, headers = Seq("x-amz-metadata-directive" -> "REPLACE", "Content-Type" -> "text/plain",
+      "x-amz-meta-a" -> "1"))
+    assert(r.status == 200)
+    assert(backend.requests.head.metadata.contains(
+      ObjectMetadata(contentType = Some("text/plain"), user = Vector("a" -> "1"))))
+    refused(400, "MetadataTooLarge", Seq("x-amz-metadata-directive" -> "REPLACE", "x-amz-meta-big" -> "a" * 3000))
+
+  test("any other metadata directive is InvalidArgument"):
+    for v <- Seq("MOVE", "replace", "") do refused(400, "InvalidArgument", Seq("x-amz-metadata-directive" -> v))
+
+  test("onto itself without REPLACE is InvalidRequest; with it, the backend is asked"):
+    refused(400, "InvalidRequest", from = "/dst-bucket/dst")
+    refused(400, "InvalidRequest", Seq("x-amz-metadata-directive" -> "COPY"), from = "dst-bucket/d%73t?versionId=null")
+    val backend = stub()
+    assert(copy(backend, "/dst-bucket/dst", Seq("x-amz-metadata-directive" -> "REPLACE"))._1.status == 200)
+    assert(backend.requests.size == 1)
+
+  test("a bad source is refused before the backend is called"):
+    for from <- Seq("b", "b/", "b/%zz", "b/k?versionId=x") do refused(400, "InvalidArgument", from = from)
+
+  test("a missing source bucket or key is the backend's NoSuchBucket or NoSuchKey"):
+    failed(404, "NoSuchBucket", source = Left(S3Error.NoSuchBucket("src")))
+    failed(404, "NoSuchKey", source = Left(S3Error.NoSuchKey("k")))
+
+  test("a source of 5 GiB is copied; one byte more is InvalidRequest, onto itself included"):
+    val most = Source.copy(size = 5L << 30)
+    assert(copy(stub(Right(most)))._1.status == 200)
+    val over = Right(Source.copy(size = (5L << 30) + 1))
+    failed(400, "InvalidRequest", source = over)
+    val (r, body) = copy(stub(over), "/dst-bucket/dst", Seq("x-amz-metadata-directive" -> "REPLACE"))
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+
+  test("a false source condition is 412, never 304"):
+    for header <- Seq("x-amz-copy-source-if-match" -> "\"x\"", "x-amz-copy-source-if-none-match" -> "\"abc\"",
+        "x-amz-copy-source-if-unmodified-since" -> Before, "x-amz-copy-source-if-modified-since" -> At) do
+      failed(412, "PreconditionFailed", Seq(header))
+
+  test("a true source condition copies"):
+    assert(copy(stub(), headers = Seq("x-amz-copy-source-if-match" -> "\"abc\""))._1.status == 200)
+
+  test("conditions are judged before the size, and the size before the checksum algorithm"):
+    val big = Right(Source.copy(size = (5L << 30) + 1))
+    val algorithm = "x-amz-checksum-algorithm" -> "SHA1"
+    failed(412, "PreconditionFailed", Seq("x-amz-copy-source-if-match" -> "x", algorithm), big)
+    failed(400, "InvalidRequest", Seq(algorithm), big)
+
+  test("x-amz-checksum-algorithm is accepted only as the source's own full-object checksum's"):
+    for name <- Seq("CRC32", "crc32") do
+      assert(copy(stub(), headers = Seq("x-amz-checksum-algorithm" -> name))._1.status == 200, name)
+    for name <- Seq("CRC32C", "SHA256", "CRC99") do
+      failed(501, "NotImplemented", Seq("x-amz-checksum-algorithm" -> name))
+    val composite = Source.copy(partsCount = Some(2),
+      checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==", ChecksumType.Composite)))
+    for source <- Seq(composite, Source.copy(checksum = None)) do
+      failed(501, "NotImplemented", Seq("x-amz-checksum-algorithm" -> "CRC32"), Right(source))
+
+  test("If-Match and If-None-Match: * are the precondition on the object replaced, as on PUT"):
+    for (header, expected) <- Seq(
+        ("If-Match" -> "\"abc\"") -> WritePrecondition.IfMatch("abc"),
+        ("If-None-Match" -> "*") -> WritePrecondition.IfNoneMatch) do
+      val backend = stub()
+      assert(copy(backend, headers = Seq(header))._1.status == 200)
+      assert(backend.requests.head.precondition.contains(expected))
+    refused(501, "NotImplemented", Seq("If-None-Match" -> "\"abc\""))
+    refused(501, "NotImplemented", Seq("If-Unmodified-Since" -> At))
+    refused(400, "InvalidRequest", Seq("If-Match" -> "a", "If-None-Match" -> "*"))
+
+  test("what PUT refuses, tag replacement and copy-source encryption are NotImplemented"):
+    for header <- Seq(
+        "x-amz-tagging" -> "a=1",
+        "x-amz-server-side-encryption" -> "AES256",
+        "x-amz-server-side-encryption-customer-algorithm" -> "AES256",
+        "x-amz-object-lock-mode" -> "GOVERNANCE",
+        "x-amz-website-redirect-location" -> "/x",
+        "x-amz-tagging-directive" -> "REPLACE",
+        "x-amz-copy-source-server-side-encryption-customer-algorithm" -> "AES256") do
+      refused(501, "NotImplemented", Seq(header))
+
+  test("x-amz-tagging-directive: COPY is accepted; another value is InvalidArgument"):
+    assert(copy(stub(), headers = Seq("x-amz-tagging-directive" -> "COPY"))._1.status == 200)
+    refused(400, "InvalidArgument", Seq("x-amz-tagging-directive" -> "MOVE"))
+
+  test("a request body is not read"):
+    val backend = stub()
+    var reads = 0
+    val body = new ByteStream:
+      def read() = { reads += 1; ByteStream.empty.read() }
+      def cancel() = ()
+    val request = signed("PUT", "/dst-bucket/dst", body = body,
+      headers = Headers("x-amz-copy-source" -> "/src/k", "Content-Length" -> "5"))
+    assert(send(S3Handler(S3Config(), provider, backend, clock), request)._1.status == 200)
+    assert(reads == 0)
+
+  test("UploadPartCopy is NotImplemented"):
+    val backend = stub()
+    val headers = Headers("x-amz-copy-source" -> "/src/k")
+    val (r, body) = send(S3Handler(S3Config(), provider, backend, clock),
+      signed("PUT", "/dst-bucket/dst", "partNumber=1&uploadId=u", headers = headers))
+    assert(r.status == 501 && code(body).contains("NotImplemented"))
+    assert(backend.requests.isEmpty)

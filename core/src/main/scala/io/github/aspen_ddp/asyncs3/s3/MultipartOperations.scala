@@ -3,8 +3,8 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, Checksum, ChecksumType, CompleteUploadRequest,
-  CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart, StorageBackend, UploadInfo,
-  UploadPartRequest}
+  CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart, ObjectInfo, StorageBackend,
+  UploadInfo, UploadPartRequest}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
@@ -96,11 +96,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
       val base = publicEndpoint.map(_.stripSuffix("/")).getOrElse("http://" + headers.get("Host").getOrElse(""))
       w.leaf("Location", base + request.http.rawPath)
       w.leaf("Bucket", bucket).leaf("Key", key).leaf("ETag", "\"" + info.etag + "\"")
-      for c <- info.checksum do
-        val value = c.checksumType match
-          case ChecksumType.Composite => c.base64 + info.partsCount.fold("")("-" + _)
-          case ChecksumType.FullObject => c.base64
-        w.leaf("Checksum" + c.algorithm.name, value).leaf("ChecksumType", typeName(c.checksumType))
+      checksumResult(w, info)
       w.close()
       S3Handler.xmlResponse(200, w.toBytes)
 
@@ -200,6 +196,16 @@ object MultipartOperations:
       .filter(n => n >= 1 && n <= Multipart.MaxPartNumber)
       .toRight(S3Error.InvalidArgument("Part number must be an integer between 1 and 10000, inclusive",
         Some("partNumber" -> value.getOrElse(""))))
+
+  /** A result document's `Checksum<ALG>` (with `-N` appended for a composite checksum of N parts) and
+    * `ChecksumType`, of an object that has a checksum.
+    */
+  private[s3] def checksumResult(w: XmlWriter, info: ObjectInfo): Unit =
+    for c <- info.checksum do
+      val value = c.checksumType match
+        case ChecksumType.Composite => c.base64 + info.partsCount.fold("")("-" + _)
+        case ChecksumType.FullObject => c.base64
+      w.leaf("Checksum" + c.algorithm.name, value).leaf("ChecksumType", typeName(c.checksumType))
 
   private def people(w: XmlWriter, owner: String): Unit =
     w.open("Initiator").leaf("ID", owner).leaf("DisplayName", owner).close()

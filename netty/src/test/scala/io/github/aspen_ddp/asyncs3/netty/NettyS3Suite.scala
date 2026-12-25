@@ -3,11 +3,12 @@ package io.github.aspen_ddp.asyncs3.netty
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
-import io.github.aspen_ddp.asyncs3.s3.{RequestContext, Resource, S3Config, S3Error, S3Handler, S3Request}
+import io.github.aspen_ddp.asyncs3.s3.{CopyStubBackend, RequestContext, Resource, S3Config, S3Error, S3Handler,
+  S3Request}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, ObjectInfo}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
@@ -114,6 +115,22 @@ class NettyS3Suite extends AnyFunSuite:
         assert(c.readHead().status == 204)
         c.send(signed("GET", "/b/big"))
         assert(c.readResponse().status == 404)
+
+  test("a CopyObject with a body leaves the connection usable for the next request"):
+    val info = ObjectInfo("k", 0, "abc", Instant.parse("2026-12-06T08:09:10Z"), Creds.accessKeyId)
+    val stub = CopyStubBackend(backend(), Right(info), info)
+    withHandler(new S3Handler(S3Config(), provider, stub)): server =>
+      TestClient.using(server.port): c =>
+        // One write, so the whole body has arrived by the time the response is written.
+        c.send(signed("PUT", "/b/dst", headers = Seq("x-amz-copy-source" -> "/b/k", "Content-Length" -> "5")) + "stray")
+        val copied = c.readResponse()
+        assert(copied.status == 200, copied.bodyString)
+        assert(copied.bodyString.contains("<CopyObjectResult"), copied.bodyString)
+        assert(!copied.header("Connection").exists(_.equalsIgnoreCase("close")))
+        c.send(signed("GET", "/b", "location"))
+        val r = c.readResponse()
+        assert(r.status == 200, r.bodyString)
+        assert(r.bodyString == EmptyConstraint)
 
   test("an unsigned request is 403 AccessDenied over HTTP"):
     withServer: server =>

@@ -61,3 +61,27 @@ class PreconditionsSuite extends AnyFunSuite:
     assert(check("If-Unmodified-Since" -> "1994-10-29") == Right(()))
     assert(check("If-Modified-Since" -> "Sunday, 06-Dec-26 08:09:10 PST") == Right(()))
     assert(check("If-Modified-Since" -> "Sun Dec  6 08:09:10 2026 GMT") == Right(()))
+
+  private def copy(hs: (String, String)*) = Preconditions.checkCopySource(Headers(hs*), obj)
+  private def failed(name: String) = Left(S3Error.PreconditionFailed("x-amz-copy-source-if-" + name))
+
+  test("each x-amz-copy-source-if-* condition passes when true and is 412, never 304, when false"):
+    assert(copy() == Right(()))
+    assert(copy("x-amz-copy-source-if-match" -> "\"abc\"") == Right(()))
+    assert(copy("x-amz-copy-source-if-match" -> "\"x\"") == failed("match"))
+    assert(copy("x-amz-copy-source-if-none-match" -> "\"x\"") == Right(()))
+    for v <- Seq("\"abc\"", "abc", "*") do
+      assert(copy("x-amz-copy-source-if-none-match" -> v) == failed("none-match"), v)
+    assert(copy("x-amz-copy-source-if-unmodified-since" -> At) == Right(()))
+    assert(copy("x-amz-copy-source-if-unmodified-since" -> Before) == failed("unmodified-since"))
+    assert(copy("x-amz-copy-source-if-modified-since" -> Before) == Right(()))
+    assert(copy("x-amz-copy-source-if-modified-since" -> At) == failed("modified-since"))
+
+  test("the source conditions combine as on GET"):
+    assert(copy("x-amz-copy-source-if-match" -> "abc", "x-amz-copy-source-if-unmodified-since" -> Before) == Right(()))
+    assert(copy("x-amz-copy-source-if-none-match" -> "x", "x-amz-copy-source-if-modified-since" -> At) == Right(()))
+    assert(copy("x-amz-copy-source-if-match" -> "x", "x-amz-copy-source-if-none-match" -> "abc") == failed("match"))
+
+  test("the source conditions and the GET conditions do not see each other"):
+    assert(copy("If-Match" -> "x", "If-None-Match" -> "abc") == Right(()))
+    assert(check("x-amz-copy-source-if-match" -> "x") == Right(()))
