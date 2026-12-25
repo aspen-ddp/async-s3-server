@@ -23,7 +23,8 @@ import scala.util.{Failure, Success, Try}
   *   - Test code never blocks a thread: every test is a `Future[Assertion]` run on the suite's own
   *     `executionContext`, so a backend whose events run on the test thread (Aspen's lockstep `TestNetwork`) works.
   *   - `settle()` runs after every test body, passed or failed: a backend waits there for its background work
-  *     (Aspen: `waitForTransactionsToComplete()`).
+  *     (Aspen: `waitForTransactionsToComplete()`). A test that reads what deferred work could still change also calls
+  *     it in its body.
   *   - A body or `settle()` whose future never completes fails the test once `conformanceTimeout` has passed. A
   *     thread that blocks cannot be rescued, though: on a serial or lockstep context the blocked thread is the
   *     one that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails by its own limit).
@@ -35,7 +36,9 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** The backend under test. Read only inside test bodies. */
   protected def backend: StorageBackend
 
-  /** Runs after every test body, whether it passed or failed. A failure here fails a test that passed. */
+  /** Runs after every test body, whether it passed or failed (a failure here fails a test that passed), and where a
+    * body needs the backend's deferred work done before it goes on. It may run more than once in a test.
+    */
   protected def settle(): Future[Unit] = Future.unit
 
   /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */

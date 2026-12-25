@@ -6,6 +6,7 @@ import io.github.aspen_ddp.asyncs3.storage.*
 import java.time.Instant
 import org.scalatest.Assertion
 import scala.concurrent.Future
+import scala.util.{Failure, Success}
 
 /** `copyObject`, on top of every other area's operations. Each kind of source is copied: sizes from nothing to
   * 16 MiB, and multipart objects of one part and of three, so that a backend that lays objects of different sizes
@@ -134,6 +135,8 @@ trait CopyConformance extends MultipartConformance:
         near <- copying(a -> "src", a -> "dir/copy")
         far <- copying(a -> "src", b -> "src", metadata = Some(Replacement), owner = "OTHER")
         bare <- copying(a -> "src", b -> "bare", metadata = Some(ObjectMetadata()))
+        across <- copying(a -> "src", b -> "across")
+        _ <- holds(b -> "across", across, kind)
         _ <- holds(a -> "dir/copy", near, kind)
         _ <- holds(b -> "src", far, kind)
         _ <- holds(b -> "bare", bare, kind)
@@ -142,6 +145,7 @@ trait CopyConformance extends MultipartConformance:
         assert(source.checksum.map(_.algorithm) == kind.checksum)
         assert(source.partsCount == Option.when(kind.multipart)(kind.parts().size))
         assert(near == source.copy(key = "dir/copy", owner = "COPIER", lastModified = near.lastModified))
+        assert(across == source.copy(key = "across", owner = "COPIER", lastModified = across.lastModified))
         assert(far == source.copy(owner = "OTHER", metadata = Replacement, lastModified = far.lastModified))
         assert(bare.metadata == ObjectMetadata())
         assert(near.lastModified.isAfter(source.lastModified), near.lastModified)
@@ -156,12 +160,14 @@ trait CopyConformance extends MultipartConformance:
         near <- copying(a -> "src", a -> "near")
         far <- copying(a -> "src", b -> "far")
         _ <- delete(a -> "src")
+        _ <- settle()
         _ <- gone(a -> "src")
         _ <- holds(a -> "near", near, kind)
         _ <- holds(b -> "far", far, kind)
         // A copy of a copy, after its own source is overwritten.
         again <- copying(b -> "far", b -> "again")
         _ <- putBytes(b, "far", bytes("new"))
+        _ <- settle()
         far2 <- content(b, "far")
         _ <- holds(b -> "again", again, kind)
         // The copies are deleted first.
@@ -172,12 +178,18 @@ trait CopyConformance extends MultipartConformance:
         survivor <- make(kind, a, "src")
         copy <- copying(a -> "src", b -> "copy")
         _ <- delete(b -> "copy")
+        _ <- settle()
         _ <- gone(b -> "copy")
         _ <- holds(a -> "src", survivor, kind)
         overwritten <- copying(a -> "src", b -> "copy")
         _ <- putBytes(b, "copy", bytes("over"))
+        _ <- settle()
         _ <- holds(a -> "src", survivor, kind)
-      yield assert(far2 == "new" && overwritten.etag == source.etag)
+      yield
+        assert(near == source.copy(key = "near", owner = "COPIER", lastModified = near.lastModified))
+        assert(far == source.copy(key = "far", owner = "COPIER", lastModified = far.lastModified))
+        assert(again == far.copy(key = "again", lastModified = again.lastModified))
+        assert(far2 == "new" && overwritten.etag == source.etag)
 
     conformance(s"${kind.name} copied onto itself takes the new metadata and keeps its content"):
       for
@@ -194,6 +206,7 @@ trait CopyConformance extends MultipartConformance:
           precondition = Some(WritePrecondition.IfNoneMatch)))
         _ <- holds(a -> "k", second, kind)
         _ <- delete(a -> "k")
+        _ <- settle()
         _ <- gone(a -> "k")
         _ <- holds(a -> "other", other, kind)
       yield
@@ -233,6 +246,79 @@ trait CopyConformance extends MultipartConformance:
         assert(refused == refusal)
         assert(seen.nonEmpty && seen.forall(_ == source))
         assert(unchanged == old && text == "old")
+
+  /** Copies to `to`, at once and under `precondition`, each of the objects `from` of `bucket`, given with their
+    * bytes: exactly one succeeds, the others fail `PreconditionFailed`, and `to` holds the winner's bytes.
+    */
+  private def oneCopyWins(bucket: String, from: Seq[(String, Array[Byte])], to: String,
+    precondition: WritePrecondition): Future[Assertion] =
+    val started = from.map: (source, _) =>
+      copying(bucket -> source, bucket -> to, precondition = Some(precondition)).transform(Success(_))
+    for
+      outcomes <- Future.sequence(started)
+      stored <- readObject(bucket, to)
+      headed <- head(bucket -> to)
+    yield
+      // By index, and the bytes judged apart, so that a failure does not print megabytes.
+      val winners = outcomes.zipWithIndex.collect { case (Success(info), i) => i -> info }
+      val refused = outcomes.count:
+        case Failure(_: S3Error.PreconditionFailed) => true
+        case _ => false
+      assert(winners.size == 1 && refused == from.size - 1, outcomes)
+      val (winner, info) = winners.head
+      assert(headed == info)
+      val holdsWinner = stored.sameElements(from(winner)._2)
+      assert(holdsWinner, "the target does not hold the winner's bytes")
+
+  /** Eight objects of `size` bytes in `bucket`, each of its own letter. */
+  private def sources(bucket: String, size: Int): Future[Seq[(String, Array[Byte])]] =
+    oneAfterAnother(1 to 8): n =>
+      val data = Array.fill[Byte](size)(('a' + n).toByte)
+      putBytes(bucket, s"src$n", data).map(_ => s"src$n" -> data)
+
+  conformance("of 8 concurrent If-None-Match: * copies onto one key exactly one succeeds"):
+    for
+      a <- newBucket()
+      from <- sources(a, 3)
+      result <- oneCopyWins(a, from, "dst", WritePrecondition.IfNoneMatch)
+    yield result
+
+  conformance("of 8 concurrent If-Match copies on one ETag exactly one succeeds"):
+    for
+      a <- newBucket()
+      from <- sources(a, (8 << 20) + 1)
+      old <- putBytes(a, "dst", bytes("old"))
+      result <- oneCopyWins(a, from, "dst", WritePrecondition.IfMatch(old.etag))
+    yield result
+
+  conformance("a copy of a multipart object outlives its source's bucket"):
+    val kind = kinds.last
+    for
+      a <- newBucket()
+      b <- newBucket()
+      source <- make(kind, a, "src")
+      copy <- copying(a -> "src", b -> "copy")
+      _ <- delete(a -> "src")
+      _ <- backend.deleteBucket(DeleteBucketRequest(a))
+      _ <- settle()
+      _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(a)))
+      _ <- holds(b -> "copy", copy, kind)
+    yield assert(copy == source.copy(key = "copy", owner = "COPIER", lastModified = copy.lastModified))
+
+  conformance("a copy over a multipart object takes nothing of it"):
+    val data = varied(3, 9)
+    val plain = Kind("a plain object", false, () => Seq(data), None)
+    for
+      a <- newBucket()
+      target <- make(kinds.last, a, "dst")
+      source <- make(plain, a, "src")
+      copy <- copying(a -> "src", a -> "dst")
+      _ <- settle()
+      _ <- holds(a -> "dst", copy, plain)
+    yield
+      assert(target.checksum.isDefined && target.partsCount.contains(3))
+      assert(source.checksum.isEmpty && source.partsCount.isEmpty)
+      assert(copy == source.copy(key = "dst", owner = "COPIER", lastModified = copy.lastModified))
 
   conformance("copyObject of a missing source bucket or key is NoSuchBucket or NoSuchKey and writes nothing"):
     val missing = uniqueBucket()
@@ -287,6 +373,7 @@ trait CopyConformance extends MultipartConformance:
       back <- copying(a -> "two", a -> "src")
       _ <- delete(a -> "two")
       _ <- delete(a -> "src")
+      _ <- settle()
       one <- readObject(a, "one")
       headed <- head(a -> "one")
     yield
@@ -300,6 +387,7 @@ trait CopyConformance extends MultipartConformance:
       source <- putBytes(a, "src", data)
       made <- Future.sequence((1 to 4).map(i => copying(a -> "src", a -> s"copy$i")))
       _ <- delete(a -> "src")
+      _ <- settle()
       _ <- oneAfterAnother(1 to 4): i =>
         readObject(a, s"copy$i").map(got => assert(got.sameElements(data)))
     yield assert(made.map(_.etag) == Vector.fill(4)(source.etag))
@@ -308,13 +396,16 @@ trait CopyConformance extends MultipartConformance:
     conformance(s"the copy of $name source being overwritten is the one selectSource last saw"):
       val (before, after) = (varied(size, 7), varied(size, 8))
       @volatile var seen: Option[ObjectInfo] = None
+      @volatile var overwrite: Option[Future[ObjectInfo]] = None
       for
         a <- newBucket()
         old <- putBytes(a, "src", before, Original)
-        copied = copying(a -> "src", a -> "dst", selectSource = info => { seen = Some(info); Right(()) })
-        overwritten = putBytes(a, "src", after, Replacement)
-        copy <- copied
-        replaced <- overwritten
+        // Started once the copy has read its source, and not awaited there, so that it lands during the copy.
+        copy <- copying(a -> "src", a -> "dst", selectSource = info =>
+          seen = Some(info)
+          if overwrite.isEmpty then overwrite = Some(putBytes(a, "src", after, Replacement))
+          Right(()))
+        replaced <- overwrite.get
         got <- readObject(a, "dst")
       yield
         val source = seen.get

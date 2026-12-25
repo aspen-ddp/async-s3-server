@@ -54,7 +54,8 @@ cmp "$mnt/large" "$work/src/large"
 cmp "$mnt/sub/nested" "$work/src/sub/nested"
 
 # Rename copies the object and deletes the old key; chmod and touch copy it onto itself with new metadata. A copy keeps
-# the ETag, which shows the data was not sent again.
+# the ETag. An unchanged ETag does not show that no data was sent: the same bytes uploaded again in the same parts have
+# the same one.
 etag_of() { s3 s3api head-object --bucket smoke-s3fs --key "$1" --query ETag --output text; }
 file1_etag=$(etag_of file1)
 large_etag=$(etag_of large)

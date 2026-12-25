@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
 import io.github.aspen_ddp.asyncs3.storage.{InMemoryBackend, StorageBackend}
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.Future
 
@@ -10,7 +11,8 @@ import scala.concurrent.Future
   */
 class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBackendConformance:
   private var current: StorageBackend = scala.compiletime.uninitialized
-  private val settles = AtomicInteger()
+  /** The tests that called `settle()`, by their number in `ran`: a test may call it more than once. */
+  private val settled = ConcurrentHashMap.newKeySet[Int]()
   private val ran = AtomicInteger()
 
   protected def backend: StorageBackend =
@@ -23,10 +25,10 @@ class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBacken
   override def subFixtureTeardown(): Unit = current = null
 
   override protected def settle(): Future[Unit] =
-    settles.incrementAndGet()
+    settled.add(ran.get)
     waitForTransactionsToComplete()
 
   test("settle ran after every conformance test"):
     // Registered last, so every conformance test selected (all, or those a filter picks) ran before it; `ran`
     // counts this test too, which is not settled.
-    assert(ran.get >= 1 && settles.get == ran.get - 1)
+    assert(ran.get >= 1 && settled.size == ran.get - 1)

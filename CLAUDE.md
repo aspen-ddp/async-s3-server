@@ -327,7 +327,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `TestNetwork` drains its events on the test thread, so blocking would deadlock it
 - `backend` is read only inside test bodies, so a suite may build a backend per test in `withFixture`
 - `settle()` runs after every test body, passed or failed; the body's failure wins over `settle()`'s, and a failing
-  `settle()` fails a passing test. Aspen overrides it with `waitForTransactionsToComplete()`
+  `settle()` fails a passing test. The copy tests also call it mid-body, after deletes and overwrites and before
+  reading the survivors. Aspen overrides it with `waitForTransactionsToComplete()`
 - `conformanceTimeout` (30 s) bounds a test's body and then its `settle()`, each (`Conformance.timed`), so a
   future that never completes fails the test. A blocked thread is not rescued: on the serial or lockstep context
   it is the thread that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails only by its
