@@ -45,6 +45,8 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
 
 object CopyOperation:
   private val SourceHeader = "x-amz-copy-source"
+  /** UploadPartCopy's: a CopyObject copies the whole source. */
+  private val RangeHeader = "x-amz-copy-source-range"
   private val SourceEncryptionPrefix = "x-amz-copy-source-server-side-encryption-"
 
   /** `x-amz-copy-source`: `[/]bucket/key`, percent-decoded (a `+` stays a `+`), with an optional `?versionId=`, split
@@ -67,9 +69,12 @@ object CopyOperation:
       _ <- Either.cond(keyBytes <= Router.MaxKeyBytes, (), S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
     yield CopySource(named.substring(0, slash), key)
 
-  /** What a copy refuses beyond what a PUT does: replacing the tags, and the source's encryption. */
+  /** What a copy refuses beyond what a PUT does (and replacing the tags, [[checkTaggingDirective]]): a range of the
+    * source, and the source's encryption.
+    */
   private def refused(headers: Headers): Option[S3Error] =
-    headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT)).find(_.startsWith(SourceEncryptionPrefix))
+    headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT))
+      .find(n => n == RangeHeader || n.startsWith(SourceEncryptionPrefix))
       .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))
 
   /** `x-amz-tagging-directive`: `COPY`, the default, copies the tags an object cannot yet have. */

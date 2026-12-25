@@ -184,6 +184,9 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
         "x-amz-copy-source-server-side-encryption-customer-algorithm" -> "AES256") do
       refused(501, "NotImplemented", Seq(header))
 
+  test("x-amz-copy-source-range is NotImplemented: the whole object is never copied for a part of it"):
+    refused(501, "NotImplemented", Seq("x-amz-copy-source-range" -> "bytes=0-0"))
+
   test("x-amz-tagging-directive: COPY is accepted; another value is InvalidArgument"):
     assert(copy(stub(), headers = Seq("x-amz-tagging-directive" -> "COPY"))._1.status == 200)
     refused(400, "InvalidArgument", Seq("x-amz-tagging-directive" -> "MOVE"))
