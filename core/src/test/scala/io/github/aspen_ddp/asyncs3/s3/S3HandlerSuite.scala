@@ -5,7 +5,6 @@ import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpR
 import java.nio.charset.StandardCharsets.UTF_8
 import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
-import java.io.{ByteArrayOutputStream, PrintStream}
 import java.time.{Clock, Instant, ZoneOffset}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
@@ -20,13 +19,6 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     backend
 
   private val default = new S3Handler(S3Config(), provider, withBucket(), clock)
-
-  /** Runs `f` with System.err captured, so expected stack traces do not clutter the test output. */
-  private def quietly[T](f: => T): T =
-    val saved = System.err
-    System.setErr(new PrintStream(new ByteArrayOutputStream()))
-    try f
-    finally System.setErr(saved)
 
   private class Failing(failure: => Future[HttpResponse]) extends S3Handler(S3Config(), provider, withBucket(), clock):
     override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] = failure
@@ -87,7 +79,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
 
   test("a non-S3 failure from dispatch is a 500 InternalError"):
     for h <- Seq(Failing(Future.failed(new RuntimeException("boom"))), Failing(throw new RuntimeException("boom"))) do
-      val (r, body) = quietly(run(h, "GET", "/b/k"))
+      val ((r, body), _) = CapturedErr(run(h, "GET", "/b/k"))
       assert(r.status == 500)
       assert(TestXml.child(TestXml.parse(body), "Code").contains("InternalError"))
       assert(!new String(body, "UTF-8").contains("boom"))
@@ -159,9 +151,14 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     assert(bad.body.isEmpty)
 
   test("authentication comes before routing"):
-    val (r, body) = send(default, HttpRequest("OPTIONS", "/b", "", Headers.empty, ByteStream.empty))
+    val (r, body) = send(default, HttpRequest("PATCH", "/b", "", Headers.empty, ByteStream.empty))
     assert(r.status == 403)
     assert(code(body).contains("AccessDenied"))
+
+  test("an OPTIONS request is a preflight, not authenticated: without an Origin it is 400 BadRequest"):
+    val (r, body) = send(default, HttpRequest("OPTIONS", "/b", "", Headers.empty, ByteStream.empty))
+    assert(r.status == 400)
+    assert(code(body).contains("BadRequest"))
 
   /** Reads the body to its end and answers with what `context` says about it. */
   private class Digests extends S3Handler(S3Config(), provider, withBucket(), clock):

@@ -74,7 +74,8 @@ object Router:
       operation <- operation(request, resource, query)
     yield S3Request(operation, resource, query, request, request)
 
-  private def parseResource(rawPath: String): Either[S3Error, Resource] =
+  /** What `rawPath`, a path-style one, names. */
+  private[s3] def parseResource(rawPath: String): Either[S3Error, Resource] =
     val path = rawPath.stripPrefix("/")
     if path.isEmpty then Right(Resource.Service)
     else
@@ -91,13 +92,15 @@ object Router:
           else Right(Resource.Object(bucket, key))
       yield resource
 
+  /** S3's name for the kind of `resource`, in errors. */
+  private[s3] def resourceType(resource: Resource): String = resource match
+    case Resource.Service => "SERVICE"
+    case _: Resource.Bucket => "BUCKET"
+    case _: Resource.Object => "OBJECT"
+
   private def operation(req: HttpRequest, resource: Resource, q: QueryParams): Either[S3Error, Operation] =
     import Operation.*
     val method = req.method
-    val resourceType = resource match
-      case Resource.Service => "SERVICE"
-      case _: Resource.Bucket => "BUCKET"
-      case _: Resource.Object => "OBJECT"
     def unsupported(names: Seq[String]): Option[S3Error] =
       names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
     // An ACL can be read and written; every other method on it is unimplemented.
@@ -105,10 +108,10 @@ object Router:
     // A bucket's CORS rules can also be deleted.
     val cors = (method == "GET" || method == "PUT" || method == "DELETE") && q.contains("cors")
 
-    if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType))
+    if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType(resource)))
     else resource match
       case Resource.Service =>
-        if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType))
+        if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType(resource)))
 
       case _: Resource.Bucket =>
         // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.

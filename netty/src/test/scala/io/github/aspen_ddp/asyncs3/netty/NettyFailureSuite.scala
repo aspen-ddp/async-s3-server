@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.netty
 
 import io.github.aspen_ddp.asyncs3.http.*
+import io.github.aspen_ddp.asyncs3.s3.CapturedErr
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -196,10 +197,7 @@ class NettyFailureSuite extends AnyFunSuite:
       started.trySuccess(())
       respond.future
     val server = NettyServer.start(handler)
-    val captured = new java.io.ByteArrayOutputStream
-    val err = System.err
-    System.setErr(new java.io.PrintStream(captured, true))
-    try
+    val (_, text) = CapturedErr:
       val c = new TestClient(server.port)
       try
         c.send("GET /pending HTTP/1.1\r\nHost: h\r\n\r\n")
@@ -209,8 +207,6 @@ class NettyFailureSuite extends AnyFunSuite:
         Await.result(cancelled.future, 5.seconds)
         Thread.sleep(500) // lets the rest of the request's callbacks run
       finally c.close()
-    finally System.setErr(err)
-    val text = captured.toString(UTF_8)
     assert(!text.contains("RejectedExecutionException"), text)
 
   test("a handler that throws gives 500"):

@@ -38,6 +38,13 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(TestXml.child(doc, "Method").contains("PATCH"))
     assert(TestXml.child(doc, "ResourceType").contains("OBJECT"))
 
+  test("AccessForbidden is a 403 with Method and ResourceType, BadRequest a 400 with neither"):
+    val e = S3Error.AccessForbidden("m", "PUT", "OBJECT")
+    assert(e.status == 403)
+    assert(fields(e).slice(0, 4) ==
+      Vector("Code" -> "AccessForbidden", "Message" -> "m", "Method" -> "PUT", "ResourceType" -> "OBJECT"))
+    assert(S3Error.BadRequest("m").status == 400 && S3Error.BadRequest("m").extraFields.isEmpty)
+
   test("InvalidRange carries RangeRequested and ActualObjectSize and status 416"):
     val r = ErrorResponse(S3Error.InvalidRange("bytes=2000-", 1234), "/b/k", "X", "H", headRequest = false)
     assert(r.status == 416)
@@ -115,7 +122,8 @@ class ErrorResponseSuite extends AnyFunSuite:
       S3Error.SignatureDoesNotMatch("a", "s", "p", "c"), S3Error.XAmzContentSHA256Mismatch("c", "s"),
       S3Error.AuthorizationHeaderMalformed("m"), S3Error.MalformedTrailerError(),
       S3Error.AuthorizationQueryParametersError("m"),
-      S3Error.IllegalLocationConstraintException("eu-west-3"), S3Error.MetadataTooLarge(2049, 2048))
+      S3Error.IllegalLocationConstraintException("eu-west-3"), S3Error.MetadataTooLarge(2049, 2048),
+      S3Error.AccessForbidden("m", "GET", "BUCKET"), S3Error.BadRequest("m"))
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
       assert(e.getMessage.nonEmpty, e.code)

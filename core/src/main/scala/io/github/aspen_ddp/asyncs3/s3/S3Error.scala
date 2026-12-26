@@ -14,6 +14,15 @@ sealed abstract class S3Error(val code: String, val status: Int, message: String
 object S3Error:
   final case class AccessDenied(message: String = "Access Denied") extends S3Error("AccessDenied", 403, message)
 
+  /** A preflight refused. `responseHeaders`: the `Vary` of an answer that depends on the request's origin. */
+  final case class AccessForbidden(
+    message: String,
+    method: String,
+    resourceType: String,
+    override val responseHeaders: Seq[(String, String)] = Nil)
+      extends S3Error("AccessForbidden", 403, message):
+    override def extraFields = Seq("Method" -> method, "ResourceType" -> resourceType)
+
   final case class AccessControlListNotSupported(message: String = "The bucket does not allow ACLs")
       extends S3Error("AccessControlListNotSupported", 400, message)
 
@@ -33,6 +42,9 @@ object S3Error:
 
   final case class BadDigest(message: String = "The Content-MD5 you specified did not match what we received.")
       extends S3Error("BadDigest", 400, message)
+
+  /** A preflight without what makes it one. */
+  final case class BadRequest(message: String) extends S3Error("BadRequest", 400, message)
 
   final case class BucketAlreadyExists(
     bucket: String,

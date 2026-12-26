@@ -7,7 +7,6 @@ import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicInteger
-import java.io.{ByteArrayOutputStream, PrintStream}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.Future
 
@@ -15,12 +14,6 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   private def handler(region: String = "us-east-1"): S3Handler =
     new S3Handler(S3Config(region), provider, InMemoryBackend(clock), clock)
-
-  private def quietly[T](f: => T): T =
-    val saved = System.err
-    System.setErr(new PrintStream(new ByteArrayOutputStream()))
-    try f
-    finally System.setErr(saved)
 
   private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
 
@@ -133,7 +126,7 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   test("CreateBucket whose client goes away mid-body creates nothing"):
     val h = handler()
-    val (r, _) = quietly(send(h, signed("PUT", "/bkt1", body = Recorded(1, fail = true))))
+    val ((r, _), _) = CapturedErr(send(h, signed("PUT", "/bkt1", body = Recorded(1, fail = true))))
     assert(r.status == 500)
     assert(status(h, "HEAD", "/bkt1") == 404)
 

@@ -12,25 +12,8 @@ class KeepAliveResponseSuite extends AnyFunSuite:
 
   private val Declaration = """<?xml version="1.0" encoding="UTF-8"?>"""
 
-  /** A timer the test fires: `asked` holds the delays asked for, `fire()` ends the oldest one still waiting,
-    * and one cancelled waits no more.
-    */
-  private class Timer:
-    var asked = Vector.empty[FiniteDuration]
-    private var waiting = Vector.empty[Promise[Unit]]
-    def pending: Int = waiting.size
-    def fire(): Unit =
-      val first = waiting.head
-      waiting = waiting.tail
-      first.success(())
-    def apply(delay: FiniteDuration): KeepAlive.Timer =
-      asked :+= delay
-      val p = Promise[Unit]()
-      waiting :+= p
-      KeepAlive.Timer(p.future, () => waiting = waiting.filterNot(_ eq p))
-
   private class Fixture(cancels: Boolean = true):
-    val timer = Timer()
+    val timer = ManualTimer()
     val result = Promise[HttpResponse]()
     val answer: Future[HttpResponse] = KeepAliveResponse(result.future, KeepAlive(3.seconds, 7.seconds,
       delay => if cancels then timer(delay) else KeepAlive.Timer(timer(delay).done, () => ())))

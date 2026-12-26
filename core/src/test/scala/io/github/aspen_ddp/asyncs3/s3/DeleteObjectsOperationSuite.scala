@@ -3,7 +3,6 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse, StreamAborted}
 import io.github.aspen_ddp.asyncs3.storage.*
-import java.io.{ByteArrayOutputStream, PrintStream}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -292,12 +291,6 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
     def listParts(r: ListPartsRequest) = inner.listParts(r)
     def listMultipartUploads(r: ListUploadsRequest) = inner.listMultipartUploads(r)
 
-  private def quietly[T](f: => T): T =
-    val saved = System.err
-    System.setErr(new PrintStream(new ByteArrayOutputStream()))
-    try f
-    finally System.setErr(saved)
-
   test("a backend breaking the deleteObjects contract is InternalError, never misattributed results"):
     import scala.concurrent.ExecutionContext.Implicits.global
     val Failed: Either[S3Error, DeleteResult] = Left(S3Error.AccessDenied())
@@ -310,6 +303,6 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
       val inner = InMemoryBackend(clock)
       Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
       val h = new S3Handler(S3Config(), provider, Rewriting(inner, rewrite), clock)
-      val (r, body) = quietly(post(h, doc("a", "b")))
+      val ((r, body), _) = CapturedErr(post(h, doc("a", "b")))
       assert(r.status == 500 && code(body).contains("InternalError"), new String(body, UTF_8))
 

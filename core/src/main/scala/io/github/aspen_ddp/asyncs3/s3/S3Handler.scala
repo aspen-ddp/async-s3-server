@@ -39,7 +39,10 @@ final case class RequestContext(
   digests: Future[BodyDigests])
 
 /** Serves the S3 protocol over `backend`: authenticates each request (SigV4), routes it, dispatches it, and
-  * renders every failure as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
+  * renders every failure as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and
+  * `Date`.
+  * An `OPTIONS` request is a CORS preflight, not authenticated, and every other response to a request with an `Origin`,
+  * an error included, has the CORS headers that the bucket's rules give it ([[CorsResponses]]).
   * An UploadPartCopy, which may outlast its client's patience, is answered as `keepAlive` says ([[KeepAliveResponse]]).
   */
 class S3Handler(
@@ -59,31 +62,39 @@ class S3Handler(
   private val copies = CopyOperation(backend)
   private val acls = AclOperations(backend)
   private val cors = CorsOperations(backend)
+  private val corsResponses = CorsResponses(backend, config.baseDomains)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
     val hostId = newId2()
-    val result = Future.delegate:
-      authenticator.authenticate(request).flatMap: auth =>
-        // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
-        val routed =
-          for
-            plain <- PlainRequest.of(request, auth.presigned, config.baseDomains)
-            routedRequest <- Router.route(plain)
-            body <- RequestBody.prepare(plain.headers, auth.body, auth.trailing,
-              bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,
-              defaultChecksum = defaultChecksum(routedRequest.operation))
-          yield (body, routedRequest.copy(http = plain.copy(body = body), received = request))
-        routed match
-          case Left(error) => Future.failed(error)
-          case Right((body, s3Request)) =>
-            val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
-            val context = RequestContext(requestId, auth.accessKeyId, auth.account, length, body.digests)
-            if s3Request.operation == Operation.UploadPartCopy then
-              val answer = Future.delegate(dispatch(s3Request, context))
-              KeepAliveResponse(renderingFailures(answer, request, requestId, hostId), keepAlive)
-            else dispatch(s3Request, context)
-    renderingFailures(result, request, requestId, hostId).map(addCommonHeaders(_, requestId, hostId))
+    def rendered(result: => Future[HttpResponse]) =
+      renderingFailures(Future.delegate(result), request, requestId, hostId)
+    val response =
+      if request.method == "OPTIONS" then rendered(corsResponses.preflight(request))
+      else corsResponses.decorate(request, requestId)(rendered(serve(request, requestId, hostId)))
+    response.map(addCommonHeaders(_, requestId, hostId))
+
+  /** Authenticates, routes and performs a request that is not a preflight. */
+  private def serve(request: HttpRequest, requestId: String, hostId: String): Future[HttpResponse] =
+    authenticator.authenticate(request).flatMap: auth =>
+      // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
+      val routed =
+        for
+          plain <- PlainRequest.of(request, auth.presigned, config.baseDomains)
+          routedRequest <- Router.route(plain)
+          body <- RequestBody.prepare(plain.headers, auth.body, auth.trailing,
+            bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,
+            defaultChecksum = defaultChecksum(routedRequest.operation))
+        yield (body, routedRequest.copy(http = plain.copy(body = body), received = request))
+      routed match
+        case Left(error) => Future.failed(error)
+        case Right((body, s3Request)) =>
+          val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
+          val context = RequestContext(requestId, auth.accessKeyId, auth.account, length, body.digests)
+          if s3Request.operation == Operation.UploadPartCopy then
+            val answer = Future.delegate(dispatch(s3Request, context))
+            KeepAliveResponse(renderingFailures(answer, request, requestId, hostId), keepAlive)
+          else dispatch(s3Request, context)
 
   /** `result`, its failure as S3's error document: one that is not an `S3Error` is logged, and is `InternalError`. */
   private def renderingFailures(result: Future[HttpResponse], request: HttpRequest, requestId: String,
