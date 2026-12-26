@@ -28,6 +28,12 @@ trait HandlerTesting:
     val r = HttpRequest(method, if canSign then path else "/", query, headers, body)
     TestSigner.sign(r, creds, region, at, payload).copy(rawPath = path)
 
+  /** A request whose URL is presigned with `creds`, to work for `expires` seconds from `at`; it signs `headers`. */
+  protected def presigned(method: String, path: String, query: String = "", at: Instant = clock.instant(),
+    expires: String = "3600", body: ByteStream = ByteStream.empty, headers: Headers = Headers.empty,
+    creds: Credentials = Creds): HttpRequest =
+    TestSigner.presign(HttpRequest(method, path, query, headers, body), creds, "us-east-1", at, expires)
+
   protected def send(handler: S3Handler, request: HttpRequest): (HttpResponse, Array[Byte]) =
     val r = Await.result(handler.handle(request), 5.seconds)
     (r, Await.result(ByteStream.readAll(r.body, 1 << 20), 5.seconds))

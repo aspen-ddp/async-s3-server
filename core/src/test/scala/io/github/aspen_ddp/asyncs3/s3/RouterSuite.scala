@@ -46,7 +46,8 @@ class RouterSuite extends AnyFunSuite:
 
   test("the request is carried through"):
     val req = HttpRequest("GET", "/b/k", "", Headers("Host" -> "x"), ByteStream.empty)
-    assert(Router.route(req).toOption.get.http eq req)
+    val routed = Router.route(req).toOption.get
+    assert(routed.http.eq(req) && routed.received.eq(req))
 
   test("keys are split on the raw path and decoded once"):
     assert(resource("/b/a%2Fb") == Resource.Object("b", "a/b"))

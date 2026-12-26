@@ -57,11 +57,12 @@ class S3Handler(
         // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
         val routed =
           for
-            routedRequest <- Router.route(request)
-            body <- RequestBody.prepare(request.headers, auth.body, auth.trailing,
+            plain <- if auth.presigned then PlainRequest.withQueryHeaders(request) else Right(request)
+            routedRequest <- Router.route(plain)
+            body <- RequestBody.prepare(plain.headers, auth.body, auth.trailing,
               bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,
               defaultChecksum = defaultChecksum(routedRequest.operation))
-          yield (body, routedRequest.copy(http = request.copy(body = body)))
+          yield (body, routedRequest.copy(http = plain.copy(body = body), received = request))
         routed match
           case Left(error) => Future.failed(error)
           case Right((body, s3Request)) =>

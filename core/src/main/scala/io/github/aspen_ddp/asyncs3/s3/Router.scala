@@ -11,13 +11,17 @@ final case class QueryParams(entries: Vector[(String, String)]):
 object QueryParams:
   val empty: QueryParams = QueryParams(Vector.empty)
 
-  /** Splits on `&` (skipping empty pieces) and on each piece's first `=`, decoding both sides with `+` as space.
-    * `None` if any part fails to decode.
+  /** The names and values of `rawQuery`, undecoded: split on `&` (skipping empty pieces) and on each piece's first
+    * `=`.
     */
-  def parse(rawQuery: String): Option[QueryParams] =
-    val pieces = rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
+  private[s3] def split(rawQuery: String): Iterator[(String, String)] =
+    rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
       val eq = piece.indexOf('=')
-      val (n, v) = if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))
+      if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))
+
+  /** Decodes each name and value of [[split]], with `+` as space. `None` if any fails to decode. */
+  def parse(rawQuery: String): Option[QueryParams] =
+    val pieces = split(rawQuery).map: (n, v) =>
       for name <- UriCodec.decode(n, plusIsSpace = true); value <- UriCodec.decode(v, plusIsSpace = true)
       yield name -> value
     val decoded = pieces.toVector
@@ -36,7 +40,15 @@ enum Operation:
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl
 
-final case class S3Request(operation: Operation, resource: Resource, query: QueryParams, http: HttpRequest)
+/** `http` is the request to serve: a presigned URL's `x-amz-*` parameters are among its headers, and its body is the
+  * verified one. `received` is the request as the client sent it, for what must show that; its body must not be read.
+  */
+final case class S3Request(
+  operation: Operation,
+  resource: Resource,
+  query: QueryParams,
+  http: HttpRequest,
+  received: HttpRequest)
 
 /** Maps a path-style request to an S3 operation. Operations the server does not have are `NotImplemented`. */
 object Router:
@@ -59,7 +71,7 @@ object Router:
       resource <- parseResource(request.rawPath)
       query <- QueryParams.parse(request.rawQuery).toRight(InvalidURI())
       operation <- operation(request, resource, query)
-    yield S3Request(operation, resource, query, request)
+    yield S3Request(operation, resource, query, request, request)
 
   private def parseResource(rawPath: String): Either[S3Error, Resource] =
     val path = rawPath.stripPrefix("/")

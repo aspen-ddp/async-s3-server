@@ -1,0 +1,72 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.SigV4Authenticator.PresignParameters
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpRequest}
+import java.nio.charset.StandardCharsets.ISO_8859_1
+import java.util.Locale
+
+/** Rewrites a request whose signature has verified to the plain form the operations read. Never apply it before that:
+  * the signature is of the request as sent.
+  */
+private[s3] object PlainRequest:
+
+  private val HeaderPrefix = "x-amz-"
+
+  /** What verifying the signature used up, and the session token, which means nothing here. */
+  private val NotHeaders =
+    PresignParameters.map(_.toLowerCase(Locale.ROOT)) ++ Set("x-amz-content-sha256", "x-amz-security-token")
+
+  /** A presigned `request` with the `x-amz-*` parameters of its query (names in any case) as headers too; its path and
+    * query stay as they are. SDKs move headers there when they presign. The checksum parameters are ignored, as on AWS:
+    * the JavaScript SDK signs an empty body's CRC32 into every PUT's URL.
+    *
+    * A name or value that no header could have is `InvalidArgument`: metadata is sent back in response headers. A name
+    * given different values, in the query or as a header, is `InvalidRequest`, so none of them is silently ignored.
+    */
+  def withQueryHeaders(request: HttpRequest): Either[S3Error, HttpRequest] =
+    for
+      parameters <- headerParameters(request.rawQuery)
+      headers <- merged(request.headers, parameters)
+    yield request.copy(headers = headers)
+
+  /** The parameters that stand for headers, in order, names lowercased. */
+  private def headerParameters(rawQuery: String): Either[S3Error, Vector[(String, String)]] =
+    val parameters = QueryParams.split(rawQuery).toVector.flatMap: (rawName, rawValue) =>
+      decode(rawName) match
+        case None => Some(Left(S3Error.InvalidURI()))
+        case Some(name) => Option.when(isHeader(name.toLowerCase(Locale.ROOT)))(headerParameter(name, rawValue))
+    parameters.collectFirst { case Left(error) => error }.toLeft(parameters.collect { case Right(p) => p })
+
+  private def isHeader(name: String): Boolean =
+    name.startsWith(HeaderPrefix) && !NotHeaders.contains(name) &&
+      !name.startsWith("x-amz-checksum-") && name != "x-amz-sdk-checksum-algorithm"
+
+  private def headerParameter(name: String, rawValue: String): Either[S3Error, (String, String)] =
+    for
+      _ <- Either.cond(name.forall(isTokenChar), (),
+        S3Error.InvalidArgument("The name of an x-amz-* query parameter is not a valid header name"))
+      value <- decode(rawValue).toRight(S3Error.InvalidURI())
+      // Before trimming, which would take a control character off either end.
+      _ <- Either.cond(!value.exists(isForbiddenControl), (),
+        S3Error.InvalidArgument(s"The value of the query parameter $name contains a control character"))
+    yield name.toLowerCase(Locale.ROOT) -> value.trim
+
+  /** `headers` and each parameter they do not hold already, once. */
+  private def merged(headers: Headers, parameters: Vector[(String, String)]): Either[S3Error, Headers] =
+    val inQuery = parameters.groupMap(_._1)(_._2)
+    val names = parameters.map(_._1).distinct
+    names.find(name => (inQuery(name) ++ headers.getAll(name).map(_.trim)).distinct.size > 1) match
+      case Some(name) => Left(S3Error.InvalidRequest(s"$name is given more than once, with different values"))
+      case None =>
+        val added = names.filterNot(headers.contains).map(name => name -> inQuery(name).head)
+        Right(Headers(headers.entries ++ added))
+
+  /** Percent-decodes to a byte string, as header values are. */
+  private def decode(s: String): Option[String] =
+    UriCodec.decodeBytes(s, plusIsSpace = true).map(new String(_, ISO_8859_1))
+
+  /** RFC 9110's `tchar`, what header names are made of. */
+  private def isTokenChar(c: Char): Boolean =
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "!#$%&'*+-.^_`|~".indexOf(c) >= 0
+
+  private def isForbiddenControl(c: Char): Boolean = (c < ' ' && c != '\t') || c == '\u007f'
