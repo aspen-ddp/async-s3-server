@@ -3,9 +3,14 @@ import hashlib
 import os
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import boto3
 from boto3.s3.transfer import TransferConfig
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 MIB = 1024 * 1024
@@ -35,6 +40,65 @@ def refused(call, **request):
         check(status == 412, f"{request}: status {status}")
     else:
         check(False, f"{request}: not refused")
+
+
+def fetch(url, method="GET", body=None, headers=None):
+    """The status and body of the answer to `url`, fetched without boto3 and so without credentials."""
+    request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.read()
+
+
+def altered(url):
+    """`url` with the last hex digit of its signature changed."""
+    query = urllib.parse.urlsplit(url).query
+    signature = urllib.parse.parse_qs(query)["X-Amz-Signature"][0]
+    return url.replace(signature, signature[:-1] + ("0" if signature[-1] != "0" else "1"))
+
+
+def presigned(s3, endpoint):
+    """PUT and GET through URLs that `s3` signs, which must start with `endpoint`."""
+    bucket = BUCKET
+    key = "presigned"
+    target = {"Bucket": bucket, "Key": key}
+    put = s3.generate_presigned_url("put_object", ExpiresIn=60,
+                                    Params={**target, "Metadata": {"colour": "blue"}, "ContentType": "text/plain"})
+    check(put.startswith(endpoint), f"presigned URL {put} is not at {endpoint}")
+    headers = {"Content-Type": "text/plain", "x-amz-meta-colour": "blue"}
+    status, body = fetch(put, "PUT", b"presigned bytes", headers)
+    check(status == 200, f"presigned PUT: {status} {body!r}")
+    head = s3.head_object(**target)
+    check(head["Metadata"] == {"colour": "blue"}, f"metadata of the presigned PUT {head['Metadata']}")
+    check(head["ContentType"] == "text/plain", f"content type of the presigned PUT {head['ContentType']}")
+
+    get = s3.generate_presigned_url("get_object", Params=target, ExpiresIn=60)
+    check(get.startswith(endpoint), f"presigned URL {get} is not at {endpoint}")
+    status, body = fetch(get)
+    check((status, body) == (200, b"presigned bytes"), f"presigned GET: {status} {body!r}")
+    status, body = fetch(put)
+    check(status == 403, f"a PUT's URL used for GET: {status} {body!r}")
+    status, body = fetch(altered(get))
+    check(status == 403, f"altered signature: {status} {body!r}")
+
+    short = s3.generate_presigned_url("get_object", Params=target, ExpiresIn=1)
+    time.sleep(3)
+    status, body = fetch(short)
+    check(status == 403 and b"Request has expired" in body, f"expired URL: {status} {body!r}")
+    s3.delete_object(**target)
+
+
+def presigned_both_ways():
+    """`presigned` with the bucket in the path, then in the hostname (the server's base domain is localhost)."""
+    endpoint = os.environ["S3_ENDPOINT"]
+    port = urllib.parse.urlsplit(endpoint).port
+    for style, url, start in (("path", endpoint, f"{endpoint}/{BUCKET}/"),
+                              ("virtual", f"http://localhost:{port}", f"http://{BUCKET}.localhost:{port}/")):
+        config = Config(signature_version="s3v4", s3={"addressing_style": style})
+        presigned(boto3.client("s3", endpoint_url=url, region_name="us-east-1", config=config), start)
 
 
 def main():
@@ -101,6 +165,8 @@ def main():
     s3.delete_object(Bucket=BUCKET, Key="cond", IfMatch=etag)
     left = s3.list_objects_v2(Bucket=BUCKET, Prefix="cond").get("KeyCount")
     check(left == 0, f"{left} objects left after the conditional delete")
+
+    presigned_both_ways()
 
     everything = keys + ["small"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})

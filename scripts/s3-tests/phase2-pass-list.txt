@@ -1,4 +1,8 @@
 s3tests/functional/test_headers.py::test_bucket_put_bad_canned_acl
+s3tests/functional/test_headers.py::test_sigv4_presigned_contenttype_plus_xamz_bad
+s3tests/functional/test_headers.py::test_sigv4_presigned_contenttype_unsigned
+s3tests/functional/test_headers.py::test_sigv4_presigned_good
+s3tests/functional/test_headers.py::test_sigv4_presigned_xamz_bad
 s3tests/functional/test_s3.py::test_access_bucket_private_object_private
 s3tests/functional/test_s3.py::test_access_bucket_private_objectv2_private
 s3tests/functional/test_s3.py::test_atomic_conditional_write_1mb
@@ -42,6 +46,9 @@ s3tests/functional/test_s3.py::test_object_copy_to_itself
 s3tests/functional/test_s3.py::test_object_copy_to_itself_with_metadata
 s3tests/functional/test_s3.py::test_object_copy_verify_contenttype
 s3tests/functional/test_s3.py::test_object_copy_zero_size
+s3tests/functional/test_s3.py::test_object_presigned_put_object_with_acl
+s3tests/functional/test_s3.py::test_object_presigned_put_object_with_acl_tenant
+s3tests/functional/test_s3.py::test_object_raw_put_authenticated_expired
 s3tests/functional/test_s3.py::test_put_object_ifmatch_failed
 s3tests/functional/test_s3.py::test_put_object_ifmatch_good
 s3tests/functional/test_s3.py::test_put_object_ifmatch_nonexisted_failed

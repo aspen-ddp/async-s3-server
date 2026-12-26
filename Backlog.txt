@@ -1,5 +1,12 @@
-Backlog (2026-12-17). Phase 1 of async-s3-server is closed: no open follow-ups. What remains is either a decision
-recorded below (kept as it is, with the reason) or Phase 2 roadmap, which the design spec puts outside this project.
+Backlog (2026-12-17). Phase 1 of async-s3-server is closed: no open follow-ups. What remains is a defect found since,
+a decision recorded below (kept as it is, with the reason) or Phase 2 roadmap, which the design spec puts outside this
+project.
+
+Open
+- Control characters in response headers (found 2026-12-26): `MetadataText` decodes RFC 2047 words without checking the
+  result, so metadata such as `=?UTF-8?B?DQo=?=` is stored as CR LF; answering it fails with a 500 in the Netty adapter
+  (header validation), so the object cannot be read. A `response-*` override holding CR LF fails the same way. Possible
+  fix: refuse control characters where metadata is parsed and where overrides are applied
 
 Decided, kept as they are
 - The early-response test relies on Linux returning queued data before reporting a reset (lingering close sends FIN

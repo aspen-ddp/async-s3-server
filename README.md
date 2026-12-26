@@ -117,6 +117,45 @@ work runs on the test thread passes too. Each test fails after `conformanceTimeo
 than hanging the build when its body's future, or `settle()`'s, never completes. (A backend that blocks the test
 thread itself cannot be rescued that way.)
 
+## Presigned URLs
+
+Every operation can be called through a presigned URL, which lets someone without keys make the one request a key holder
+signed, until it expires (at most 7 days). Only Signature Version 4 is accepted. boto3 signs URLs with the older SigV2
+unless told otherwise, so configure it:
+
+```python
+from botocore.config import Config
+s3 = boto3.client("s3", endpoint_url=url, config=Config(signature_version="s3v4"))
+s3.generate_presigned_url("get_object", Params={"Bucket": "b", "Key": "k"}, ExpiresIn=3600)
+```
+
+- The URL grants what its signer may do at the time it is used. Expiry is checked when the request arrives: a transfer
+  under way finishes. A URL also stops working when its key is no longer accepted
+- The body of a presigned PUT is not covered by the signature, unless `x-amz-content-sha256` is signed. aws-chunked
+  bodies and `x-amz-trailer` are refused
+- SDKs move `x-amz-*` headers (metadata, ACL, copy source, expected bucket owner) into the URL's query, and they count
+  there as headers. A value given twice must be the same both times
+- Checksum parameters in the URL (`x-amz-checksum-*` and `x-amz-sdk-checksum-algorithm`) are all ignored, as AWS is
+  reported to: the JavaScript SDK signs an empty body's CRC32 into every PUT URL, so honouring it would fail those
+  uploads. The cost: a GET that asks for the checksum in its URL gets none, an upload or copy keeps the default
+  CRC64NVME, CompleteMultipartUpload does not check the object's checksum, and DeleteObjects needs a `Content-MD5` or
+  `x-amz-checksum-*` header. Checksums sent as signed headers work as ever
+
+## Virtual-hosted addressing
+
+Path-style requests (`s3.example.com/bucket/key`) always work. With `S3Config.baseDomains = Seq("s3.example.com")`
+(`StandaloneServer --base-domain s3.example.com`, repeatable), `bucket.s3.example.com/key` addresses the same object.
+None is configured by default.
+
+- DNS needs a wildcard record for `*.s3.example.com`, and TLS a wildcard certificate. A bucket name with dots does not
+  match a wildcard certificate, which covers one label: use path-style for such buckets over TLS
+- A proxy in front must pass `Host` on unchanged: it names the bucket and it is signed
+- Configure the endpoint's own name. With only `example.com` as a base domain, the host `s3.example.com` is the bucket
+  `s3`; with both `example.com` and `s3.example.com`, it is the endpoint
+- Hosts that are IP addresses, or below no base domain, are path-style
+- boto3 uses path-style with a custom endpoint unless given `Config(s3={"addressing_style": "virtual"})`.
+  `bucket.localhost` usually resolves without DNS setup, with `localhost` as a base domain
+
 ## Running against real clients
 
 The `netty` module includes a standalone server over the in-memory backend, for trying clients against. Its data
@@ -127,16 +166,17 @@ sbt "netty/runMain io.github.aspen_ddp.asyncs3.netty.StandaloneServer --port 900
 ```
 
 It prints `listening on 127.0.0.1:9000` once ready. `--key ACCESS:SECRET` may be repeated; `--host` and `--region`
-(default `us-east-1`) are optional. Each key has an account of its own, whose id is the SHA-256 of the access key id in
-hex. Requests are path-style and signed with SigV4.
+(default `us-east-1`) and `--base-domain D` are optional. Each key has an account of its own, whose id is the SHA-256
+of the access key id in hex. Requests are signed with SigV4.
 
-Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing
-operations, and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its
-client is not installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv`
-environment. `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc). The s3fs and
-mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite
-and delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint
-refuses these).
+Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing operations,
+and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its client is not
+installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv` environment and
+also tries presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs `localhost` as a base
+domain for it). `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc). The s3fs and
+mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
+delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
+these).
 
 ```
 scripts/smoke/aws-cli.sh
@@ -166,8 +206,8 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-26, 283 of 998 tests pass (28.4%). Most failures are features outside Phase 1 (versioning, public and
-per-user ACLs, policies, Object Lock, encryption, POST uploads, SigV2, presigned URLs); the remaining Phase 1
+As of 2026-12-26, 290 of 998 tests pass (29.1%). Most failures are features outside Phase 1 (versioning, public and
+per-user ACLs, policies, Object Lock, encryption, POST uploads, SigV2); the remaining Phase 1
 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.

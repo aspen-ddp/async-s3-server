@@ -1,36 +1,42 @@
 package io.github.aspen_ddp.asyncs3.netty
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, Credentials}
-import io.github.aspen_ddp.asyncs3.s3.{S3Config, S3Handler}
+import io.github.aspen_ddp.asyncs3.s3.{BaseDomains, S3Config, S3Handler}
 import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
 import java.io.PrintStream
 import java.util.concurrent.CountDownLatch
 import scala.annotation.tailrec
 import scala.concurrent.ExecutionContext
 
-/** The standalone server's settings: where to listen, the region it signs for, and the accepted keys. */
+/** The standalone server's settings: where to listen, the region it signs for, the accepted keys and the domains below
+  * which a hostname names a bucket (`S3Config.baseDomains`).
+  */
 final case class StandaloneConfig(
   host: String = "127.0.0.1",
   port: Int = 9000,
   region: String = "us-east-1",
-  credentials: Seq[Credentials])
+  credentials: Seq[Credentials],
+  baseDomains: Seq[String] = Nil)
 
 /** An S3 server over [[InMemoryBackend]], for tests and smoke scripts: the data lives in memory and is lost on exit.
   *
   * {{{
-  * StandaloneServer [--host H] [--port N] [--region R] --key ACCESS:SECRET [--key ACCESS:SECRET ...]
+  * StandaloneServer [--host H] [--port N] [--region R] [--base-domain D ...] --key ACCESS:SECRET
+  *                  [--key ACCESS:SECRET ...]
   * }}}
   *
   * Once listening it prints `listening on <host>:<port>` (the bound port, so `--port 0` picks a free one) and serves
   * until the JVM exits. Each key has an account of its own, whose id is the SHA-256 of the access key id
-  * ([[AccountId.hashOf]]). Secrets given with `--key` are visible in the process list.
+  * ([[AccountId.hashOf]]). Secrets given with `--key` are visible in the process list. With `--base-domain
+  * s3.example.com`, a request to the host `bkt.s3.example.com` is for the bucket `bkt`.
   */
 object StandaloneServer:
 
   val Usage: String =
-    "usage: StandaloneServer [--host H] [--port N] [--region R] --key ACCESS:SECRET [--key ACCESS:SECRET ...]"
+    "usage: StandaloneServer [--host H] [--port N] [--region R] [--base-domain D ...] --key ACCESS:SECRET " +
+      "[--key ACCESS:SECRET ...]"
 
-  private val Flags = Set("--host", "--port", "--region", "--key")
+  private val Flags = Set("--host", "--port", "--region", "--base-domain", "--key")
 
   /** The settings `args` give, or what is wrong with them. Each access key id may be given once. */
   def parseArgs(args: Seq[String]): Either[String, StandaloneConfig] =
@@ -42,6 +48,10 @@ object StandaloneServer:
         case flag :: Nil if Flags.contains(flag) => Left(s"$flag needs a value")
         case "--host" :: host :: tail => loop(tail, config.copy(host = host))
         case "--region" :: region :: tail => loop(tail, config.copy(region = region))
+        case "--base-domain" :: domain :: tail =>
+          BaseDomains.validate(domain) match
+            case Right(valid) => loop(tail, config.copy(baseDomains = config.baseDomains :+ valid))
+            case Left(error) => Left(s"--base-domain: $error")
         case "--port" :: port :: tail =>
           port.toIntOption match
             case Some(p) if p >= 0 && p <= 65535 => loop(tail, config.copy(port = p))
@@ -63,7 +73,8 @@ object StandaloneServer:
   /** Parses `args` and starts serving; on success prints the `listening on` line to `out`. */
   def launch(args: Seq[String], out: PrintStream)(using ExecutionContext): Either[String, NettyServer] =
     parseArgs(args).map: config =>
-      val handler = S3Handler(S3Config(config.region), CredentialProvider.static(config.credentials*), InMemoryBackend())
+      val s3 = S3Config(config.region, baseDomains = config.baseDomains)
+      val handler = S3Handler(s3, CredentialProvider.static(config.credentials*), InMemoryBackend())
       val server = NettyServer.start(handler, NettyServerConfig(host = config.host, port = config.port))
       out.println(s"listening on ${config.host}:${server.port}")
       out.flush()

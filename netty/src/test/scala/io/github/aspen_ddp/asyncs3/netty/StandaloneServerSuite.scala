@@ -61,9 +61,18 @@ class StandaloneServerSuite extends AnyFunSuite:
   test("the same access key id given twice is refused"):
     refused(Seq("--key", "a:x", "--key", "a:y"), "access key id a is given twice")
 
-  private def signed(method: String, path: String, creds: Credentials, body: String = ""): String =
+  test("each --base-domain is kept, in order, in lowercase"):
+    val args = Seq("--base-domain", "A.Test", "--key", "a:b", "--base-domain", "localhost")
+    assert(parseArgs(args).map(_.baseDomains) == Right(Seq("a.test", "localhost")))
+
+  test("a --base-domain that is not a domain name is refused"):
+    refused(Seq("--key", "a:b", "--base-domain", "http://a"), "--base-domain")
+    refused(Seq("--key", "a:b", "--base-domain"), "--base-domain needs a value")
+
+  private def signed(method: String, path: String, creds: Credentials, body: String = "",
+                     host: String = "x"): String =
     val headers = if method == "PUT" then Seq("Content-Length" -> body.length.toString) else Nil
-    val r = TestSigner.sign(HttpRequest(method, path, "", Headers(("Host" -> "x") +: headers*), ByteStream.empty),
+    val r = TestSigner.sign(HttpRequest(method, path, "", Headers(("Host" -> host) +: headers*), ByteStream.empty),
       creds, "us-east-1", Instant.now())
     r.headers.entries.map((n, v) => s"$n: $v\r\n").mkString(s"$method $path HTTP/1.1\r\n", "", "\r\n") + body
 
@@ -92,6 +101,23 @@ class StandaloneServerSuite extends AnyFunSuite:
         c.send(signed("GET", "/bkt/k", key("XX", "SK")))
         val denied = c.readResponse()
         assert(denied.status == 403 && denied.bodyString.contains("<Code>InvalidAccessKeyId</Code>"), denied.bodyString)
+    finally server.close()
+
+  test("launch with --base-domain takes the bucket from the hostname"):
+    val out = ByteArrayOutputStream()
+    val args = Seq("--port", "0", "--key", "AK:SK", "--base-domain", "s3.test")
+    val server = StandaloneServer.launch(args, PrintStream(out, true, UTF_8)) match
+      case Right(s) => s
+      case Left(e) => fail(e)
+    try
+      val creds = key("AK", "SK")
+      TestClient.using(server.port): c =>
+        c.send(signed("PUT", "/", creds, host = s"bkt1.s3.test:${server.port}"))
+        val created = c.readResponse()
+        assert(created.status == 200, created.bodyString)
+        c.send(signed("GET", "/bkt1", creds))
+        val listed = c.readResponse()
+        assert(listed.status == 200, listed.bodyString)
     finally server.close()
 
   test("launch with bad arguments prints nothing and starts nothing"):

@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 
-standalone_start --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"
+standalone_start --base-domain localhost --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"
 export AWS_ACCESS_KEY_ID="$SMOKE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SMOKE_SECRET_KEY"
 # A profile named in the environment would be looked for in the empty files, and fail the client
 unset AWS_PROFILE AWS_DEFAULT_PROFILE

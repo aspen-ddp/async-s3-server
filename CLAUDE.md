@@ -12,7 +12,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `AccountId`, `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`), `Listing`, `InMemoryBackend` |
@@ -33,7 +33,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 ## S3 protocol behavior
 
-- Path-style addressing only. `Router.route` splits the raw path at its first `/` after the leading one (bucket,
+- Addressing: path-style, and virtual-hosted below `S3Config.baseDomains` (none by default; each as
+  `BaseDomains.validate` wants it: lowercased labels of letters, digits and inner hyphens, one being enough, no scheme,
+  port or path, and a last label that is not all digits). `BaseDomains.bucketOf` reads the `Host` header without its
+  port and one final dot, in lowercase: below a base domain (`<bucket>.<domain>`, the longest domain winning) the bucket
+  is all that precedes it, dots included; a host that is itself a base domain (which wins over being below another), any
+  other host, no `Host` or several are path-style. `PlainRequest.of` then puts `/<bucket>` in front of the raw path as
+  sent (`GET /` lists the bucket, `PUT /` creates it); a bucket with a character other than letters, digits, `.`, `-`
+  and `_` is `InvalidURI`
+- `Router.route` splits the raw path at its first `/` after the leading one (bucket,
   then key) before percent-decoding each part once: `/b/a%2Fb` is key `a/b`, `/b//k` is key `/k`, `+` stays `+`.
   `rawPath`/`rawQuery` are byte strings (one char per byte), so unescaped UTF-8 decodes like its escaped form.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
@@ -46,18 +54,23 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an
   object with `x-amz-copy-source` is `CopyObject`. Other query parameters (`x-id`,
   `response-*`, `versionId`) do not affect routing
+- `PlainRequest.of` (after authentication, before routing) makes the plain form the router, `RequestBody` and the
+  operations read: path-style (above) and, for a presigned request, with the query's `x-amz-*` parameters as headers
+  (below). `S3Request.http` is that form; `S3Request.received` is the request as sent, whose body must not be read
 - `S3Error` is a sealed hierarchy of S3's exact codes, statuses and extra fields (sizes, keys, ...), with no stack
-  trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path),
-  RequestId and HostId (= `x-amz-id-2`). Error documents always parse: characters XML 1.0 forbids become U+FFFD
-  in Message, and an extra field or Resource holding one is left out (listings will escape them as `&#xH;`, as
-  S3 does). Errors to `HEAD` keep the status but have no body; an error's `responseHeaders` are sent with it, and
+  trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path as sent,
+  never the query, which holds a presigned URL's signature), RequestId and HostId (= `x-amz-id-2`). Error documents
+  always parse: characters XML 1.0 forbids become U+FFFD in Message, and an extra field or Resource holding one is left
+  out (listings will escape them as `&#xH;`, as S3 does). Errors to `HEAD` keep the status but have no body; an error's
+  `responseHeaders` are sent with it, and
   `NotModified` (`304`, for L6's conditional GET/HEAD) has `ETag` and `Last-Modified` and neither body nor
   `Content-Type`
-- Authentication (`SigV4Authenticator`, before routing): SigV4 in the `Authorization` header only, service `s3`,
-  the handler's region. No `Authorization` → `AccessDenied` (presigned query → `NotImplemented`, SigV2 query →
-  `InvalidRequest`); `Authorization` together with presigned or SigV2 query parameters → `InvalidArgument` ("Only
-  one auth mechanism allowed", `ArgumentName` `Authorization`); another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential scope,
-  wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
+- Authentication (`SigV4Authenticator`, before anything else, on the request as sent): SigV4 in the `Authorization`
+  header or a presigned URL's query (below), service `s3`, the handler's region. Neither → `AccessDenied` (SigV2 query
+  → `InvalidRequest`, saying to sign with SigV4, in boto3 `Config(signature_version='s3v4')`); `Authorization` together
+  with presigned or SigV2 query parameters → `InvalidArgument` ("Only one auth mechanism allowed", `ArgumentName`
+  `Authorization`). For the header: another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential
+  scope, wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
   `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
   `RequestTimeTooSkewed`; `x-amz-content-sha256` missing → `InvalidRequest`, not a hash, `UNSIGNED-PAYLOAD` or a
   `STREAMING-*` value → `InvalidArgument`; the aws-chunked headers (below); `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
@@ -67,6 +80,25 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   lookup runs
   without asking the `CredentialProvider`; only the lookup, the signature check and the choice of body decoder
   (below) come after it
+- Presigned URLs: a request is presigned if its query has `X-Amz-Algorithm`, `X-Amz-Credential` or `X-Amz-Signature`
+  (a query that does not decode, a bad escape or not UTF-8, is not read, so without `Authorization` it is
+  `AccessDenied`). In order: the six `X-Amz-Algorithm`, `-Credential`, `-Date`, `-Expires`, `-SignedHeaders`,
+  `-Signature` (as spelled) each once and not empty, the algorithm `AWS4-HMAC-SHA256`, the credential (five parts,
+  region with `<Region>`, service, terminal), the date and its day the credential's, `X-Amz-Expires` an integer of at
+  most 604800 → `AuthorizationQueryParametersError`; signed over 15 min ahead → `AccessDenied` "Request is not valid
+  yet"; expired (`now >= date + expires`, or expires zero or less; no skew allowed) → `AccessDenied` "Request has
+  expired" with `X-Amz-Expires`, `Expires`, `ServerTime`; the payload hash; an `x-amz-trailer` header →
+  `InvalidRequest`; `host` and `x-amz-*` headers signed (as above); then key and signature. The canonical query is the
+  whole query but `X-Amz-Signature`. Expiry is checked once, on arrival. The payload hash is the query's
+  `x-amz-content-sha256` (name in any case), else the header if signed, else `UNSIGNED-PAYLOAD`; a `STREAMING-*` value
+  in the query or the header, signed or not → `InvalidRequest`; any other unsigned header is ignored
+- A presigned request's `x-amz-*` query parameters (names in any case) become headers once the signature has verified
+  (`PlainRequest.withQueryHeaders`), decoded once to byte strings (`+` a space). Not the six, `x-amz-content-sha256`,
+  `x-amz-security-token`, `x-amz-checksum-*` or `x-amz-sdk-checksum-algorithm`, which are ignored (AWS ignores them
+  there; the JavaScript SDK signs an empty body's CRC32 into every PUT URL). A name that is no header name, or a value
+  with a control character other than tab → `InvalidArgument`; `x-amz-trailer` → `InvalidRequest`; a name given
+  different values, in the query or as a header → `InvalidRequest` (equal ones count once). A request signed in
+  `Authorization` has no such translation
 - Canonical request: the path and each query name/value are decoded once and re-encoded (as rgw: `~`/`%7E`,
   `%2F`/`/` sign alike; `+` in the query is a space); header values trimmed, inner whitespace collapsed, repeats
   joined by `,`. Header values, like `rawPath`/`rawQuery`, are byte strings, and the canonical request is hashed
@@ -100,9 +132,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   streams and checks them at its end: a mismatch or an invalid trailer value → `BadDigest`.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
-- `S3Handler.handle`: authenticate, route, `RequestBody.prepare`, then `dispatch(request, RequestContext(requestId,
-  accessKeyId, account, contentLength, digests))` (overridable; a synchronous throw counts as a failure).
-  `contentLength` is
+- `S3Handler.handle`: authenticate, `PlainRequest.of`, route, `RequestBody.prepare`, then `dispatch(request,
+  RequestContext(requestId, accessKeyId, account, contentLength, digests))` (overridable; a synchronous throw counts as
+  a failure). `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
   failures are rendered as themselves, and any failed request's body is cancelled (whoever refused it); any other failure is logged to `System.err` and becomes `InternalError`
@@ -271,7 +303,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - The bucket is checked first (`headBucket`, as rgw, with the expected owner alone; rights are judged per key): a
     missing one is `NoSuchBucket` whatever the body. Then
     `Content-MD5`, an `x-amz-checksum-*` header or an `x-amz-trailer` is required, as on AWS (rgw does not):
-    `InvalidRequest` "Missing required header for this request: Content-MD5 OR x-amz-checksum-*"
+    `InvalidRequest` "Missing required header for this request: Content-MD5 OR x-amz-checksum-*". A presigned one
+    needs the header too: the URL's checksum parameters are ignored
   - Body at most 8 MiB (`MaxDeleteBytes`; a larger `Content-Length` is refused unread, a longer stream too:
     `MalformedXML`). The whole body is read and `digests` awaited before parsing, so a wrong `Content-MD5`,
     checksum or payload hash deletes nothing
@@ -330,8 +363,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     algorithm → `InvalidRequest`
   - Idempotent: when the upload is gone and the key's object has the ETag these parts make, that object is
     returned (rgw), whatever the condition, once `x-amz-mp-object-size`, the checksum and the checksum type agree
-    with it (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + rawPath,
-    else `http://<Host><rawPath>`), `Bucket`, `Key`, quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
+    with it (`Multipart.retried`). `200` `CompleteMultipartUploadResult`: `Location` (`S3Config.publicEndpoint` + the
+    plain path-style raw path, else `http://<Host>` + the raw path as sent; both address the object), `Bucket`, `Key`,
+    quoted `ETag`, and `Checksum<ALG>` + `ChecksumType` when the object has a checksum
   - AbortMultipartUpload: `204`; a missing upload → `NoSuchUpload`; parts still streaming fail `NoSuchUpload`
   - ListParts (`GET ?uploadId=`): `max-parts` as `max-keys` (`ListOperations.parseCount`, ArgumentName
     `max-parts`), `part-number-marker` (digits fitting an `Int`, else `InvalidArgument`). `200` `ListPartsResult`:
@@ -430,7 +464,11 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories (the server log is kept, and its path
   printed, when the script fails): scripts that source it must not set their own EXIT trap, and register their own
   cleanup (an unmount) with `standalone_on_exit`, run first, last registered first
-- `StandaloneServer` gives each `--key` an account of its own, whose id is the SHA-256 of the access key id in hex
+- `StandaloneServer` gives each `--key` an account of its own, whose id is the SHA-256 of the access key id in hex;
+  `--base-domain D` (repeatable) sets `S3Config.baseDomains`
+- The boto3 smoke also GETs and PUTs through presigned URLs fetched with `urllib`, path-style and, on
+  `bucket.localhost`, virtual-hosted: `boto3.sh` starts the server with `--base-domain localhost`, and an external
+  `S3_ENDPOINT` must be configured with it too
 - `scripts/lib/keys.sh` holds the access keys of the scripts (`SMOKE_*`, `S3TESTS_MAIN/ALT/TENANT_*`). With
   `S3_ENDPOINT=http://host:port` set, `standalone_start` starts nothing and sets `S3_PORT` from it, so the smoke scripts
   and `run.sh` run against another server (which must know those keys); nothing is stopped on exit.
