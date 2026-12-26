@@ -5,8 +5,9 @@ import io.github.aspen_ddp.asyncs3.http.{Headers, HttpRequest}
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.util.Locale
 
-/** Rewrites a request whose signature has verified to the plain form the operations read. Never apply it before that:
-  * the signature is of the request as sent.
+/** Rewrites a request whose signature has verified to the plain form the operations read: the bucket in the path, and a
+  * presigned URL's `x-amz-*` parameters in the headers. Never apply it before that: the signature is of the request as
+  * sent.
   */
 private[s3] object PlainRequest:
 
@@ -15,6 +16,24 @@ private[s3] object PlainRequest:
   /** What verifying the signature used up, and the session token, which means nothing here. */
   private val NotHeaders =
     PresignParameters.map(_.toLowerCase(Locale.ROOT)) ++ Set("x-amz-content-sha256", "x-amz-security-token")
+
+  /** The plain form of `request`, whose bucket the hostname may name under `baseDomains`. */
+  def of(request: HttpRequest, presigned: Boolean, baseDomains: Seq[String]): Either[S3Error, HttpRequest] =
+    for
+      pathStyle <- withHostBucket(request, baseDomains)
+      plain <- if presigned then withQueryHeaders(pathStyle) else Right(pathStyle)
+    yield plain
+
+  /** `request` with the bucket its hostname names, if any, in front of its path, which is otherwise as sent. A bucket
+    * with a character that no hostname has is `InvalidURI`: in the path, a `/` or an escape would name another one.
+    */
+  private def withHostBucket(request: HttpRequest, baseDomains: Seq[String]): Either[S3Error, HttpRequest] =
+    BaseDomains.bucketOf(request.headers, baseDomains) match
+      case None => Right(request)
+      case Some(bucket) if !bucket.forall(isHostnameChar) => Left(S3Error.InvalidURI())
+      case Some(bucket) =>
+        val slash = if request.rawPath.startsWith("/") then "" else "/"
+        Right(request.copy(rawPath = "/" + bucket + slash + request.rawPath))
 
   /** A presigned `request` with the `x-amz-*` parameters of its query (names in any case) as headers too; its path and
     * query stay as they are. SDKs move headers there when they presign. The checksum parameters are ignored, as on AWS:
@@ -66,6 +85,10 @@ private[s3] object PlainRequest:
   /** Percent-decodes to a byte string, as header values are. */
   private def decode(s: String): Option[String] =
     UriCodec.decodeBytes(s, plusIsSpace = true).map(new String(_, ISO_8859_1))
+
+  /** What a lowercased hostname is made of, with the `_` that some have. */
+  private def isHostnameChar(c: Char): Boolean =
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
 
   /** RFC 9110's `tchar`, what header names are made of. */
   private def isTokenChar(c: Char): Boolean =

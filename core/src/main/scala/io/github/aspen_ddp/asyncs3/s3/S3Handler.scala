@@ -12,9 +12,15 @@ import scala.util.control.NonFatal
 
 /** `region`: the one region served. `publicEndpoint`: the scheme and authority clients reach the server at (e.g.
   * `https://s3.example.com`, behind a TLS proxy), for URLs in responses (CompleteMultipartUpload's `Location`);
-  * without it, `http://` and the request's `Host`.
+  * without it, `http://` and the request's `Host`. `baseDomains`: the domains (each as [[BaseDomains.validate]] wants
+  * it) below which the hostname names the bucket: with `s3.example.com`, `photos.s3.example.com/key` is
+  * `s3.example.com/photos/key`. The longest that matches counts, and a hostname that is itself one of them, or below
+  * none, leaves the bucket to the path. A proxy in front must pass `Host` on unchanged: it is signed.
   */
-final case class S3Config(region: String = "us-east-1", publicEndpoint: Option[String] = None)
+final case class S3Config(
+  region: String = "us-east-1",
+  publicEndpoint: Option[String] = None,
+  baseDomains: Seq[String] = Nil)
 
 /** Who is asking, for an operation: the request id (`x-amz-request-id`), the authenticated access key id and its
   * account; and about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else
@@ -57,7 +63,7 @@ class S3Handler(
         // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
         val routed =
           for
-            plain <- if auth.presigned then PlainRequest.withQueryHeaders(request) else Right(request)
+            plain <- PlainRequest.of(request, auth.presigned, config.baseDomains)
             routedRequest <- Router.route(plain)
             body <- RequestBody.prepare(plain.headers, auth.body, auth.trailing,
               bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,

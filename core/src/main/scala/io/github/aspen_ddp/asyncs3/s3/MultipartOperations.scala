@@ -97,8 +97,11 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     yield
       val w = XmlWriter()
       w.open("CompleteMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
-      val base = publicEndpoint.map(_.stripSuffix("/")).getOrElse("http://" + headers.get("Host").getOrElse(""))
-      w.leaf("Location", base + request.http.rawPath)
+      // The Host as sent goes with the path as sent: either may name the bucket. A public endpoint is no bucket's.
+      val location = publicEndpoint match
+        case Some(endpoint) => endpoint.stripSuffix("/") + request.http.rawPath
+        case None => "http://" + headers.get("Host").getOrElse("") + request.received.rawPath
+      w.leaf("Location", location)
       w.leaf("Bucket", bucket).leaf("Key", key).leaf("ETag", "\"" + info.etag + "\"")
       checksumResult(w, info)
       w.close()

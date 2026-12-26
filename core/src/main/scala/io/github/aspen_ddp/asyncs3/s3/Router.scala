@@ -40,8 +40,9 @@ enum Operation:
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl
 
-/** `http` is the request to serve: a presigned URL's `x-amz-*` parameters are among its headers, and its body is the
-  * verified one. `received` is the request as the client sent it, for what must show that; its body must not be read.
+/** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
+  * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
+  * show that; its body must not be read.
   */
 final case class S3Request(
   operation: Operation,
