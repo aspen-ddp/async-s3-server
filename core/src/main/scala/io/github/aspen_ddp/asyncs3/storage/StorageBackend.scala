@@ -1,11 +1,11 @@
 package io.github.aspen_ddp.asyncs3.storage
 
-import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
+import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm, DigestStream}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.time.Instant
 import java.time.temporal.ChronoUnit
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContext, Future}
 
 /** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity).
   * `created` is kept to the millisecond (all S3 shows of it), so a backend may store epoch milliseconds.
@@ -241,6 +241,25 @@ final case class UploadPartRequest(
   body: ByteStream,
   digests: Future[BodyDigests])
 
+/** An UploadPartCopy: part `partNumber` of the upload becomes a copy of `source`'s bytes, all of them or a range. There
+  * is no body. The part is one like any other: its ETag is the MD5 of its bytes, its last-modified the time of the
+  * copy, and its checksum, computed by the backend, of the upload's algorithm, or CRC64NVME in an upload without one.
+  * It shares nothing with the source, and replaces a part of its number once it is stored whole; a call that fails
+  * leaves that part as it was.
+  *
+  * `select` is `GetObjectRequest`'s: it sees the info of exactly what is copied, from one snapshot, and decides on the
+  * range (`None`: the whole source), or fails the call. The upload is judged first (`NoSuchUpload`), then the source
+  * (`NoSuchBucket`, `NoSuchKey`, `select`'s failure, `InvalidRange` for a range not within it). `select`
+  * also bounds what is copied to `Multipart.MaxPartSize` (the core's does).
+  */
+final case class UploadPartCopyRequest(
+  bucket: String,
+  key: String,
+  uploadId: String,
+  partNumber: Int,
+  source: CopySource,
+  select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None))
+
 final case class PartInfo(partNumber: Int, etag: String, size: Long, lastModified: Instant, checksum: Option[Checksum] = None)
 
 /** A part as CompleteMultipartUpload names it: number, ETag (quotes removed by the core), optional checksum. */
@@ -275,6 +294,9 @@ final case class CompleteUploadRequest(
 /** Discards the upload and its parts; `NoSuchUpload` if there is none. */
 final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)
 
+/** The upload's parts after `afterPart`, by number, at most `maxParts` of them. With `maxParts` 0 the answer is the
+  * upload alone, `truncated` false: a backend then reads no part.
+  */
 final case class ListPartsRequest(
   bucket: String,
   key: String,
@@ -349,6 +371,21 @@ trait StorageBackend:
 
   def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo]
   def uploadPart(request: UploadPartRequest): Future[PartInfo]
+  /** See `UploadPartCopyRequest`. The default streams the source from `getObject` into `uploadPart`, computing its
+    * digests on the way, so a part copied is stored as a part uploaded. A source that fails under the copy fails the
+    * part. A backend may override it.
+    */
+  def uploadPartCopy(request: UploadPartCopyRequest)(using ExecutionContext): Future[PartInfo] =
+    import request.{bucket, key, uploadId, partNumber, source}
+    for
+      upload <- listParts(ListPartsRequest(bucket, key, uploadId, maxParts = 0)).map(_.upload)
+      data <- getObject(GetObjectRequest(source.bucket, source.key, request.select, source.versionId))
+      // The upload's own algorithm counts as asked for: `Multipart.partChecksum` refuses a default in its place.
+      body = DigestStream(data.body, None, Some(upload.checksumAlgorithm.getOrElse(ChecksumAlgorithm.CRC64NVME)), None,
+        defaulted = upload.checksumAlgorithm.isEmpty)
+      part <- uploadPart(UploadPartRequest(bucket, key, uploadId, partNumber, data.range.fold(data.info.size)(_.length),
+        body, body.digests))
+    yield part
   def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo]
   def abortMultipartUpload(request: AbortUploadRequest): Future[Unit]
   def listParts(request: ListPartsRequest): Future[ListPartsResult]

@@ -15,10 +15,10 @@ import scala.util.{Failure, Success}
 trait CopyConformance extends MultipartConformance:
 
   /** An object to copy: `key` of `bucket` is made of `parts`, uploaded as a multipart object or, one part, put. */
-  private final case class Kind(name: String, multipart: Boolean, parts: () => Seq[Array[Byte]],
+  protected final case class Kind(name: String, multipart: Boolean, parts: () => Seq[Array[Byte]],
     checksum: Option[ChecksumAlgorithm], checksumType: Option[ChecksumType] = None)
 
-  private val kinds: Seq[Kind] =
+  protected val kinds: Seq[Kind] =
     import ChecksumAlgorithm.{CRC32, SHA256}
     def put(name: String, size: Int, checksum: Option[ChecksumAlgorithm]) =
       Kind(name, false, () => Seq(varied(size, 1)), checksum)
@@ -40,9 +40,9 @@ trait CopyConformance extends MultipartConformance:
   private val Replacement = ObjectMetadata(contentType = Some("image/png"), user = Vector("c" -> "3"))
 
   /** `size` bytes that differ from one position to the next, so that bytes out of place show. */
-  private def varied(size: Int, seed: Int): Array[Byte] = Array.tabulate(size)(i => (i * 31 + (i >> 12) + seed).toByte)
+  protected def varied(size: Int, seed: Int): Array[Byte] = Array.tabulate(size)(i => (i * 31 + (i >> 12) + seed).toByte)
 
-  private def make(kind: Kind, bucket: String, key: String): Future[ObjectInfo] =
+  protected def make(kind: Kind, bucket: String, key: String): Future[ObjectInfo] =
     val parts = kind.parts()
     if !kind.multipart then putBytes(bucket, key, parts.head, Original, checksum = kind.checksum)
     else

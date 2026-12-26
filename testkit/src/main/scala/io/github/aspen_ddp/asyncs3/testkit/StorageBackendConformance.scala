@@ -29,4 +29,4 @@ package io.github.aspen_ddp.asyncs3.testkit
   */
 trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
-  with CopyConformance
+  with CopyConformance with PartCopyConformance

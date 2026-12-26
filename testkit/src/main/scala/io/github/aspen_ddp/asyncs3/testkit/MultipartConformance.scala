@@ -67,6 +67,14 @@ trait MultipartConformance extends ConformanceSupport:
       assert(info.metadata == meta && info.owner == "ME" && info.key == "k")
       assert(data.info == info && read.sameElements(d1 ++ d2 ++ d3))
 
+  conformance("listParts with maxParts 0 answers the upload alone"):
+    for
+      b <- newBucket()
+      u <- upload(b, "k", Some(ChecksumAlgorithm.SHA256))
+      _ <- part(b, "k", u.uploadId, 1, bytes("one"), Some(ChecksumAlgorithm.SHA256))
+      listed <- backend.listParts(ListPartsRequest(b, "k", u.uploadId, maxParts = 0))
+    yield assert(listed == ListPartsResult(u, Vector.empty, truncated = false))
+
   conformance("a re-sent part replaces the earlier one"):
     for
       b <- newBucket()
