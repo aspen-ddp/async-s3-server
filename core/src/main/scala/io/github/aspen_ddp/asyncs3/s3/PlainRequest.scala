@@ -94,7 +94,7 @@ private[s3] object PlainRequest:
     (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
 
   /** RFC 9110's `tchar`, what header names are made of. */
-  private def isTokenChar(c: Char): Boolean =
+  private[s3] def isTokenChar(c: Char): Boolean =
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "!#$%&'*+-.^_`|~".indexOf(c) >= 0
 
   private def isForbiddenControl(c: Char): Boolean = (c < ' ' && c != '\t') || c == '\u007f'
