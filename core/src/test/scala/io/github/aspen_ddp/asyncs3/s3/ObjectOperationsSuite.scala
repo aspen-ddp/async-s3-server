@@ -339,3 +339,24 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(got.sameElements(data) && g.contentLength.contains(data.length.toLong))
     assert(!g.headers.contains("Content-Encoding"))
     assert(g.headers.get("x-amz-checksum-crc32c").contains(crc))
+
+  test("a missing key is told only to who may list it"):
+    val inner = InMemoryBackend(clock)
+    Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
+    put(new S3Handler(S3Config(), provider, inner, clock), "dir/there", "bar".getBytes(UTF_8))
+    for
+      (name, access, told) <- JudgedBackend.readers(Creds.account, "dir/missing")
+      (method, query) <- Seq("GET" -> "", "HEAD" -> "", "GET" -> "partNumber=1", "HEAD" -> "partNumber=1")
+    do
+      val clue = (name, method, query)
+      val h = new S3Handler(S3Config(), provider, JudgedBackend(inner, access), clock)
+      assert(get(h, "dir/there", query = query, method = method)._1.status == 200, clue)
+      val (r, body) = get(h, "dir/missing", query = query, method = method)
+      assert(r.status == (if told then 404 else 403), clue)
+      if method == "HEAD" then assert(body.isEmpty, clue)
+      else assert(code(body).contains(if told then "NoSuchKey" else "AccessDenied"), clue)
+
+  test("a missing bucket is NoSuchBucket for who may not list it"):
+    val h = new S3Handler(S3Config(), provider, JudgedBackend(InMemoryBackend(clock), JudgedBackend.ReadOnly), clock)
+    val (r, body) = get(h, "k")
+    assert(r.status == 404 && code(body).contains("NoSuchBucket"))

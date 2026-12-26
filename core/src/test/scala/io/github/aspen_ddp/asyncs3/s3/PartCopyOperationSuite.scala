@@ -171,3 +171,17 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
     for method <- Seq("PUT", "DELETE") do
       val (r, body) = run(handler, method, "/b/k", "tagging")
       assert(r.status == 501 && code(body).contains("NotImplemented"), method)
+
+  test("a missing source key is told only to who may list it"):
+    val inner = stored("k")
+    val upload = await(inner.createMultipartUpload(CreateUploadRequest(Always, "b", "dst", Creds.account))).uploadId
+    for (name, access, told) <- JudgedBackend.readers(Creds.account, "missing") do
+      val handler = S3Handler(S3Config(), provider, JudgedBackend(inner, access), clock)
+      def ask(from: String, id: String = upload) = send(handler, signed("PUT", "/b/dst", s"partNumber=1&uploadId=$id",
+        headers = Headers("x-amz-copy-source" -> from)))
+      assert(ask("/b/k")._1.status == 200, name)
+      val (r, body) = ask("/b/missing")
+      assert(r.status == (if told then 404 else 403), name)
+      assert(code(body).contains(if told then "NoSuchKey" else "AccessDenied"), name)
+      val (gone, goneBody) = ask("/b/missing", "none")
+      assert(gone.status == 404 && code(goneBody).contains("NoSuchUpload"), name)

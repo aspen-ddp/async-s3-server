@@ -2,7 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, ByteRange, ChecksumType, CopyObjectRequest, CopySource,
+import io.github.aspen_ddp.asyncs3.storage.{ByteRange, ChecksumType, CopyObjectRequest, CopySource,
   Multipart, ObjectInfo, ObjectMetadata, PartInfo, StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.charset.StandardCharsets.UTF_8
@@ -31,12 +31,17 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         _ <- Either.cond(metadata.isDefined || source.bucket != bucket || source.key != key, (), S3Error.InvalidRequest(
           "This copy request is illegal because it is trying to copy an object to itself without changing the " +
             "object's metadata."))
-      yield CopyObjectRequest(Authorization.ofRequest(request, context, Authorization.writing(precondition)*),
-        authorizeSource(headers, context, source), bucket, key, source, context.account, metadata,
-        info => selectSource(headers, info), precondition)
+        read = sourceRead(headers, context, source)
+      yield read -> CopyObjectRequest(
+        Authorization.ofRequest(request, context, Authorization.writing(precondition)*), read.authorize, bucket, key,
+        source, context.account, metadata,
+        info =>
+          read.found()
+          selectSource(headers, info),
+        precondition)
     checked match
       case Left(error) => Future.failed(error)
-      case Right(copy) => backend.copyObject(copy).map(result)
+      case Right((read, copy)) => read.hiding(backend.copyObject(copy)).map(result)
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
@@ -47,19 +52,23 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         _ <- MultipartOperations.refusedPartHeader(headers).orElse(refusedSourceEncryption(headers)).toLeft(())
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
         range <- sourceRange(headers)
-      yield UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject),
-        authorizeSource(headers, context, source), bucket, key, request.query.get("uploadId").getOrElse(""), partNumber,
-        source, info => selectPart(headers, range, info))
+        read = sourceRead(headers, context, source)
+      yield read -> UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject), read.authorize,
+        bucket, key, request.query.get("uploadId").getOrElse(""), partNumber, source,
+        info =>
+          read.found()
+          selectPart(headers, range, info))
     checked match
       case Left(error) => Future.failed(error)
-      case Right(copy) => backend.uploadPartCopy(copy).map(partResult)
+      case Right((read, copy)) => read.hiding(backend.uploadPartCopy(copy)).map(partResult)
 
-  /** The check that the requester may read `source`, whose bucket's owner must be the one
+  /** The read of `source`, which the requester must be allowed, and whose bucket's owner must be the one
     * `x-amz-source-expected-bucket-owner` names, if sent.
     */
-  private def authorizeSource(headers: Headers, context: RequestContext, source: CopySource): Authorize =
-    Authorization.authorize(context.account, S3Action.GetObject, source.bucket, Some(source.key),
-      headers.getAll(ExpectedOwnerHeader).map(_.trim))
+  private def sourceRead(headers: Headers, context: RequestContext, source: CopySource): JudgedRead =
+    JudgedRead(context.account, source.bucket, source.key,
+      Authorization.authorize(context.account, S3Action.GetObject, source.bucket, Some(source.key),
+        headers.getAll(ExpectedOwnerHeader).map(_.trim)))
 
   private def partResult(part: PartInfo): HttpResponse =
     val w = XmlWriter()

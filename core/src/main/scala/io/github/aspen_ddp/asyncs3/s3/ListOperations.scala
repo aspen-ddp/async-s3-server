@@ -45,8 +45,11 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
 
   private def fetch(request: S3Request, context: RequestContext, c: Common, after: Option[String])
     : Future[ListObjectsResult] =
-    backend.listObjects(ListObjectsRequest(Authorization.ofRequest(request, context, S3Action.ListBucket),
-      bucketName(request), c.prefix, c.delimiter, after, c.maxKeys))
+    val bucket = bucketName(request)
+    // The prefix as sent: a policy may allow the empty one, and still refuse a listing without any.
+    val authorize = Authorization.authorize(context.account, S3Action.ListBucket, bucket, None,
+      Authorization.expectedOwners(request), request.query.get("prefix"))
+    backend.listObjects(ListObjectsRequest(authorize, bucket, c.prefix, c.delimiter, after, c.maxKeys))
 
   def listObjects(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val q = request.query

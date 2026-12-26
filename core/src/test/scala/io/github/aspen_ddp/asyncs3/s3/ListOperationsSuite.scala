@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, KeyPattern, PublicRules}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -206,3 +206,24 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     put(h, "a/b")
     val (_, doc) = list(h, "delimiter=")
     assert(field(doc, "Delimiter").isEmpty && keysOf(doc) == Vector("a/b") && prefixesOf(doc).isEmpty)
+
+  test("a listing is judged by the prefix sent: none is not the empty one, and HeadBucket has none"):
+    val inner = InMemoryBackend(clock)
+    Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
+    /** The statuses of both listings with `query`. */
+    def listings(rules: PublicRules, query: String): Seq[Int] =
+      val h = S3Handler(S3Config(), provider, JudgedBackend(inner, JudgedBackend.public(rules)), clock)
+      Seq(raw(h, query)._1, raw(h, s"list-type=2&$query")._1)
+    def headBucket(rules: PublicRules): Int =
+      val h = S3Handler(S3Config(), provider, JudgedBackend(inner, JudgedBackend.public(rules)), clock)
+      run(h, "HEAD", "/bkt1")._1.status
+    val any = PublicRules(listPrefixes = Vector(KeyPattern("", prefix = true)))
+    val photos = PublicRules(listPrefixes = Vector(KeyPattern("photos/", prefix = true)))
+    val all = PublicRules(listAll = true)
+    for (rules, query, status) <- Seq(
+        (any, "", 403), (any, "prefix=", 200), (any, "prefix", 200), (any, "prefix=a%20b", 200),
+        (photos, "", 403), (photos, "prefix=", 403), (photos, "prefix=photo", 403),
+        (photos, "prefix=photos%2F2026", 200),
+        (all, "", 200), (all, "prefix=x", 200)) do
+      assert(listings(rules, query) == Seq(status, status), (rules, query))
+    assert(headBucket(any) == 403 && headBucket(photos) == 403 && headBucket(all) == 200)

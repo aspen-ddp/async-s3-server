@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.AccountId
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, DeleteCondition, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
@@ -23,20 +23,29 @@ enum S3Action(val name: String):
   case GetBucketCORS extends S3Action("s3:GetBucketCORS")
   // Deleting the rules asks for this too, as on AWS
   case PutBucketCORS extends S3Action("s3:PutBucketCORS")
+  case GetBucketPolicy extends S3Action("s3:GetBucketPolicy")
+  case PutBucketPolicy extends S3Action("s3:PutBucketPolicy")
+  case DeleteBucketPolicy extends S3Action("s3:DeleteBucketPolicy")
+  case GetBucketPolicyStatus extends S3Action("s3:GetBucketPolicyStatus")
+  case GetBucketPublicAccessBlock extends S3Action("s3:GetBucketPublicAccessBlock")
+  // Removing the block asks for this too, as on AWS
+  case PutBucketPublicAccessBlock extends S3Action("s3:PutBucketPublicAccessBlock")
   // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
   // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
   case ListAllMyBuckets extends S3Action("s3:ListAllMyBuckets")
 
-/** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows. */
+/** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows, and
+  * everyone, account or not, what the bucket's policy gives.
+  */
 object Authorization:
   import Permission.{Read, Write}
 
   private val ExpectedOwnerHeader = "x-amz-expected-bucket-owner"
 
-  /** Who may perform an action, besides the bucket's owner. */
+  /** Which accounts may perform an action, besides the bucket's owner and whatever its policy gives everyone. */
   private enum Allowed:
-    case Everyone
+    case EveryAccount
     /** Accounts granted at least one of `permissions`. */
     case Granted(permissions: Permission*)
     case OwnerOnly
@@ -50,32 +59,62 @@ object Authorization:
       case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning =>
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
-          S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS => OwnerOnly
-      case S3Action.CreateBucket | S3Action.ListAllMyBuckets => Everyone
+          S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS |
+          S3Action.GetBucketPolicy | S3Action.PutBucketPolicy | S3Action.DeleteBucketPolicy |
+          S3Action.GetBucketPolicyStatus | S3Action.GetBucketPublicAccessBlock |
+          S3Action.PutBucketPublicAccessBlock => OwnerOnly
+      case S3Action.CreateBucket | S3Action.ListAllMyBuckets => EveryAccount
 
-  /** Whether `account` may perform `action` on the bucket whose access is `access`, or on an object of it. */
-  def allows(account: AccountId, action: S3Action, access: BucketAccess): Boolean =
+  /** Whether `requester` may perform `action` on the bucket whose access is `access`, or on its object `key`. `prefix`
+    * is the one a listing was sent, `None` if it was sent none, which is not the empty one.
+    */
+  def allows(requester: Requester, action: S3Action, access: BucketAccess, key: Option[String] = None,
+    prefix: Option[String] = None): Boolean =
+    val byAccount = requester match
+      case account: AccountId => accountMay(account, action, access)
+      case Anonymous => false
+    byAccount || everyoneMay(action, access, key, prefix)
+
+  /** Whether `account` may, as the bucket's owner or by its grant. */
+  private def accountMay(account: AccountId, action: S3Action, access: BucketAccess): Boolean =
     account == access.owner || (allowed(action) match
-      case Allowed.Everyone => true
+      case Allowed.EveryAccount => true
       case Allowed.Granted(permissions*) =>
         val granted = access.grants.getOrElse(account, Set.empty)
         permissions.exists(granted)
       case Allowed.OwnerOnly => false)
 
-  /** The check that `account` may perform `action` on `bucket`, or on `key` of it, else `AccessDenied`. One of
-    * `expectedOwners` that is not the id of the bucket's owner is `AccessDenied` for everyone. No rule depends on
-    * `bucket` or `key` yet: grants hold for whole buckets.
+  /** Whether the bucket's policy lets everyone, unless the block's `restrictPublicBuckets` suspends it. */
+  private def everyoneMay(action: S3Action, access: BucketAccess, key: Option[String],
+    prefix: Option[String]): Boolean =
+    val rules = access.publicRules
+    !access.block.exists(_.restrictPublicBuckets) && (action match
+      case S3Action.GetObject => key.exists(k => rules.read.exists(_.matches(k)))
+      case S3Action.ListBucket => rules.listAll || prefix.exists(p => rules.listPrefixes.exists(_.matches(p)))
+      case S3Action.GetBucketLocation => rules.location
+      case _ => false)
+
+  /** Whether the bucket may be given a policy, each of which is public: `AccessDenied` if its block's
+    * `blockPublicPolicy` is on. A backend calls it on the access its change of the policy requires.
     */
-  def authorize(account: AccountId, action: S3Action, bucket: String, key: Option[String],
-    expectedOwners: Seq[String] = Nil): Authorize =
-    authorizeAll(account, Seq(action), bucket, key, expectedOwners)
+  def takesPolicy(access: BucketAccess): Either[S3Error, Unit] =
+    Either.cond(!access.block.exists(_.blockPublicPolicy), (), S3Error.AccessDenied(
+      "Access Denied: the bucket's public access block setting BlockPublicPolicy refuses public policies"))
+
+  /** The check that `requester` may perform `action` on `bucket`, or on `key` of it, else `AccessDenied`. One of
+    * `expectedOwners` that is not the id of the bucket's owner is `AccessDenied` for everyone. `prefix` is as for
+    * `allows`. No rule depends on `bucket`: a bucket's access has only its own.
+    */
+  def authorize(requester: Requester, action: S3Action, bucket: String, key: Option[String],
+    expectedOwners: Seq[String] = Nil, prefix: Option[String] = None): Authorize =
+    authorizeAll(requester, Seq(action), bucket, key, expectedOwners, prefix)
 
   /** `authorize` for a request that needs every one of `actions`. */
-  def authorizeAll(account: AccountId, actions: Seq[S3Action], bucket: String, key: Option[String],
-    expectedOwners: Seq[String] = Nil): Authorize =
+  def authorizeAll(requester: Requester, actions: Seq[S3Action], bucket: String, key: Option[String],
+    expectedOwners: Seq[String] = Nil, prefix: Option[String] = None): Authorize =
     access =>
       ownedBy(expectedOwners)(access).flatMap: _ =>
-        Either.cond(actions.forall(allows(account, _, access)), (), S3Error.AccessDenied())
+        Either.cond(actions.forall(allows(requester, _, access, key, prefix)), (), S3Error.AccessDenied())
 
   /** What a write with `precondition` is checked for. As on AWS, `If-Match` needs `s3:GetObject` too, since its outcome
     * tells of the object there; `If-None-Match` does not.

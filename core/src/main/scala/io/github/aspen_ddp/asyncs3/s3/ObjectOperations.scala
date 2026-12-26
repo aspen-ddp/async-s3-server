@@ -52,16 +52,18 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
   private def getPart(request: S3Request, context: RequestContext, partNumber: Option[Int]) =
     val (bucket, key) = objectOf(request)
     val headers = request.http.headers
-    val chooser: ObjectInfo => Either[S3Error, Option[ByteRange]] = partNumber match
-      case None => info => select(headers, info)
-      case Some(_) => info => Preconditions.check(headers, info).map(_ => None)
-    val authorize = Authorization.ofRequest(request, context, S3Action.GetObject)
-    backend.getObject(GetObjectRequest(authorize, bucket, key, chooser, partNumber = partNumber))
+    val read = judgedRead(request, context)
+    def chooser(info: ObjectInfo): Either[S3Error, Option[ByteRange]] =
+      read.found()
+      partNumber match
+        case None => select(headers, info)
+        case Some(_) => Preconditions.check(headers, info).map(_ => None)
+    read.hiding(backend.getObject(GetObjectRequest(read.authorize, bucket, key, chooser, partNumber = partNumber)))
 
-  /** The request's object, which the requester must be allowed `action` on. */
-  private def head(request: S3Request, context: RequestContext, action: S3Action): Future[ObjectInfo] =
+  /** The read of the request's object, for GetObject and HeadObject. */
+  private def judgedRead(request: S3Request, context: RequestContext): JudgedRead =
     val (bucket, key) = objectOf(request)
-    backend.headObject(HeadObjectRequest(Authorization.ofRequest(request, context, action), bucket, key))
+    JudgedRead(context.account, bucket, key, Authorization.ofRequest(request, context, S3Action.GetObject))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     readChecks(request) match
@@ -74,7 +76,9 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
           val headers = describe(request, data.info, data.range, Some(n), data.partChecksum).set("Content-Length", length.toString)
           HttpResponse(data.range.fold(200)(_ => 206), headers)
       case Right(None) =>
-        head(request, context, S3Action.GetObject).flatMap: info =>
+        val (bucket, key) = objectOf(request)
+        val read = judgedRead(request, context)
+        read.hiding(backend.headObject(HeadObjectRequest(read.authorize, bucket, key))).flatMap: info =>
           select(request.http.headers, info) match
             case Left(error) => Future.failed(error)
             case Right(range) =>
@@ -103,7 +107,10 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     versionCheck(request.query) match
       case Left(error) => Future.failed(error)
       case Right(_) =>
-        head(request, context, S3Action.GetObjectTagging).map: _ =>
+        // No policy gives this action, and a grant of it is one to list too: a missing key need not be hidden.
+        val (bucket, key) = objectOf(request)
+        val authorize = Authorization.ofRequest(request, context, S3Action.GetObjectTagging)
+        backend.headObject(HeadObjectRequest(authorize, bucket, key)).map: _ =>
           val w = XmlWriter()
           w.open("Tagging", "xmlns" -> XmlWriter.S3Namespace).open("TagSet").close().close()
           S3Handler.xmlResponse(200, w.toBytes)

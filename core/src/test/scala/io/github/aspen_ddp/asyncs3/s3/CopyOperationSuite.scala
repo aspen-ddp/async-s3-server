@@ -3,12 +3,14 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, InMemoryBackend, ObjectInfo,
-  ObjectMetadata, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, CreateBucketRequest,
+  InMemoryBackend, ObjectInfo, ObjectMetadata, WritePrecondition}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.Await
+import scala.concurrent.duration.*
 
 class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
 
@@ -211,3 +213,31 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
       headers = Headers("x-amz-copy-source" -> "/src/k", "Content-Length" -> "5"))
     assert(send(S3Handler(S3Config(), provider, backend, clock), request)._1.status == 200)
     assert(reads == 0)
+
+  /** A backend whose buckets `src`, holding `k`, and `dst-bucket`, empty, are `Creds`'s. */
+  private def stored(): InMemoryBackend =
+    val backend = InMemoryBackend(clock)
+    for bucket <- Seq("src", "dst-bucket") do
+      Await.result(backend.createBucket(CreateBucketRequest(bucket, Creds.account)), 5.seconds)
+    val put = signed("PUT", "/src/k", body = ByteStream("abc".getBytes), headers = Headers("Content-Length" -> "3"))
+    assert(send(S3Handler(S3Config(), provider, backend, clock), put)._1.status == 200)
+    backend
+
+  private def copyIn(backend: JudgedBackend, from: String, path: String,
+    headers: (String, String)*): (HttpResponse, Array[Byte]) =
+    send(S3Handler(S3Config(), provider, backend, clock),
+      signed("PUT", path, headers = Headers((("x-amz-copy-source" -> from) +: headers)*)))
+
+  test("a missing source key is told only to who may list it"):
+    val inner = stored()
+    for (name, access, told) <- JudgedBackend.readers(Creds.account, "missing") do
+      val backend = JudgedBackend(inner, access)
+      assert(copyIn(backend, "/src/k", "/dst-bucket/dst")._1.status == 200, name)
+      val (r, body) = copyIn(backend, "/src/missing", "/dst-bucket/dst")
+      assert(r.status == (if told then 404 else 403), name)
+      assert(code(body).contains(if told then "NoSuchKey" else "AccessDenied"), name)
+
+  test("a copy's If-Match on a missing target stays NoSuchKey"):
+    val backend = JudgedBackend(stored(), JudgedBackend.ReadOnly)
+    val (r, body) = copyIn(backend, "/src/k", "/dst-bucket/k", "If-Match" -> "*")
+    assert(r.status == 404 && code(body).contains("NoSuchKey"))
