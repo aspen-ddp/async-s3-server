@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, InMemoryBackend, ObjectInfo,
@@ -11,7 +12,7 @@ import org.scalatest.funsuite.AnyFunSuite
 
 class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
 
-  private val Source = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o",
+  private val Source = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"),
     checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")))
   private val Result = Source.copy(key = "dst", lastModified = Instant.parse("2026-12-07T01:02:03.004Z"))
   private val Before = "Sun, 06 Dec 2026 08:09:09 GMT"
@@ -82,7 +83,7 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
     val Vector(request) = backend.requests: @unchecked
     assert(request.bucket == "dst-bucket" && request.key == "dst")
     assert(request.source == CopySource("src", "a b"))
-    assert(request.owner == Creds.accessKeyId)
+    assert(request.owner == Creds.account)
     assert(request.metadata.isEmpty && request.precondition.isEmpty)
 
   test("the reply is a CopyObjectResult with LastModified, ETag, checksum and type"):

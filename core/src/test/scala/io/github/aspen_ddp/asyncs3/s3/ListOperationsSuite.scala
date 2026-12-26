@@ -18,7 +18,7 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   private def handler(): S3Handler =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
     new S3Handler(S3Config(), provider, backend, clock)
 
   /** PUTs `x` at `/bkt1/<rawKey>` (the key as it appears in the path, percent-encoded). */
@@ -64,8 +64,8 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(TestXml.child(c, "StorageClass").contains("STANDARD"))
     assert(TestXml.child(c, "ChecksumAlgorithm").contains("CRC64NVME")) // S3's default checksum
     val owner = elements(c, "Owner").head
-    assert(TestXml.child(owner, "ID").contains(Creds.accessKeyId))
-    assert(TestXml.child(owner, "DisplayName").contains(Creds.accessKeyId))
+    assert(TestXml.child(owner, "ID").contains(Creds.account.toString))
+    assert(TestXml.child(owner, "DisplayName").contains(Creds.account.toString))
 
   test("V1 pages with delimiter, prefix, marker and NextMarker"):
     val h = handler()
@@ -105,7 +105,8 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
       assert(token.isDefined == field(p, "IsTruncated").contains("true"))
     assert(keys == keysOf(whole) && prefixes == prefixesOf(whole) && prefixes == Vector("boo/", "cquux/"))
     val (_, owned) = list(h, "list-type=2&fetch-owner=true")
-    assert(TestXml.child(elements(elements(owned, "Contents").head, "Owner").head, "ID").contains(Creds.accessKeyId))
+    val ownedBy = elements(elements(owned, "Contents").head, "Owner").head
+    assert(TestXml.child(ownedBy, "ID").contains(Creds.account.toString))
 
   test("V2 start-after is echoed, and a continuation token replaces it"):
     val h = handler()

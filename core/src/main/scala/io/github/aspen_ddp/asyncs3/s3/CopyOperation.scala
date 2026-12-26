@@ -30,7 +30,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         _ <- Either.cond(metadata.isDefined || source.bucket != bucket || source.key != key, (), S3Error.InvalidRequest(
           "This copy request is illegal because it is trying to copy an object to itself without changing the " +
             "object's metadata."))
-      yield CopyObjectRequest(bucket, key, source, context.accessKeyId, metadata,
+      yield CopyObjectRequest(bucket, key, source, context.account, metadata,
         info => selectSource(headers, info), precondition)
     checked match
       case Left(error) => Future.failed(error)

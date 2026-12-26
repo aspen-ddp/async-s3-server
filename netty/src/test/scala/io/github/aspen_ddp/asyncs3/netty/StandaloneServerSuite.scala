@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.auth.{Credentials, TestSigner}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, Credentials, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest}
 import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -14,15 +14,22 @@ class StandaloneServerSuite extends AnyFunSuite:
 
   import StandaloneServer.parseArgs
 
+  /** The credentials `--key id:secret` gives. */
+  private def key(id: String, secret: String): Credentials = Credentials(id, secret, AccountId.hashOf(id))
+
   test("defaults with one key"):
     assert(parseArgs(Seq("--key", "a:b")) ==
-      Right(StandaloneConfig("127.0.0.1", 9000, "us-east-1", Seq(Credentials("a", "b")))))
+      Right(StandaloneConfig("127.0.0.1", 9000, "us-east-1", Seq(key("a", "b")))))
+
+  test("each key has an account of its own, the hash of its access key id"):
+    val accounts = parseArgs(Seq("--key", "a:b", "--key", "c:d")).map(_.credentials.map(_.account))
+    assert(accounts == Right(Seq(AccountId.hashOf("a"), AccountId.hashOf("c"))))
 
   test("every flag, two keys in order, a secret holding / + = and :"):
     val args = Seq("--host", "0.0.0.0", "--port", "8000", "--region", "eu-west-1",
       "--key", "testid:h7Gh/xu+BL=Q:x", "--key", "alt:s2")
     assert(parseArgs(args) == Right(StandaloneConfig("0.0.0.0", 8000, "eu-west-1",
-      Seq(Credentials("testid", "h7Gh/xu+BL=Q:x"), Credentials("alt", "s2")))))
+      Seq(key("testid", "h7Gh/xu+BL=Q:x"), key("alt", "s2")))))
 
   private def refused(args: Seq[String], mentions: String): Unit =
     parseArgs(args) match
@@ -71,7 +78,7 @@ class StandaloneServerSuite extends AnyFunSuite:
       printed match
         case Line(port) => assert(port.toInt == server.port)
         case other => fail(s"printed: $other")
-      val creds = Credentials("AK", "SK")
+      val creds = key("AK", "SK")
       TestClient.using(server.port): c =>
         c.send(signed("PUT", "/bkt", creds))
         val created = c.readResponse()
@@ -82,7 +89,7 @@ class StandaloneServerSuite extends AnyFunSuite:
         c.send(signed("GET", "/bkt/k", creds))
         val got = c.readResponse()
         assert(got.status == 200 && got.bodyString == "hello")
-        c.send(signed("GET", "/bkt/k", Credentials("XX", "SK")))
+        c.send(signed("GET", "/bkt/k", key("XX", "SK")))
         val denied = c.readResponse()
         assert(denied.status == 403 && denied.bodyString.contains("<Code>InvalidAccessKeyId</Code>"), denied.bodyString)
     finally server.close()

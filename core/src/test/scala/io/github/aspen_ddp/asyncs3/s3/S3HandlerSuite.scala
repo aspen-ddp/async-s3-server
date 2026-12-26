@@ -16,7 +16,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
   /** A backend holding bucket `b`, owned by `Creds`. */
   private def withBucket(): InMemoryBackend =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket(CreateBucketRequest("b", Creds.accessKeyId)), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("b", Creds.account)), 5.seconds)
     backend
 
   private val default = new S3Handler(S3Config(), provider, withBucket(), clock)
@@ -127,7 +127,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     assert(code(body).contains("RequestTimeTooSkewed"))
     assert(r.headers.get("Date").contains("Sun, 06 Dec 2026 08:09:10 GMT"))
 
-  test("dispatch receives the access key id and the request id"):
+  test("dispatch receives the access key id, its account and the request id"):
     @volatile var seen: Option[RequestContext] = None
     val h = new S3Handler(S3Config(), provider, withBucket(), clock):
       override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
@@ -136,6 +136,7 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     val (r, _) = run(h, "GET", "/b/k")
     assert(r.status == 200)
     assert(seen.map(_.accessKeyId).contains(Creds.accessKeyId))
+    assert(seen.map(_.account).contains(Creds.account))
     assert(seen.map(_.requestId) == r.headers.get("x-amz-request-id"))
 
   private class ReadsBody extends S3Handler(S3Config(), provider, withBucket(), clock):

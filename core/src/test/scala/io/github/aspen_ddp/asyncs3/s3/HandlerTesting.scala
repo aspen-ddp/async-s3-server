@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4, TestSigner}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import java.time.{Clock, Instant, ZoneOffset}
 import scala.concurrent.duration.*
@@ -12,9 +12,13 @@ trait HandlerTesting:
 
   protected val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10Z"), ZoneOffset.UTC)
 
-  protected val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
-  protected val Other = Credentials("AKIAOTHEREXAMPLE0000", "otherSecretKeyEXAMPLEotherSecretKeyEXAMPL")
+  protected val Creds = credentialsOf("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+  protected val Other = credentialsOf("AKIAOTHEREXAMPLE0000", "otherSecretKeyEXAMPLEotherSecretKeyEXAMPL")
   protected val provider = CredentialProvider.static(Creds, Other)
+
+  /** A key with an account of its own. */
+  private def credentialsOf(accessKeyId: String, secret: String): Credentials =
+    Credentials(accessKeyId, secret, AccountId.hashOf(accessKeyId))
 
   /** A request signed with `creds`. A path that cannot be decoded is signed as `/` and then put back. */
   protected def signed(method: String, path: String, query: String = "", region: String = "us-east-1",

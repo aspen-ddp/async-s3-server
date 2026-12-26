@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
@@ -13,6 +14,9 @@ import scala.util.{Failure, Success}
   * out differently meets each layout.
   */
 trait CopyConformance extends MultipartConformance:
+
+  private val Copier = AccountId.hashOf("COPIER")
+  private val Elsewhere = AccountId.hashOf("OTHER")
 
   /** An object to copy: `key` of `bucket` is made of `parts`, uploaded as a multipart object or, one part, put. */
   protected final case class Kind(name: String, multipart: Boolean, parts: () => Seq[Array[Byte]],
@@ -47,7 +51,7 @@ trait CopyConformance extends MultipartConformance:
     if !kind.multipart then putBytes(bucket, key, parts.head, Original, checksum = kind.checksum)
     else
       for
-        u <- upload(bucket, key, kind.checksum, kind.checksumType, Original, "OWNER")
+        u <- upload(bucket, key, kind.checksum, kind.checksumType, Original, ObjectOwner)
         sent <- oneAfterAnother(parts.zipWithIndex)((p, i) => part(bucket, key, u.uploadId, i + 1, p, kind.checksum))
         // The core sends the checksums the parts were uploaded with.
         done <- backend.completeMultipartUpload(CompleteUploadRequest(bucket, key, u.uploadId,
@@ -55,7 +59,7 @@ trait CopyConformance extends MultipartConformance:
       yield done
 
   private def copying(from: (String, String), to: (String, String), metadata: Option[ObjectMetadata] = None,
-    owner: String = "COPIER", selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
+    owner: AccountId = Copier, selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
     precondition: Option[WritePrecondition] = None): Future[ObjectInfo] =
     backend.copyObject(CopyObjectRequest(to._1, to._2, CopySource(from._1, from._2), owner, metadata, selectSource,
       precondition))
@@ -133,7 +137,7 @@ trait CopyConformance extends MultipartConformance:
         source <- make(kind, a, "src")
         _ <- later(scratch, source.lastModified)
         near <- copying(a -> "src", a -> "dir/copy")
-        far <- copying(a -> "src", b -> "src", metadata = Some(Replacement), owner = "OTHER")
+        far <- copying(a -> "src", b -> "src", metadata = Some(Replacement), owner = Elsewhere)
         bare <- copying(a -> "src", b -> "bare", metadata = Some(ObjectMetadata()))
         across <- copying(a -> "src", b -> "across")
         _ <- holds(b -> "across", across, kind)
@@ -144,9 +148,9 @@ trait CopyConformance extends MultipartConformance:
       yield
         assert(source.checksum.map(_.algorithm) == kind.checksum)
         assert(source.partsCount == Option.when(kind.multipart)(kind.parts().size))
-        assert(near == source.copy(key = "dir/copy", owner = "COPIER", lastModified = near.lastModified))
-        assert(across == source.copy(key = "across", owner = "COPIER", lastModified = across.lastModified))
-        assert(far == source.copy(owner = "OTHER", metadata = Replacement, lastModified = far.lastModified))
+        assert(near == source.copy(key = "dir/copy", owner = Copier, lastModified = near.lastModified))
+        assert(across == source.copy(key = "across", owner = Copier, lastModified = across.lastModified))
+        assert(far == source.copy(owner = Elsewhere, metadata = Replacement, lastModified = far.lastModified))
         assert(bare.metadata == ObjectMetadata())
         assert(near.lastModified.isAfter(source.lastModified), near.lastModified)
         assert(near.lastModified.getNano % 1000000 == 0, near.lastModified)
@@ -187,8 +191,8 @@ trait CopyConformance extends MultipartConformance:
         _ <- settle()
         _ <- holds(a -> "src", survivor, kind)
       yield
-        assert(near == source.copy(key = "near", owner = "COPIER", lastModified = near.lastModified))
-        assert(far == source.copy(key = "far", owner = "COPIER", lastModified = far.lastModified))
+        assert(near == source.copy(key = "near", owner = Copier, lastModified = near.lastModified))
+        assert(far == source.copy(key = "far", owner = Copier, lastModified = far.lastModified))
         assert(again == far.copy(key = "again", lastModified = again.lastModified))
         assert(far2 == "new" && overwritten.etag == source.etag)
 
@@ -213,9 +217,9 @@ trait CopyConformance extends MultipartConformance:
         _ <- gone(a -> "k")
         _ <- holds(a -> "other", other, kind)
       yield
-        assert(first == source.copy(owner = "COPIER", metadata = Replacement, lastModified = first.lastModified))
+        assert(first == source.copy(owner = Copier, metadata = Replacement, lastModified = first.lastModified))
         assert(first.lastModified.isAfter(source.lastModified), first.lastModified)
-        assert(second == source.copy(owner = "COPIER", lastModified = second.lastModified))
+        assert(second == source.copy(owner = Copier, lastModified = second.lastModified))
 
     conformance(s"a copy of ${kind.name} obeys selectSource and the precondition on its target"):
       val refusal = S3Error.PreconditionFailed("x-amz-copy-source-if-match")
@@ -310,7 +314,7 @@ trait CopyConformance extends MultipartConformance:
       _ <- settle()
       _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(a)))
       _ <- holds(b -> "copy", copy, kind)
-    yield assert(copy == source.copy(key = "copy", owner = "COPIER", lastModified = copy.lastModified))
+    yield assert(copy == source.copy(key = "copy", owner = Copier, lastModified = copy.lastModified))
 
   conformance("a copy over a multipart object takes nothing of it"):
     val data = varied(3, 9)
@@ -325,7 +329,7 @@ trait CopyConformance extends MultipartConformance:
     yield
       assert(target.checksum.isDefined && target.partsCount.contains(3))
       assert(source.checksum.isEmpty && source.partsCount.isEmpty)
-      assert(copy == source.copy(key = "dst", owner = "COPIER", lastModified = copy.lastModified))
+      assert(copy == source.copy(key = "dst", owner = Copier, lastModified = copy.lastModified))
 
   conformance("copyObject of a missing source bucket or key is NoSuchBucket or NoSuchKey and writes nothing"):
     val missing = uniqueBucket()
@@ -421,5 +425,5 @@ trait CopyConformance extends MultipartConformance:
       yield
         val source = seen.get
         assert(source == old || source == replaced)
-        assert(copy == source.copy(key = "dst", owner = "COPIER", lastModified = copy.lastModified))
+        assert(copy == source.copy(key = "dst", owner = Copier, lastModified = copy.lastModified))
         assert(got.sameElements(if source.etag == old.etag then before else after))

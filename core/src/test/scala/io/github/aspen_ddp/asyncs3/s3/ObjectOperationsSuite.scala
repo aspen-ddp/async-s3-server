@@ -19,7 +19,7 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
   /** A handler over an in-memory backend holding bucket `bkt1`. */
   private def handler(): S3Handler =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
     new S3Handler(S3Config(), provider, backend, clock)
 
   private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")

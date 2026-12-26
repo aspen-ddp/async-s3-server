@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
@@ -32,7 +32,7 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
   /** A CreateBucket with `body`, its payload hash signed. */
   private def create(h: S3Handler, bucket: String, body: Array[Byte] = Array.emptyByteArray,
     region: String = "us-east-1", headers: Headers = Headers.empty,
-    creds: io.github.aspen_ddp.asyncs3.auth.Credentials = Creds): (HttpResponse, Array[Byte]) =
+    creds: Credentials = Creds): (HttpResponse, Array[Byte]) =
     send(h, signed("PUT", s"/$bucket", region = region, payload = SigV4.sha256Hex(body), body = ByteStream(body),
       headers = headers, creds = creds))
 
@@ -265,14 +265,27 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     assert(doc.getLocalName == "ListAllMyBucketsResult")
     assert(doc.getNamespaceURI == XmlWriter.S3Namespace)
     val owner = doc.getElementsByTagName("Owner").item(0).asInstanceOf[org.w3c.dom.Element]
-    assert(TestXml.child(owner, "ID").contains(Creds.accessKeyId))
-    assert(TestXml.child(owner, "DisplayName").contains(Creds.accessKeyId))
+    assert(TestXml.child(owner, "ID").contains(Creds.account.toString))
+    assert(TestXml.child(owner, "DisplayName").contains(Creds.account.toString))
     val buckets = doc.getElementsByTagName("Bucket")
     val entries = (0 until buckets.getLength).map(i => buckets.item(i).asInstanceOf[org.w3c.dom.Element])
     assert(entries.map(e => TestXml.child(e, "Name").get) == Seq("bkt1", "bkt3"))
     for e <- entries do
       assert(TestXml.child(e, "CreationDate").contains("2026-12-06T08:09:10.000Z"))
       assert(TestXml.child(e, "BucketRegion").contains("us-east-1"))
+
+  test("two keys of one account see the same buckets, owned by the account"):
+    val second = Credentials("AKIASECONDEXAMPLE000", "secondSecretKeyEXAMPLEsecondSecretKeyEXA", Creds.account)
+    val h = new S3Handler(S3Config(), CredentialProvider.static(Creds, second), InMemoryBackend(clock), clock)
+    assert(create(h, "bkt1")._1.status == 200)
+    assert(create(h, "bkt2", creds = second)._1.status == 200)
+    for creds <- Seq(Creds, second) do
+      val (r, body) = send(h, signed("GET", "/", creds = creds))
+      assert(r.status == 200)
+      assert(listed(body)._1 == Vector("bkt1", "bkt2"))
+      val owner = TestXml.parse(body).getElementsByTagName("Owner").item(0).asInstanceOf[org.w3c.dom.Element]
+      assert(TestXml.child(owner, "ID").contains(Creds.account.toString))
+      assert(TestXml.child(owner, "DisplayName").contains(Creds.account.toString))
 
   test("ListBuckets with no buckets has an empty Buckets element"):
     val (r, body) = run(handler(), "GET", "/")

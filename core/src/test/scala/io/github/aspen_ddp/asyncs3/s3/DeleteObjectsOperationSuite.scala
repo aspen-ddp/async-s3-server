@@ -19,7 +19,7 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
 
   private def handler(): S3Handler =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
     new S3Handler(S3Config(), provider, backend, clock)
 
   private def path(key: String): String = "/bkt1/" + SigV4.uriEncode(key.getBytes(UTF_8), encodeSlash = true)
@@ -308,7 +308,7 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
       rs => rs.reverse.zipWithIndex.map { case ((id, _), i) => id -> (if i == 0 then Failed else Right(DeleteResult())) })
     for rewrite <- rewrites do
       val inner = InMemoryBackend(clock)
-      Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+      Await.result(inner.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
       val h = new S3Handler(S3Config(), provider, Rewriting(inner, rewrite), clock)
       val (r, body) = quietly(post(h, doc("a", "b")))
       assert(r.status == 500 && code(body).contains("InternalError"), new String(body, UTF_8))

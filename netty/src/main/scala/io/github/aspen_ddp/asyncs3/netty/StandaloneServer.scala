@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, Credentials}
 import io.github.aspen_ddp.asyncs3.s3.{S3Config, S3Handler}
 import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
 import java.io.PrintStream
@@ -22,7 +22,8 @@ final case class StandaloneConfig(
   * }}}
   *
   * Once listening it prints `listening on <host>:<port>` (the bound port, so `--port 0` picks a free one) and serves
-  * until the JVM exits. Secrets given with `--key` are visible in the process list.
+  * until the JVM exits. Each key has an account of its own, whose id is the SHA-256 of the access key id
+  * ([[AccountId.hashOf]]). Secrets given with `--key` are visible in the process list.
   */
 object StandaloneServer:
 
@@ -53,7 +54,9 @@ object StandaloneServer:
             case i =>
               val id = key.take(i)
               if config.credentials.exists(_.accessKeyId == id) then Left(s"access key id $id is given twice")
-              else loop(tail, config.copy(credentials = config.credentials :+ Credentials(id, key.drop(i + 1))))
+              else
+                val added = Credentials(id, key.drop(i + 1), AccountId.hashOf(id))
+                loop(tail, config.copy(credentials = config.credentials :+ added))
         case other :: _ => Left(s"unknown argument $other")
     loop(args.toList, StandaloneConfig(credentials = Nil))
 

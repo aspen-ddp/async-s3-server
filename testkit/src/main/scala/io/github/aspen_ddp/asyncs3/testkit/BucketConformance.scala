@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
 import scala.concurrent.Future
@@ -9,8 +10,9 @@ import scala.util.{Failure, Success}
 trait BucketConformance extends ConformanceSupport:
 
   conformance("createBucket records the name and owner, and headBucket returns the same record"):
-    val (b, o) = (uniqueBucket(), uniqueOwner())
+    val b = uniqueBucket()
     for
+      o <- newAccount()
       info <- backend.createBucket(CreateBucketRequest(b, o))
       head <- backend.headBucket(HeadBucketRequest(b))
     yield
@@ -18,16 +20,19 @@ trait BucketConformance extends ConformanceSupport:
       assert(head == info)
 
   conformance("creation times are kept to the millisecond"):
-    backend.createBucket(CreateBucketRequest(uniqueBucket(), uniqueOwner())).map: info =>
-      assert(info.created.getNano % 1000000 == 0, info.created)
+    for
+      o <- newAccount()
+      info <- backend.createBucket(CreateBucketRequest(uniqueBucket(), o))
+    yield assert(info.created.getNano % 1000000 == 0, info.created)
 
   conformance("headBucket of a missing bucket fails NoSuchBucket"):
     val b = uniqueBucket()
     failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b))).map(e => assert(e.bucket == b))
 
   conformance("creating your own bucket again fails BucketAlreadyOwnedByYou and keeps the record"):
-    val (b, o) = (uniqueBucket(), uniqueOwner())
+    val b = uniqueBucket()
     for
+      o <- newAccount()
       info <- backend.createBucket(CreateBucketRequest(b, o))
       e <- failure[S3Error.BucketAlreadyOwnedByYou](backend.createBucket(CreateBucketRequest(b, o)))
       head <- backend.headBucket(HeadBucketRequest(b))
@@ -36,15 +41,19 @@ trait BucketConformance extends ConformanceSupport:
   conformance("creating another owner's bucket fails BucketAlreadyExists and keeps the record"):
     val b = uniqueBucket()
     for
-      info <- backend.createBucket(CreateBucketRequest(b, uniqueOwner()))
-      e <- failure[S3Error.BucketAlreadyExists](backend.createBucket(CreateBucketRequest(b, uniqueOwner())))
+      first <- newAccount()
+      second <- newAccount()
+      info <- backend.createBucket(CreateBucketRequest(b, first))
+      e <- failure[S3Error.BucketAlreadyExists](backend.createBucket(CreateBucketRequest(b, second)))
       head <- backend.headBucket(HeadBucketRequest(b))
     yield assert(e.bucket == b && head == info)
 
   conformance("deleteBucket removes the bucket, and the name can be created again by anyone"):
-    val (b, o2) = (uniqueBucket(), uniqueOwner())
+    val b = uniqueBucket()
     for
-      _ <- backend.createBucket(CreateBucketRequest(b, uniqueOwner()))
+      o1 <- newAccount()
+      o2 <- newAccount()
+      _ <- backend.createBucket(CreateBucketRequest(b, o1))
       _ <- backend.deleteBucket(DeleteBucketRequest(b))
       _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))
       again <- backend.createBucket(CreateBucketRequest(b, o2))
@@ -56,13 +65,16 @@ trait BucketConformance extends ConformanceSupport:
     failure[S3Error.NoSuchBucket](backend.deleteBucket(DeleteBucketRequest(b))).map(e => assert(e.bucket == b))
 
   conformance("listBuckets returns only the owner's buckets, ordered by name"):
-    val (base, o) = (uniqueBucket(), uniqueOwner())
+    val base = uniqueBucket()
     val names = Seq(s"$base-z", s"$base-a", s"$base-m")
-    val creates = Seq(names(0) -> o, s"$base-b" -> uniqueOwner(), names(1) -> o, names(2) -> o)
     for
+      o <- newAccount()
+      other <- newAccount()
+      without <- newAccount()
+      creates = Seq(names(0) -> o, s"$base-b" -> other, names(1) -> o, names(2) -> o)
       _ <- oneAfterAnother(creates)((n, owner) => backend.createBucket(CreateBucketRequest(n, owner)))
       mine <- backend.listBuckets(ListBucketsRequest(o))
-      none <- backend.listBuckets(ListBucketsRequest(uniqueOwner()))
+      none <- backend.listBuckets(ListBucketsRequest(without))
     yield
       assert(mine.map(_.name) == names.sorted.toVector)
       assert(mine.forall(_.owner == o))
@@ -70,11 +82,11 @@ trait BucketConformance extends ConformanceSupport:
 
   conformance("concurrent creates of one name: exactly one owner wins"):
     val b = uniqueBucket()
-    val owners = Vector.fill(8)(uniqueOwner())
-    val attempts =
-      owners.map(o => Future.delegate(backend.createBucket(CreateBucketRequest(b, o))).transform(Success(_)))
+    def createAs(owners: Seq[AccountId]) = Future.sequence(
+      owners.map(o => Future.delegate(backend.createBucket(CreateBucketRequest(b, o))).transform(Success(_))))
     for
-      results <- Future.sequence(attempts)
+      owners <- oneAfterAnother(1 to 8)(_ => newAccount())
+      results <- createAs(owners)
       head <- backend.headBucket(HeadBucketRequest(b))
     yield
       val winners = results.collect { case Success(info) => info.owner }

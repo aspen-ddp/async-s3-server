@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.testkit
 /** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all five areas.
   *
   * A backend's own suite mixes it into an `AsyncFunSuite` and supplies `backend`. With one backend shared by
-  * every test (the tests use fresh bucket names and owners, so they stay apart):
+  * every test (the tests use fresh bucket names and accounts, so they stay apart):
   * {{{
   * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
   *   protected val backend = MyBackend()

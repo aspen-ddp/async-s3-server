@@ -31,7 +31,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         Future.failed(error)
       case Right((length, precondition, metadata)) =>
         backend
-          .putObject(PutObjectRequest(bucket, key, length, request.http.body, context.digests, context.accessKeyId,
+          .putObject(PutObjectRequest(bucket, key, length, request.http.body, context.digests, context.account,
             metadata, precondition))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))

@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm, DigestStream}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -8,19 +9,19 @@ import java.time.temporal.ChronoUnit
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
-/** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity).
+/** A bucket as the backend records it. `owner` is the creator's account.
   * `created` is kept to the millisecond (all S3 shows of it), so a backend may store epoch milliseconds.
   */
-final case class BucketInfo(name: String, owner: String, created: Instant)
+final case class BucketInfo(name: String, owner: AccountId, created: Instant)
 
-final case class CreateBucketRequest(name: String, owner: String)
+final case class CreateBucketRequest(name: String, owner: AccountId)
 
 final case class DeleteBucketRequest(name: String)
 
 final case class HeadBucketRequest(name: String)
 
 /** All of `owner`'s buckets (pagination is a later addition). */
-final case class ListBucketsRequest(owner: String)
+final case class ListBucketsRequest(owner: AccountId)
 
 /** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
   * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
@@ -51,7 +52,7 @@ final case class ObjectInfo(
   size: Long,
   etag: String,
   lastModified: Instant,
-  owner: String,
+  owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   checksum: Option[Checksum] = None,
   partsCount: Option[Int] = None,
@@ -125,7 +126,7 @@ final case class PutObjectRequest(
   length: Long,
   body: ByteStream,
   digests: Future[BodyDigests],
-  owner: String,
+  owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   precondition: Option[WritePrecondition] = None)
 
@@ -148,7 +149,7 @@ final case class CopyObjectRequest(
   bucket: String,
   key: String,
   source: CopySource,
-  owner: String,
+  owner: AccountId,
   metadata: Option[ObjectMetadata] = None,
   selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
   precondition: Option[WritePrecondition] = None)
@@ -213,7 +214,7 @@ final case class UploadInfo(
   key: String,
   uploadId: String,
   initiated: Instant,
-  owner: String,
+  owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
   checksumType: Option[ChecksumType] = None)
@@ -222,7 +223,7 @@ final case class UploadInfo(
 final case class CreateUploadRequest(
   bucket: String,
   key: String,
-  owner: String,
+  owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
   checksumType: Option[ChecksumType] = None)

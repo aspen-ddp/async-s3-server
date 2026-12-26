@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
@@ -7,7 +8,7 @@ import org.scalatest.funsuite.AnyFunSuite
 /** The checks of write preconditions and delete conditions, which every backend uses. */
 class ConditionsSuite extends AnyFunSuite:
 
-  private val existing = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.123Z"), "o")
+  private val existing = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.123Z"), AccountId.hashOf("o"))
 
   test("IfNoneMatch: proceeds over nothing, 412 over an object"):
     assert(WritePrecondition.IfNoneMatch.check("k", None) == Right(()))

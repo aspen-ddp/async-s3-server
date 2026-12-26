@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, Checksum, ChecksumType, CompleteUploadRequest,
@@ -34,7 +35,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
       case Left(error) => Future.failed(error)
       case Right((metadata, checksum)) =>
         backend
-          .createMultipartUpload(CreateUploadRequest(bucket, key, context.accessKeyId, metadata, checksum.map(_._1),
+          .createMultipartUpload(CreateUploadRequest(bucket, key, context.account, metadata, checksum.map(_._1),
             checksum.map(_._2)))
           .map: upload =>
             val w = XmlWriter()
@@ -166,8 +167,9 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
             for u <- r.uploads do
               w.open("Upload")
               w.encoded("Key", u.key).leaf("UploadId", u.uploadId)
-              w.open("Initiator").leaf("ID", u.owner).leaf("DisplayName", u.owner).close()
-              w.open("Owner").leaf("ID", u.owner).leaf("DisplayName", u.owner).close()
+              val id = u.owner.toString
+              w.open("Initiator").leaf("ID", id).leaf("DisplayName", id).close()
+              w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
               w.leaf("StorageClass", "STANDARD")
               w.leaf("Initiated", BucketOperations.IsoDate.format(u.initiated))
               for (alg, kind) <- u.checksumAlgorithm.zip(Multipart.checksumType(u)) do
@@ -207,9 +209,10 @@ object MultipartOperations:
         case ChecksumType.FullObject => c.base64
       w.leaf("Checksum" + c.algorithm.name, value).leaf("ChecksumType", typeName(c.checksumType))
 
-  private def people(w: XmlWriter, owner: String): Unit =
-    w.open("Initiator").leaf("ID", owner).leaf("DisplayName", owner).close()
-    w.open("Owner").leaf("ID", owner).leaf("DisplayName", owner).close()
+  private def people(w: XmlWriter, owner: AccountId): Unit =
+    val id = owner.toString
+    w.open("Initiator").leaf("ID", id).leaf("DisplayName", id).close()
+    w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
 
   private def checksumConfig(w: XmlWriter, upload: UploadInfo): Unit =
     for (alg, kind) <- upload.checksumAlgorithm.zip(Multipart.checksumType(upload)) do

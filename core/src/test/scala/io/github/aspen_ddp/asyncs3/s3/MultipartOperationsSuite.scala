@@ -20,7 +20,7 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
   /** A handler over an in-memory backend holding bucket `bkt1`, and that backend. */
   private def setup(config: S3Config = S3Config()): (S3Handler, InMemoryBackend) =
     val backend = InMemoryBackend(clock)
-    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.accessKeyId)), 5.seconds)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
     (new S3Handler(config, provider, backend, clock), backend)
 
   private def handler(): S3Handler = setup()._1
@@ -400,8 +400,8 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     for (name, value) <- Seq("Bucket" -> "bkt1", "Key" -> "k", "UploadId" -> id, "PartNumberMarker" -> "0",
         "NextPartNumberMarker" -> "2", "MaxParts" -> "1000", "IsTruncated" -> "false", "StorageClass" -> "STANDARD") do
       assert(TestXml.child(doc, name).contains(value), name)
-    assert(nested(doc, "Initiator", "ID").contains(Creds.accessKeyId))
-    assert(nested(doc, "Owner", "ID").contains(Creds.accessKeyId))
+    assert(nested(doc, "Initiator", "ID").contains(Creds.account.toString))
+    assert(nested(doc, "Owner", "ID").contains(Creds.account.toString))
     val parts = elements(doc, "Part")
     assert(parts.flatMap(TestXml.child(_, "PartNumber")) == Vector("1", "2"))
     assert(TestXml.child(parts(0), "ETag").contains("\"" + hex(md5("a".getBytes(UTF_8))) + "\""))
@@ -455,8 +455,8 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     val uploads = elements(doc, "Upload")
     assert(uploads.flatMap(TestXml.child(_, "Key")) == Vector("a", "b", "b"))
     assert(uploads.flatMap(TestXml.child(_, "UploadId")) == Vector(a, b1, b2))
-    assert(nested(uploads(0), "Initiator", "ID").contains(Creds.accessKeyId))
-    assert(nested(uploads(0), "Owner", "DisplayName").contains(Creds.accessKeyId))
+    assert(nested(uploads(0), "Initiator", "ID").contains(Creds.account.toString))
+    assert(nested(uploads(0), "Owner", "DisplayName").contains(Creds.account.toString))
     assert(TestXml.child(uploads(0), "StorageClass").contains("STANDARD"))
     assert(TestXml.child(uploads(0), "Initiated").contains("2026-12-06T08:09:10.000Z"))
 

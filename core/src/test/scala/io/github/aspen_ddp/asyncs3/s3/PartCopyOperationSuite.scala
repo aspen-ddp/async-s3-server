@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, CopySource, CreateBucketRequest, CreateUploadRequest,
@@ -14,7 +15,7 @@ import scala.concurrent.{Await, Future}
 class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
 
   private val GiB5 = 5L << 30
-  private val Source = ObjectInfo("k", 11, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o")
+  private val Source = ObjectInfo("k", 11, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"))
   private val Part = PartInfo(3, "def", 11, Instant.parse("2026-12-07T01:02:03.004Z"),
     Some(Checksum(ChecksumAlgorithm.CRC64NVME, "AAAAAAAAAAA=")))
   private val Before = "Sun, 06 Dec 2026 08:09:09 GMT"
@@ -126,17 +127,17 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
   /** A backend with bucket `b`, holding `keys`, each with the bytes `hello world`. */
   private def stored(keys: String*): InMemoryBackend =
     val backend = InMemoryBackend(clock)
-    await(backend.createBucket(CreateBucketRequest("b", Creds.accessKeyId)))
+    await(backend.createBucket(CreateBucketRequest("b", Creds.account)))
     val data = "hello world".getBytes
     val md5 = java.security.MessageDigest.getInstance("MD5").digest(data)
     for key <- keys do
       await(backend.putObject(PutObjectRequest("b", key, data.length, ByteStream(data),
-        Future.successful(BodyDigests(data.length, md5, None)), "o")))
+        Future.successful(BodyDigests(data.length, md5, None)), AccountId.hashOf("o"))))
     backend
 
   test("a copy against a backend: the part, and the errors of a missing upload, bucket and key in their order"):
     val backend = stored("k")
-    val upload = await(backend.createMultipartUpload(CreateUploadRequest("b", "dst", "o"))).uploadId
+    val upload = await(backend.createMultipartUpload(CreateUploadRequest("b", "dst", AccountId.hashOf("o")))).uploadId
     val handler = S3Handler(S3Config(), provider, backend, clock)
     def ask(from: String, uploadId: String = upload, headers: Seq[(String, String)] = Nil) =
       send(handler, signed("PUT", "/b/dst", s"partNumber=3&uploadId=$uploadId",

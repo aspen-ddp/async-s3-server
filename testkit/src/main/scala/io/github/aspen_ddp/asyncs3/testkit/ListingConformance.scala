@@ -161,6 +161,6 @@ trait ListingConformance extends ConformanceSupport:
       b <- bucketWith("gone", "kept")
       _ <- backend.deleteObject(DeleteObjectRequest(b, "gone"))
       newer <- putBytes(b, "kept", "longer".getBytes(UTF_8))
-      _ = backend.putObject(PutObjectRequest(b, "pending", 1, stalled, Future.never, "OWNER"))
+      _ = backend.putObject(PutObjectRequest(b, "pending", 1, stalled, Future.never, ObjectOwner))
       r <- list(b)
     yield assert(r.objects == Vector(newer)) // "pending" absent; "kept" has the new size and ETag

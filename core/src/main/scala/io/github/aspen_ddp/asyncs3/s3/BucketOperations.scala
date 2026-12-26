@@ -10,7 +10,7 @@ import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
 /** The bucket operations: CreateBucket, DeleteBucket, HeadBucket, ListBuckets, GetBucketLocation and
-  * GetBucketVersioning. Phase 1: the owner is the requester's access key id.
+  * GetBucketVersioning. The owner is the requester's account.
   */
 final class BucketOperations(config: S3Config, backend: StorageBackend)(using ExecutionContext):
   import BucketOperations.MaxBuckets
@@ -40,7 +40,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
         ByteStream.readAll(request.http.body, MaxConfigurationBytes)
           .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
-          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.accessKeyId)).map(_ => ()))
+          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.account)).map(_ => ()))
           .recover:
             // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
             case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
@@ -85,14 +85,15 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
     params match
       case Left(error) => Future.failed(error)
       case Right((max, after)) =>
-        backend.listBuckets(ListBucketsRequest(context.accessKeyId)).map: all =>
+        backend.listBuckets(ListBucketsRequest(context.account)).map: all =>
           val inRegion = q.get("bucket-region").forall(_ == config.region)
           val matching = all.filter(b => inRegion && b.name.startsWith(prefix) && after.forall(b.name > _))
             .sortBy(_.name)
           val page = max.fold(matching)(matching.take)
           val w = XmlWriter()
           w.open("ListAllMyBucketsResult", "xmlns" -> XmlWriter.S3Namespace)
-          w.open("Owner").leaf("ID", context.accessKeyId).leaf("DisplayName", context.accessKeyId).close()
+          val id = context.account.toString
+          w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
           w.open("Buckets")
           for b <- page do
             w.open("Bucket")

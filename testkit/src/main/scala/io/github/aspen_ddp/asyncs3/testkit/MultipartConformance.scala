@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -13,12 +14,14 @@ import scala.concurrent.{Future, Promise}
   */
 trait MultipartConformance extends ConformanceSupport:
 
+  private val Me = AccountId.hashOf("ME")
+
   /** `n` MiB of the byte `fill`. */
   protected def mib(n: Int, fill: Int): Array[Byte] = Array.fill[Byte](n << 20)(fill.toByte)
 
   protected def upload(bucket: String, key: String, algorithm: Option[ChecksumAlgorithm] = None,
     checksumType: Option[ChecksumType] = None, metadata: ObjectMetadata = ObjectMetadata(),
-    owner: String = "OWNER"): Future[UploadInfo] =
+    owner: AccountId = ObjectOwner): Future[UploadInfo] =
     backend.createMultipartUpload(CreateUploadRequest(bucket, key, owner, metadata, algorithm, checksumType))
 
   /** Uploads `bytes` (sent as three chunks) as part `n`. */
@@ -38,12 +41,13 @@ trait MultipartConformance extends ConformanceSupport:
     val meta = ObjectMetadata(contentType = Some("text/plain"), user = Vector("a" -> "1"))
     for
       b <- newBucket()
-      first <- upload(b, "k", Some(ChecksumAlgorithm.CRC32), Some(ChecksumType.FullObject), meta, "ME")
+      first <- upload(b, "k", Some(ChecksumAlgorithm.CRC32), Some(ChecksumType.FullObject), meta, Me)
       second <- upload(b, "k")
-      _ <- failure[S3Error.NoSuchBucket](backend.createMultipartUpload(CreateUploadRequest(uniqueBucket(), "k", "o")))
+      _ <- failure[S3Error.NoSuchBucket](backend.createMultipartUpload(
+        CreateUploadRequest(uniqueBucket(), "k", ObjectOwner)))
     yield
       assert(first.uploadId != second.uploadId && first.uploadId < second.uploadId)
-      assert(first.key == "k" && first.owner == "ME" && first.metadata == meta)
+      assert(first.key == "k" && first.owner == Me && first.metadata == meta)
       assert(first.checksumAlgorithm.contains(ChecksumAlgorithm.CRC32) &&
         first.checksumType.contains(ChecksumType.FullObject))
 
@@ -52,7 +56,7 @@ trait MultipartConformance extends ConformanceSupport:
     val (d1, d2, d3) = (mib(5, 1), mib(5, 2), bytes("end"))
     for
       b <- newBucket()
-      u <- upload(b, "k", metadata = meta, owner = "ME")
+      u <- upload(b, "k", metadata = meta, owner = Me)
       p3 <- part(b, "k", u.uploadId, 3, d3)
       p1 <- part(b, "k", u.uploadId, 1, d1)
       p2 <- part(b, "k", u.uploadId, 2, d2)
@@ -64,7 +68,7 @@ trait MultipartConformance extends ConformanceSupport:
     yield
       assert(info.etag == Multipart.etag(Seq(p1.etag, p2.etag, p3.etag)).get)
       assert(info.partsCount.contains(3) && info.size == d1.length + d2.length + 3L)
-      assert(info.metadata == meta && info.owner == "ME" && info.key == "k")
+      assert(info.metadata == meta && info.owner == Me && info.key == "k")
       assert(data.info == info && read.sameElements(d1 ++ d2 ++ d3))
 
   conformance("listParts with maxParts 0 answers the upload alone"):

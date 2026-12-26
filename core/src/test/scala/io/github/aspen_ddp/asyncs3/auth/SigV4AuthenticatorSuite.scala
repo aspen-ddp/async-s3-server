@@ -16,7 +16,7 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
   private val Now = Instant.parse("2013-05-24T00:00:00Z")
   private val Akid = "AKIAIOSFODNN7EXAMPLE"
   private val Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-  private val Creds = Credentials(Akid, Secret)
+  private val Creds = Credentials(Akid, Secret, AccountId.hashOf(Akid))
   private val S3Date = "20130524T000000Z"
   private val ExampleHost = "examplebucket.s3.amazonaws.com"
 
@@ -182,7 +182,7 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
       .copy(rawPath = "/b/%zz")).isInstanceOf[S3Error.InvalidURI])
 
   test("10: unknown access key"):
-    val e = err(signed(creds = Credentials("AKIDNOPE", Secret)), beforeLookup = false)
+    val e = err(signed(creds = Credentials("AKIDNOPE", Secret, Creds.account)), beforeLookup = false)
     assert(e.isInstanceOf[S3Error.InvalidAccessKeyId])
     assert(e.extraFields == Seq("AWSAccessKeyId" -> "AKIDNOPE"))
 
@@ -196,11 +196,11 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
     val signedNames = r.headers.get("Authorization").get.split("SignedHeaders=")(1).takeWhile(_ != ',').split(';')
     assert(f("CanonicalRequest") ==
       SigV4.canonicalRequest("GET", "/b", "", r.headers, signedNames.toSeq, SigV4.UnsignedPayload))
-    assert(err(signed(creds = Credentials(Akid, "wrong")), beforeLookup = false)
+    assert(err(signed(creds = Credentials(Akid, "wrong", Creds.account)), beforeLookup = false)
       .isInstanceOf[S3Error.SignatureDoesNotMatch])
 
   test("checks before the credential lookup win over an unknown key"):
-    val e = err(signed(at = Now.minusSeconds(3600), creds = Credentials("AKIDNOPE", Secret)))
+    val e = err(signed(at = Now.minusSeconds(3600), creds = Credentials("AKIDNOPE", Secret, Creds.account)))
     assert(e.isInstanceOf[S3Error.RequestTimeTooSkewed])
 
   test("header names are lowercased independently of the default locale"):

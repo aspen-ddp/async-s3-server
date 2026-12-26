@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, SigV4Authenticator}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, SigV4Authenticator}
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.StorageBackend
@@ -16,13 +16,15 @@ import scala.util.control.NonFatal
   */
 final case class S3Config(region: String = "us-east-1", publicEndpoint: Option[String] = None)
 
-/** Who is asking, for an operation: the request id (`x-amz-request-id`) and the authenticated access key id; and
-  * about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else `Content-Length`) and
-  * its digests (MD5 and the requested checksum, verified), which complete only once the body is read to its end.
+/** Who is asking, for an operation: the request id (`x-amz-request-id`), the authenticated access key id and its
+  * account; and about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else
+  * `Content-Length`) and its digests (MD5 and the requested checksum, verified), which complete only once the body is
+  * read to its end.
   */
 final case class RequestContext(
   requestId: String,
   accessKeyId: String,
+  account: AccountId,
   contentLength: Option[Long],
   digests: Future[BodyDigests])
 
@@ -63,7 +65,7 @@ class S3Handler(
           case Left(error) => Future.failed(error)
           case Right((body, s3Request)) =>
             val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
-            val context = RequestContext(requestId, auth.accessKeyId, length, body.digests)
+            val context = RequestContext(requestId, auth.accessKeyId, auth.account, length, body.digests)
             if s3Request.operation == Operation.UploadPartCopy then
               val answer = Future.delegate(dispatch(s3Request, context))
               KeepAliveResponse(renderingFailures(answer, request, requestId, hostId), keepAlive)

@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.Headers
 import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata}
@@ -58,14 +59,14 @@ class ObjectHeadersSuite extends AnyFunSuite:
       Left(S3Error.MetadataTooLarge(2049, 2048)))
 
   test("describe sends a non-ASCII value RFC 2047 encoded, an ASCII one as it is"):
-    val info = ObjectInfo("k", 1, "e", Instant.EPOCH, "o",
+    val info = ObjectInfo("k", 1, "e", Instant.EPOCH, AccountId.hashOf("o"),
       ObjectMetadata(user = Vector("m" -> "Hello World\u00e9", "a" -> "plain =?x?=")))
     val headers = ObjectHeaders.describe(info, QueryParams.empty, withChecksum = false)
     assert(headers.get("x-amz-meta-m").contains("=?UTF-8?B?SGVsbG8gV29ybGTDqQ==?="))
     assert(headers.get("x-amz-meta-a").contains("plain =?x?="))
 
   test("describe renders an object's headers, defaulting Content-Type"):
-    val info = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o",
+    val info = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"),
       ObjectMetadata(cacheControl = Some("no-cache"), user = Vector("m" -> "v")))
     val h = ObjectHeaders.describe(info, QueryParams.empty, withChecksum = false)
     assert(h.get("ETag").contains("\"abc\""))
@@ -77,7 +78,8 @@ class ObjectHeadersSuite extends AnyFunSuite:
     assert(!h.contains("Content-Encoding") && !h.contains("Expires"))
 
   test("response-* query parameters override the stored headers"):
-    val info = ObjectInfo("k", 3, "abc", Instant.EPOCH, "o", ObjectMetadata(contentType = Some("text/plain")))
+    val info = ObjectInfo("k", 3, "abc", Instant.EPOCH, AccountId.hashOf("o"),
+      ObjectMetadata(contentType = Some("text/plain")))
     val q = QueryParams(Vector("response-content-type" -> "a/b", "response-content-language" -> "de",
       "response-expires" -> "x", "response-cache-control" -> "c", "response-content-disposition" -> "d",
       "response-content-encoding" -> "e"))
@@ -86,7 +88,8 @@ class ObjectHeadersSuite extends AnyFunSuite:
       "Content-Encoding").map(h.getAll) == Seq("a/b", "de", "x", "c", "d", "e").map(Vector(_)))
 
   test("the checksum is described only when asked for"):
-    val info = ObjectInfo("k", 3, "abc", Instant.EPOCH, "o", checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")))
+    val info = ObjectInfo("k", 3, "abc", Instant.EPOCH, AccountId.hashOf("o"),
+      checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")))
     assert(!ObjectHeaders.describe(info, QueryParams.empty, withChecksum = false).contains("x-amz-checksum-crc32"))
     val h = ObjectHeaders.describe(info, QueryParams.empty, withChecksum = true)
     assert(h.get("x-amz-checksum-crc32").contains("AAAAAA==") && h.get("x-amz-checksum-type").contains("FULL_OBJECT"))

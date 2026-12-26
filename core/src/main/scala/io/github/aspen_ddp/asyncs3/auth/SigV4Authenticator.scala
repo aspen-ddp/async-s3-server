@@ -12,12 +12,13 @@ import java.time.temporal.ChronoUnit
 import java.time.{Clock, Duration, Instant, LocalDateTime, ZoneOffset, ZonedDateTime}
 import scala.concurrent.{ExecutionContext, Future}
 
-/** A request whose signature verified: the caller's access key id, and the body to read in place of the request's
-  * (checked against a signed `x-amz-content-sha256` as it streams, or decoded from `aws-chunked`). For an
-  * aws-chunked body, `decodedLength` is `x-amz-decoded-content-length` and `trailing` its trailing checksum, if any.
+/** A request whose signature verified: the caller's access key id and its account, and the body to read in place of
+  * the request's (checked against a signed `x-amz-content-sha256` as it streams, or decoded from `aws-chunked`). For
+  * an aws-chunked body, `decodedLength` is `x-amz-decoded-content-length` and `trailing` its trailing checksum, if any.
   */
 final case class Authenticated(
   accessKeyId: String,
+  account: AccountId,
   body: ByteStream,
   decodedLength: Option[Long] = None,
   trailing: Option[TrailingChecksum] = None)
@@ -52,13 +53,15 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
           val signing = Option.when(c.payloadHash != UnsignedTrailer)(
             ChunkSigning(c.accessKeyId, key, c.amzDate, scope, expected, creq))
           val body = AwsChunkedStream(request.body, signing, s.trailer, s.decodedLength)
-          Future.successful(Authenticated(c.accessKeyId, body, Some(s.decodedLength),
+          Future.successful(Authenticated(c.accessKeyId, creds.account, body, Some(s.decodedLength),
             s.trailer.map(TrailingChecksum(_, () => body.trailerValue))))
         case None if c.payloadHash == SigV4.UnsignedPayload =>
-          Future.successful(Authenticated(c.accessKeyId, request.body))
+          Future.successful(Authenticated(c.accessKeyId, creds.account, request.body))
         case None if c.payloadHash.startsWith("STREAMING-") =>
           Future.failed(NotImplemented(s"x-amz-content-sha256 '${c.payloadHash}' is not implemented"))
-        case None => Future.successful(Authenticated(c.accessKeyId, PayloadSha256Stream(request.body, c.payloadHash)))
+        case None =>
+          val body = PayloadSha256Stream(request.body, c.payloadHash)
+          Future.successful(Authenticated(c.accessKeyId, creds.account, body))
 
   /** Every check that needs no credentials, in S3's order; the first failure wins. */
   private def check(request: HttpRequest): Either[S3Error, Checked] =

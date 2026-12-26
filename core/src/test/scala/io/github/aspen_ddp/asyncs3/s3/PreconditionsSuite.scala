@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.http.Headers
 import io.github.aspen_ddp.asyncs3.storage.ObjectInfo
 import java.time.Instant
@@ -7,7 +8,7 @@ import org.scalatest.funsuite.AnyFunSuite
 
 class PreconditionsSuite extends AnyFunSuite:
 
-  private val obj = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), "o")
+  private val obj = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"))
   private def check(hs: (String, String)*) = Preconditions.check(Headers(hs*), obj)
   private val At = "Sun, 06 Dec 2026 08:09:10 GMT" // Last-Modified, at whole seconds
   private val Before = "Sun, 06 Dec 2026 08:09:09 GMT"

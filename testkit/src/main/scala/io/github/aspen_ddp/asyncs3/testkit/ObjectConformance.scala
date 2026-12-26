@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -26,16 +27,17 @@ trait ObjectConformance extends ConformanceSupport:
   private val x = "x".getBytes(UTF_8)
 
   conformance("putObject stores the bytes; headObject and getObject return the same info"):
+    val author = AccountId.hashOf("OWNER1")
     val bytes = "hello, objects".getBytes(UTF_8)
     val meta = ObjectMetadata(contentType = Some("text/plain"), user = Vector("a" -> "1", "b" -> "2"))
     for
       b <- newBucket()
-      info <- putBytes(b, "dir/k", bytes, meta, owner = "OWNER1", checksum = Some(ChecksumAlgorithm.CRC32))
+      info <- putBytes(b, "dir/k", bytes, meta, owner = author, checksum = Some(ChecksumAlgorithm.CRC32))
       head <- backend.headObject(HeadObjectRequest(b, "dir/k"))
       data <- backend.getObject(GetObjectRequest(b, "dir/k"))
       read <- bodyOf(data)
     yield
-      assert(info.key == "dir/k" && info.size == bytes.length && info.owner == "OWNER1" && info.metadata == meta)
+      assert(info.key == "dir/k" && info.size == bytes.length && info.owner == author && info.metadata == meta)
       assert(info.etag == digestsOf(bytes).md5Hex)
       assert(info.checksum == digestsOf(bytes, Some(ChecksumAlgorithm.CRC32)).checksum
         .map((a, d) => Checksum(a, a.encode(d))))
@@ -97,7 +99,7 @@ trait ObjectConformance extends ConformanceSupport:
       _ <- failure[S3Error.NoSuchBucket](backend.headObject(HeadObjectRequest(missing, "k")))
       _ <- failure[S3Error.NoSuchBucket](backend.deleteObject(DeleteObjectRequest(missing, "k")))
       _ <- failure[S3Error.NoSuchBucket](backend.putObject(PutObjectRequest(missing, "k", 1, body,
-        Future.successful(digestsOf(x)), "OWNER")))
+        Future.successful(digestsOf(x)), ObjectOwner)))
       read <- body.read().transform(r => Success(r))
     yield
       assert(e1.key == "nope" && e2.key == "nope")
@@ -109,9 +111,11 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       old <- putBytes(b, "k", "old".getBytes(UTF_8))
-      _ <- failure[S3Error.BadDigest](backend.putObject(PutObjectRequest(b, "k", 4, ByteStream(bytes), bad, "OWNER")))
+      _ <- failure[S3Error.BadDigest](backend.putObject(
+        PutObjectRequest(b, "k", 4, ByteStream(bytes), bad, ObjectOwner)))
       head <- backend.headObject(HeadObjectRequest(b, "k"))
-      _ <- failure[S3Error.BadDigest](backend.putObject(PutObjectRequest(b, "k2", 4, ByteStream(bytes), bad, "OWNER")))
+      _ <- failure[S3Error.BadDigest](backend.putObject(
+        PutObjectRequest(b, "k2", 4, ByteStream(bytes), bad, ObjectOwner)))
       _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k2")))
     yield assert(head == old)
 
@@ -121,7 +125,7 @@ trait ObjectConformance extends ConformanceSupport:
       def cancel() = ()
     for
       b <- newBucket()
-      put <- backend.putObject(PutObjectRequest(b, "k", 4, broken, Future.never, "OWNER")).transform(Success(_))
+      put <- backend.putObject(PutObjectRequest(b, "k", 4, broken, Future.never, ObjectOwner)).transform(Success(_))
       _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
     yield assert(put.isFailure)
 
@@ -228,7 +232,7 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       _ <- putBytes(b, "k", bytes("old"))
       _ <- failure[S3Error.PreconditionFailed](backend.putObject(PutObjectRequest(b, "k", 1, body, Future.never,
-        "OWNER", precondition = Some(WritePrecondition.IfNoneMatch))))
+        ObjectOwner, precondition = Some(WritePrecondition.IfNoneMatch))))
       stored <- content(b, "k")
     yield assert(body.reads == 0 && body.cancelled && stored == "old")
 
@@ -263,7 +267,7 @@ trait ObjectConformance extends ConformanceSupport:
         if chunk.isEmpty then ended.trySuccess(())
         chunk
       def cancel(): Unit = inner.cancel()
-    val put = backend.putObject(PutObjectRequest(bucket, key, data.length.toLong, body, digests.future, "OWNER",
+    val put = backend.putObject(PutObjectRequest(bucket, key, data.length.toLong, body, digests.future, ObjectOwner,
       precondition = Some(precondition)))
     // Not the PUT's own error as it is: the caller expects that of the commit, and would take it for one.
     put.onComplete: result =>
@@ -385,7 +389,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- failure[S3Error.IncompleteBody](backend.putObject(PutObjectRequest(b, "k", 4,
-        ByteStream("abc".getBytes(UTF_8)), Future.successful(digests), "o")))
+        ByteStream("abc".getBytes(UTF_8)), Future.successful(digests), ObjectOwner)))
       _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
     yield succeed
 
@@ -394,7 +398,8 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       // The body hands over the caller's own array: changing it after the PUT must not change the object.
-      _ <- backend.putObject(PutObjectRequest(b, "k", 3, ByteStream(bytes), Future.successful(digestsOf(bytes)), "o"))
+      _ <- backend.putObject(
+        PutObjectRequest(b, "k", 3, ByteStream(bytes), Future.successful(digestsOf(bytes)), ObjectOwner))
       _ = bytes(0) = 'z'.toByte
       data <- backend.getObject(GetObjectRequest(b, "k"))
       buf <- data.body.read()

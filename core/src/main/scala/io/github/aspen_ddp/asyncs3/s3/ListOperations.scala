@@ -114,7 +114,9 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     w.leaf("ETag", "\"" + o.etag + "\"")
     w.leaf("Size", o.size.toString)
     w.leaf("StorageClass", "STANDARD")
-    if withOwner then w.open("Owner").leaf("ID", o.owner).leaf("DisplayName", o.owner).close()
+    if withOwner then
+      val id = o.owner.toString
+      w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
     for c <- o.checksum do
       w.leaf("ChecksumAlgorithm", c.algorithm.name)
       w.leaf("ChecksumType", c.checksumType match

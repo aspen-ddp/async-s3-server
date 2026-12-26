@@ -56,7 +56,7 @@ fail to on any server when the copy has more than one part (s3fs-fuse issue 2989
 ## Testing a backend
 
 `testkit`'s `StorageBackendConformance` is a ScalaTest `AsyncFunSuite` trait holding the behaviour every
-`StorageBackend` must have. Mix it into a suite and supply `backend`. The tests use fresh bucket names and owners,
+`StorageBackend` must have. Mix it into a suite and supply `backend`. The tests use fresh bucket names and accounts,
 so one backend can serve all of them:
 
 ```scala

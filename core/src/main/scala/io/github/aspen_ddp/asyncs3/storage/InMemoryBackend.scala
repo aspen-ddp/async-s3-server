@@ -237,17 +237,17 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val page = candidates.take(request.maxParts)
     ListPartsResult(up.info, page, truncated = request.maxParts > 0 && candidates.size > page.size)
 
-  private val UploadOrder: Ordering[UploadInfo] =
-    Ordering.Tuple2(using Listing.Utf8Order, Ordering.String).on(u => (u.key, u.uploadId))
+  /** Of uploads by (key, upload id). */
+  private val UploadOrder: Ordering[(String, String)] = Ordering.Tuple2(using Listing.Utf8Order, Ordering.String)
 
   def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult] = locked:
     val ListUploadsRequest(name, prefix, delimiter, afterKey, afterUploadId, maxUploads) = request
-    val sorted = bucket(name).uploads.valuesIterator.map(_.info).toVector.sorted(using UploadOrder)
+    val uploads = bucket(name).uploads.valuesIterator.map(_.info).toVector
+    val sorted = uploads.sortBy(u => (u.key, u.uploadId))(using UploadOrder)
     // Past (afterKey, afterUploadId) when both are given; else past every upload of afterKey (Listing's `after`).
     val (entries, after) = (afterKey, afterUploadId) match
       case (Some(k), Some(id)) =>
-        val marker = UploadInfo(k, id, java.time.Instant.EPOCH, "")
-        (sorted.filter(u => UploadOrder.gt(u, marker)), None)
+        (sorted.filter(u => UploadOrder.gt((u.key, u.uploadId), (k, id))), None)
       case _ => (sorted, afterKey)
     val page = Listing.page(entries.iterator.map(u => u.key -> u), prefix, delimiter, after, maxUploads)
     val lastId = if !page.truncated then None

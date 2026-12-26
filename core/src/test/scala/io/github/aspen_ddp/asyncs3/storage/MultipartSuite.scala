@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.nio.ByteBuffer
@@ -25,7 +26,7 @@ class MultipartSuite extends AnyFunSuite:
     d.update(ByteBuffer.wrap(bytes))
     d.result()
 
-  private val upload = UploadInfo("k", "u", Instant.EPOCH, "o")
+  private val upload = UploadInfo("k", "u", Instant.EPOCH, AccountId.hashOf("o"))
 
   /** A part whose ETag is the MD5 of its number, of the given size, without real bytes. */
   private def part(n: Int, size: Long, checksum: Option[Checksum] = None): PartInfo =

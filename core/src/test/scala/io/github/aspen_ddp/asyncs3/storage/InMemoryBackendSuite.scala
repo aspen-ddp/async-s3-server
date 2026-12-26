@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -11,17 +12,20 @@ import scala.util.{Failure, Try}
 
 class InMemoryBackendSuite extends AnyFunSuite:
 
+  private val Owner = AccountId.hashOf("o")
+
   given ExecutionContext = ExecutionContext.global
 
   private def await[T](f: Future[T]): T = Await.result(f, 5.seconds)
 
   test("a bucket's creation time comes from the clock"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123Z"), ZoneOffset.UTC)
-    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", "o"))).created == Instant.parse("2026-12-06T08:09:10.123Z"))
+    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", Owner))).created ==
+      Instant.parse("2026-12-06T08:09:10.123Z"))
 
   test("a creation time is truncated to the millisecond"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123456789Z"), ZoneOffset.UTC)
-    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", "o"))).created ==
+    assert(await(InMemoryBackend(clock).createBucket(CreateBucketRequest("b1", Owner))).created ==
       Instant.parse("2026-12-06T08:09:10.123Z"))
 
   test("listMultipartUploads results carry the markers to continue from"):
@@ -30,9 +34,9 @@ class InMemoryBackendSuite extends AnyFunSuite:
 
   test("multipart requests carry the checksum type, the whole-object checksum and the object size"):
     val crc = Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")
-    assert(CreateUploadRequest("b1", "k", "o", checksumType = Some(ChecksumType.FullObject)).checksumType
+    assert(CreateUploadRequest("b1", "k", Owner, checksumType = Some(ChecksumType.FullObject)).checksumType
       .contains(ChecksumType.FullObject))
-    assert(UploadInfo("k", "u", Instant.EPOCH, "o", checksumType = Some(ChecksumType.Composite)).checksumType
+    assert(UploadInfo("k", "u", Instant.EPOCH, Owner, checksumType = Some(ChecksumType.Composite)).checksumType
       .contains(ChecksumType.Composite))
     val complete = CompleteUploadRequest("b1", "k", "u", Vector.empty, checksum = Some(crc), objectSize = Some(10L))
     assert(complete.checksum.contains(crc) && complete.objectSize.contains(10L))
@@ -45,13 +49,13 @@ class InMemoryBackendSuite extends AnyFunSuite:
         ExecutionContext.global.execute(r)
       def reportFailure(t: Throwable): Unit = ExecutionContext.global.reportFailure(t)
     val backend = InMemoryBackend()(using counting)
-    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    await(backend.createBucket(CreateBucketRequest("b1", Owner)))
     assert(runs.get > 0)
 
   test("copyObject of a source version is NotImplemented"):
     val backend = InMemoryBackend()
-    await(backend.createBucket(CreateBucketRequest("b1", "o")))
-    val copy = CopyObjectRequest("b1", "k", CopySource("b1", "s", Some("v1")), "o")
+    await(backend.createBucket(CreateBucketRequest("b1", Owner)))
+    val copy = CopyObjectRequest("b1", "k", CopySource("b1", "s", Some("v1")), Owner)
     Try(Await.result(backend.copyObject(copy), 5.seconds)) match
       case Failure(_: S3Error.NotImplemented) => ()
       case other => fail(s"expected NotImplemented, got $other")
@@ -59,8 +63,8 @@ class InMemoryBackendSuite extends AnyFunSuite:
   test("lastModified comes from the clock, truncated to the millisecond"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123456789Z"), ZoneOffset.UTC)
     val backend = InMemoryBackend(clock)
-    await(backend.createBucket(CreateBucketRequest("b1", "o")))
+    await(backend.createBucket(CreateBucketRequest("b1", Owner)))
     val md5 = java.security.MessageDigest.getInstance("MD5").digest(Array.emptyByteArray)
     val info = await(backend.putObject(PutObjectRequest("b1", "k", 0, ByteStream.empty,
-      Future.successful(BodyDigests(0, md5, None)), "o")))
+      Future.successful(BodyDigests(0, md5, None)), Owner)))
     assert(info.lastModified == Instant.parse("2026-12-06T08:09:10.123Z"))

@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -29,7 +30,7 @@ import scala.util.{Failure, Success, Try}
   *     thread that blocks cannot be rescued, though: on a serial or lockstep context the blocked thread is the
   *     one that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails by its own limit).
   *
-  * Every test uses fresh bucket names and owners, so one backend may also be shared by all of them.
+  * Every test uses fresh bucket names and accounts, so one backend may also be shared by all of them.
   */
 trait ConformanceSupport extends AsyncFunSuiteLike:
 
@@ -64,8 +65,11 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** A fresh, valid bucket name. */
   protected def uniqueBucket(): String = s"conf-${counter.incrementAndGet()}-${randomHex()}"
 
-  /** A fresh owner (access key id). */
-  protected def uniqueOwner(): String = s"OWNER${counter.incrementAndGet()}${randomHex().toUpperCase}"
+  /** The owner of the objects and uploads the helpers write, where a test names none. */
+  protected val ObjectOwner: AccountId = AccountId.hashOf("OWNER")
+
+  /** A fresh account the backend accepts as an owner; a backend that only takes accounts it knows overrides this. */
+  protected def newAccount(): Future[AccountId] = Future.successful(AccountId.random())
 
   /** The `E` that `f` fails with; the test fails if `f` succeeds or fails otherwise. */
   protected def failure[E <: S3Error](f: Future[?])(using ct: ClassTag[E]): Future[E] =
@@ -79,10 +83,10 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
     as.foldLeft(Future.successful(Vector.empty[B])): (acc, a) =>
       acc.flatMap(done => f(a).map(done :+ _))
 
-  /** Creates a fresh bucket for a fresh owner and returns its name. */
+  /** Creates a fresh bucket for a fresh account and returns its name. */
   protected def newBucket(): Future[String] =
     val b = uniqueBucket()
-    backend.createBucket(CreateBucketRequest(b, uniqueOwner())).map(_ => b)
+    newAccount().flatMap(owner => backend.createBucket(CreateBucketRequest(b, owner))).map(_ => b)
 
   /** The digests the core would hand over for `bytes`. */
   protected def digestsOf(bytes: Array[Byte], checksum: Option[ChecksumAlgorithm] = None): BodyDigests =
@@ -95,7 +99,7 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
 
   /** Puts `bytes` (sent as three chunks) and returns the stored info. */
   protected def putBytes(bucket: String, key: String, bytes: Array[Byte], metadata: ObjectMetadata = ObjectMetadata(),
-    owner: String = "OWNER", checksum: Option[ChecksumAlgorithm] = None): Future[ObjectInfo] =
+    owner: AccountId = ObjectOwner, checksum: Option[ChecksumAlgorithm] = None): Future[ObjectInfo] =
     val third = (bytes.length + 2) / 3
     val chunks = bytes.grouped(math.max(third, 1)).toSeq
     backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(chunks*),
@@ -105,7 +109,7 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   protected def conditional(bucket: String, key: String, bytes: Array[Byte],
     precondition: WritePrecondition): Future[ObjectInfo] =
     backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(bytes),
-      Future.successful(digestsOf(bytes)), "OWNER", precondition = Some(precondition)))
+      Future.successful(digestsOf(bytes)), ObjectOwner, precondition = Some(precondition)))
 
   /** All of a read object's bytes. */
   protected def bodyOf(data: ObjectData): Future[Array[Byte]] = ByteStream.readAll(data.body, Int.MaxValue)

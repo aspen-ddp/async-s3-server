@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.netty
 
-import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, TestSigner}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, Credentials, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.s3.{CopyStubBackend, KeepAlive, PartCopyStubBackend, RequestContext, Resource,
@@ -23,7 +23,8 @@ class NettyS3Suite extends AnyFunSuite:
     """<?xml version="1.0" encoding="UTF-8"?>""" + "\n" +
       """<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>"""
 
-  private val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+  private val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    AccountId.hashOf("AKIAIOSFODNN7EXAMPLE"))
   private val provider = CredentialProvider.static(Creds)
 
   private def latin1(s: String): String = new String(s.getBytes(UTF_8), ISO_8859_1)
@@ -40,7 +41,8 @@ class NettyS3Suite extends AnyFunSuite:
   /** A backend holding buckets `b` and `bucket`, owned by `Creds`. */
   private def backend(): InMemoryBackend =
     val backend = InMemoryBackend()
-    for name <- Seq("b", "bucket") do Await.result(backend.createBucket(CreateBucketRequest(name, Creds.accessKeyId)), 5.seconds)
+    for name <- Seq("b", "bucket") do
+      Await.result(backend.createBucket(CreateBucketRequest(name, Creds.account)), 5.seconds)
     backend
 
   private def withServer[T](f: NettyServer => T): T = withHandler(new S3Handler(S3Config(), provider, backend()))(f)
@@ -118,7 +120,7 @@ class NettyS3Suite extends AnyFunSuite:
         assert(c.readResponse().status == 404)
 
   test("a CopyObject with a body leaves the connection usable for the next request"):
-    val info = ObjectInfo("k", 0, "abc", Instant.parse("2026-12-06T08:09:10Z"), Creds.accessKeyId)
+    val info = ObjectInfo("k", 0, "abc", Instant.parse("2026-12-06T08:09:10Z"), Creds.account)
     val stub = CopyStubBackend(backend(), Right(info), info)
     withHandler(new S3Handler(S3Config(), provider, stub)): server =>
       TestClient.using(server.port): c =>
@@ -139,7 +141,8 @@ class NettyS3Suite extends AnyFunSuite:
   private def withHeldCopy(gate: Promise[Unit])(f: (NettyServer, String, () => Vector[PartInfo]) => Unit): Unit =
     val inner = backend()
     val held = PartCopyStubBackend(inner)(request => gate.future.flatMap(_ => inner.uploadPartCopy(request)))
-    val upload = Await.result(inner.createMultipartUpload(CreateUploadRequest("b", "dst", "o")), 5.seconds)
+    val create = CreateUploadRequest("b", "dst", AccountId.hashOf("o"))
+    val upload = Await.result(inner.createMultipartUpload(create), 5.seconds)
     def parts() = Await.result(inner.listParts(ListPartsRequest("b", "dst", upload.uploadId)), 5.seconds).parts
     withHandler(S3Handler(S3Config(), provider, held, keepAlive = KeepAlive(50.millis, 50.millis))): server =>
       TestClient.using(server.port): c =>
