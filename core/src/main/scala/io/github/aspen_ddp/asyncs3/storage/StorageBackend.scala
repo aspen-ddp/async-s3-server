@@ -376,7 +376,10 @@ final case class ListUploadsResult(
   * `InternalError`. Names reaching a backend are valid (the core checks bucket names and key lengths).
   */
 trait StorageBackend:
-  /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. */
+  /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. A backend
+    * that knows its accounts may refuse an `owner` it does not know with `AccessDenied`, or with `ServiceUnavailable`
+    * once an attempt of the call may have created the bucket.
+    */
   def createBucket(request: CreateBucketRequest): Future[BucketInfo]
   /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
   def deleteBucket(request: DeleteBucketRequest): Future[Unit]

@@ -20,6 +20,8 @@ enum S3Action(val name: String):
   case PutBucketAcl extends S3Action("s3:PutBucketAcl")
   case GetObjectAcl extends S3Action("s3:GetObjectAcl")
   case PutObjectAcl extends S3Action("s3:PutObjectAcl")
+  // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
+  // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
   case ListAllMyBuckets extends S3Action("s3:ListAllMyBuckets")
 
