@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import org.scalatest.funsuite.AnyFunSuite
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 
 class MultipartSuite extends AnyFunSuite:
   import ChecksumAlgorithm.*
@@ -39,7 +40,7 @@ class MultipartSuite extends AnyFunSuite:
   private def stored(parts: PartInfo*): Map[Int, PartInfo] = parts.map(p => p.partNumber -> p).toMap
 
   private def request(parts: PartInfo*): CompleteUploadRequest =
-    CompleteUploadRequest("b", "k", "u", parts.map(p => CompletedPart(p.partNumber, p.etag)).toVector)
+    CompleteUploadRequest(Always, "b", "k", "u", parts.map(p => CompletedPart(p.partNumber, p.etag)).toVector)
 
   private def failure[E <: S3Error](r: Either[S3Error, Completion])(using ct: scala.reflect.ClassTag[E]): E =
     r match
@@ -79,9 +80,10 @@ class MultipartSuite extends AnyFunSuite:
 
   test("a part checksum that differs from the stored one is InvalidPart"):
     val p1 = realPart(1, "abc".getBytes(UTF_8), CRC32)
-    val r = CompleteUploadRequest("b", "k", "u", Vector(CompletedPart(1, p1.etag, Some("AAAAAA=="))))
+    val r = CompleteUploadRequest(Always, "b", "k", "u", Vector(CompletedPart(1, p1.etag, Some("AAAAAA=="))))
     failure[S3Error.InvalidPart](complete(upload, stored(p1), r))
-    val same = CompleteUploadRequest("b", "k", "u", Vector(CompletedPart(1, p1.etag, p1.checksum.map(_.base64))))
+    val same = CompleteUploadRequest(Always, "b", "k", "u",
+      Vector(CompletedPart(1, p1.etag, p1.checksum.map(_.base64))))
     assert(complete(upload, stored(p1), same).isRight)
 
   test("every part but the last must be at least 5 MiB"):
@@ -148,8 +150,9 @@ class MultipartSuite extends AnyFunSuite:
 
   test("a completion naming no parts is MalformedXML"):
     val full = upload.copy(checksumAlgorithm = Some(CRC64NVME), checksumType = Some(ChecksumType.FullObject))
-    failure[S3Error.MalformedXML](complete(upload, stored(part(1, 1)), CompleteUploadRequest("b", "k", "u", Vector.empty)))
-    failure[S3Error.MalformedXML](complete(full, Map.empty, CompleteUploadRequest("b", "k", "u", Vector.empty)))
+    failure[S3Error.MalformedXML](complete(upload, stored(part(1, 1)), CompleteUploadRequest(Always, "b", "k", "u",
+      Vector.empty)))
+    failure[S3Error.MalformedXML](complete(full, Map.empty, CompleteUploadRequest(Always, "b", "k", "u", Vector.empty)))
 
   test("a checksum type sent with the completion must be the upload's"):
     val up = upload.copy(checksumAlgorithm = Some(SHA256), checksumType = Some(ChecksumType.Composite))

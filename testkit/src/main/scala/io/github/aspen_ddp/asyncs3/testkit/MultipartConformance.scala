@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.{Future, Promise}
@@ -22,17 +23,17 @@ trait MultipartConformance extends ConformanceSupport:
   protected def upload(bucket: String, key: String, algorithm: Option[ChecksumAlgorithm] = None,
     checksumType: Option[ChecksumType] = None, metadata: ObjectMetadata = ObjectMetadata(),
     owner: AccountId = ObjectOwner): Future[UploadInfo] =
-    backend.createMultipartUpload(CreateUploadRequest(bucket, key, owner, metadata, algorithm, checksumType))
+    backend.createMultipartUpload(CreateUploadRequest(Always, bucket, key, owner, metadata, algorithm, checksumType))
 
   /** Uploads `bytes` (sent as three chunks) as part `n`. */
   protected def part(bucket: String, key: String, uploadId: String, n: Int, bytes: Array[Byte],
     checksum: Option[ChecksumAlgorithm] = None): Future[PartInfo] =
     val third = math.max((bytes.length + 2) / 3, 1)
-    backend.uploadPart(UploadPartRequest(bucket, key, uploadId, n, bytes.length.toLong,
+    backend.uploadPart(UploadPartRequest(Always, bucket, key, uploadId, n, bytes.length.toLong,
       ByteStream(bytes.grouped(third).toSeq*), Future.successful(digestsOf(bytes, checksum))))
 
   protected def completing(bucket: String, key: String, uploadId: String, parts: PartInfo*): CompleteUploadRequest =
-    CompleteUploadRequest(bucket, key, uploadId, parts.map(p => CompletedPart(p.partNumber, p.etag)).toVector)
+    CompleteUploadRequest(Always, bucket, key, uploadId, parts.map(p => CompletedPart(p.partNumber, p.etag)).toVector)
 
   protected def completeUpload(bucket: String, key: String, uploadId: String, parts: PartInfo*): Future[ObjectInfo] =
     backend.completeMultipartUpload(completing(bucket, key, uploadId, parts*))
@@ -44,7 +45,7 @@ trait MultipartConformance extends ConformanceSupport:
       first <- upload(b, "k", Some(ChecksumAlgorithm.CRC32), Some(ChecksumType.FullObject), meta, Me)
       second <- upload(b, "k")
       _ <- failure[S3Error.NoSuchBucket](backend.createMultipartUpload(
-        CreateUploadRequest(uniqueBucket(), "k", ObjectOwner)))
+        CreateUploadRequest(Always, uniqueBucket(), "k", ObjectOwner)))
     yield
       assert(first.uploadId != second.uploadId && first.uploadId < second.uploadId)
       assert(first.key == "k" && first.owner == Me && first.metadata == meta)
@@ -61,9 +62,9 @@ trait MultipartConformance extends ConformanceSupport:
       p1 <- part(b, "k", u.uploadId, 1, d1)
       p2 <- part(b, "k", u.uploadId, 2, d2)
       info <- completeUpload(b, "k", u.uploadId, p1, p2, p3)
-      data <- backend.getObject(GetObjectRequest(b, "k"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k"))
       read <- bodyOf(data)
-      _ <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 4, 1,
+      _ <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(Always, b, "k", u.uploadId, 4, 1,
         ByteStream(bytes("x")), Future.successful(digestsOf(bytes("x"))))))
     yield
       assert(info.etag == Multipart.etag(Seq(p1.etag, p2.etag, p3.etag)).get)
@@ -76,7 +77,7 @@ trait MultipartConformance extends ConformanceSupport:
       b <- newBucket()
       u <- upload(b, "k", Some(ChecksumAlgorithm.SHA256))
       _ <- part(b, "k", u.uploadId, 1, bytes("one"), Some(ChecksumAlgorithm.SHA256))
-      listed <- backend.listParts(ListPartsRequest(b, "k", u.uploadId, maxParts = 0))
+      listed <- backend.listParts(ListPartsRequest(Always, b, "k", u.uploadId, maxParts = 0))
     yield assert(listed == ListPartsResult(u, Vector.empty, truncated = false))
 
   conformance("a re-sent part replaces the earlier one"):
@@ -137,11 +138,11 @@ trait MultipartConformance extends ConformanceSupport:
       _ <- oneAfterAnother(Seq(s"missing-${randomHex()}", other.uploadId)): id =>
         val body = RecordingStream(bytes("x"))
         for
-          e <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", id, 1, 1, body,
+          e <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(Always, b, "k", id, 1, 1, body,
             Future.successful(digestsOf(bytes("x"))))))
-          _ <- failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(CompleteUploadRequest(b, "k", id,
+          _ <- failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(CompleteUploadRequest(Always, b, "k", id,
             Vector(CompletedPart(1, "0" * 32)))))
-          _ <- failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(b, "k", id)))
+          _ <- failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(Always, b, "k", id)))
         yield
           assert(e.uploadId == id)
           assert(body.cancelled && body.reads == 0)
@@ -152,12 +153,12 @@ trait MultipartConformance extends ConformanceSupport:
       b <- newBucket()
       u <- upload(b, "k")
       p1 <- part(b, "k", u.uploadId, 1, bytes("a"))
-      _ <- backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId))
+      _ <- backend.abortMultipartUpload(AbortUploadRequest(Always, b, "k", u.uploadId))
       _ <- failure[S3Error.NoSuchUpload](backend.completeMultipartUpload(completing(b, "k", u.uploadId, p1)))
-      _ <- failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId)))
-      _ <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 1,
+      _ <- failure[S3Error.NoSuchUpload](backend.abortMultipartUpload(AbortUploadRequest(Always, b, "k", u.uploadId)))
+      _ <- failure[S3Error.NoSuchUpload](backend.uploadPart(UploadPartRequest(Always, b, "k", u.uploadId, 1, 1,
         ByteStream(bytes("a")), Future.successful(digestsOf(bytes("a"))))))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
     yield succeed
 
   /** A 2-byte body whose second byte arrives when `release` completes; `started` completes at the first read. */
@@ -184,16 +185,17 @@ trait MultipartConformance extends ConformanceSupport:
         b <- newBucket()
         u <- upload(b, "k")
         other <- part(b, "k", u.uploadId, 1, bytes("done"))
-        pending = backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 2, 2, body,
+        pending = backend.uploadPart(UploadPartRequest(Always, b, "k", u.uploadId, 2, 2, body,
           Future.successful(digestsOf(held))))
         _ <- body.started // the backend is reading the part
         finished <-
-          if ending == "abort" then backend.abortMultipartUpload(AbortUploadRequest(b, "k", u.uploadId)).map(_ => None)
+          if ending == "abort" then backend.abortMultipartUpload(AbortUploadRequest(Always, b, "k", u.uploadId))
+            .map(_ => None)
           else completeUpload(b, "k", u.uploadId, other).map(Some(_))
         _ = release.success(())
         _ <- failure[S3Error.NoSuchUpload](pending)
         read <- finished.fold(Future.successful(None))(_ =>
-          backend.getObject(GetObjectRequest(b, "k")).flatMap(d => bodyOf(d).map(bs => Some(d.info -> bs))))
+          backend.getObject(GetObjectRequest(Always, b, "k")).flatMap(d => bodyOf(d).map(bs => Some(d.info -> bs))))
       yield finished.foreach: info =>
         val (stored, bs) = read.get
         assert(stored == info && bs.sameElements(bytes("done")), ending)
@@ -204,10 +206,10 @@ trait MultipartConformance extends ConformanceSupport:
     for
       b <- newBucket()
       u <- upload(b, "k")
-      _ <- failure[S3Error.BadDigest](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 3, ByteStream(abc),
-        Future.failed(S3Error.BadDigest()))))
-      _ <- failure[S3Error.InvalidPart](backend.completeMultipartUpload(CompleteUploadRequest(b, "k", u.uploadId,
-        Vector(CompletedPart(1, digestsOf(abc).md5Hex)))))
+      _ <- failure[S3Error.BadDigest](backend.uploadPart(UploadPartRequest(Always, b, "k", u.uploadId, 1, 3,
+        ByteStream(abc), Future.failed(S3Error.BadDigest()))))
+      _ <- failure[S3Error.InvalidPart](backend.completeMultipartUpload(CompleteUploadRequest(Always, b, "k",
+        u.uploadId, Vector(CompletedPart(1, digestsOf(abc).md5Hex)))))
     yield succeed
 
   conformance("a part must carry the upload's checksum"):
@@ -215,7 +217,7 @@ trait MultipartConformance extends ConformanceSupport:
     for
       b <- newBucket()
       u <- upload(b, "k", Some(ChecksumAlgorithm.CRC32))
-      _ <- failure[S3Error.InvalidRequest](backend.uploadPart(UploadPartRequest(b, "k", u.uploadId, 1, 3,
+      _ <- failure[S3Error.InvalidRequest](backend.uploadPart(UploadPartRequest(Always, b, "k", u.uploadId, 1, 3,
         ByteStream(abc), Future.successful(digestsOf(abc)))))
       p1 <- part(b, "k", u.uploadId, 1, abc, Some(ChecksumAlgorithm.CRC32))
       info <- completeUpload(b, "k", u.uploadId, p1)
@@ -228,8 +230,8 @@ trait MultipartConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- upload(b, "k")
-      _ <- backend.deleteBucket(DeleteBucketRequest(b))
-      _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(b)))
+      _ <- backend.deleteBucket(DeleteBucketRequest(Always, b))
+      _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(Always, b)))
     yield succeed
 
   conformance("a completion with If-None-Match: * over an object fails PreconditionFailed " +
@@ -242,9 +244,9 @@ trait MultipartConformance extends ConformanceSupport:
       request = completing(b, "k", u.uploadId, p)
       _ <- failure[S3Error.PreconditionFailed](
         backend.completeMultipartUpload(request.copy(precondition = Some(WritePrecondition.IfNoneMatch))))
-      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "k"))
       kept <- readObject(b, "k")
-      parts <- backend.listParts(ListPartsRequest(b, "k", u.uploadId))
+      parts <- backend.listParts(ListPartsRequest(Always, b, "k", u.uploadId))
       _ <- backend.completeMultipartUpload(request)
       completed <- readObject(b, "k")
     yield
@@ -269,11 +271,11 @@ trait MultipartConformance extends ConformanceSupport:
       info <- backend.completeMultipartUpload(right)
       replaced <- readObject(b, "k")
       // A refused upload is still there: it lists its part, and completes once the condition holds.
-      mismatched <- backend.listParts(ListPartsRequest(b, "k", wrong.uploadId))
+      mismatched <- backend.listParts(ListPartsRequest(Always, b, "k", wrong.uploadId))
       _ <- backend.completeMultipartUpload(wrong.copy(precondition = Some(WritePrecondition.IfMatch(info.etag))))
       missing <- matching(b, "none", "*")
       _ <- failure[S3Error.NoSuchKey](backend.completeMultipartUpload(missing))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "none")))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "none")))
       _ <- backend.completeMultipartUpload(missing.copy(precondition = None))
       created <- content(b, "none")
     yield
@@ -309,11 +311,11 @@ trait MultipartConformance extends ConformanceSupport:
 
   private def listedParts(bucket: String, key: String, uploadId: String, afterPart: Option[Int] = None,
     maxParts: Int = 1000): Future[ListPartsResult] =
-    backend.listParts(ListPartsRequest(bucket, key, uploadId, afterPart, maxParts))
+    backend.listParts(ListPartsRequest(Always, bucket, key, uploadId, afterPart, maxParts))
 
   private def listedUploads(bucket: String, prefix: String = "", delimiter: Option[String] = None,
     afterKey: Option[String] = None, afterUploadId: Option[String] = None, max: Int = 1000): Future[ListUploadsResult] =
-    backend.listMultipartUploads(ListUploadsRequest(bucket, prefix, delimiter, afterKey, afterUploadId, max))
+    backend.listMultipartUploads(ListUploadsRequest(Always, bucket, prefix, delimiter, afterKey, afterUploadId, max))
 
   conformance("listParts lists parts in number order with their info"):
     for
@@ -341,8 +343,8 @@ trait MultipartConformance extends ConformanceSupport:
   conformance("listParts of a missing upload is NoSuchUpload"):
     for
       b <- newBucket()
-      _ <- failure[S3Error.NoSuchUpload](backend.listParts(ListPartsRequest(b, "k", s"missing-${randomHex()}")))
-      _ <- failure[S3Error.NoSuchBucket](backend.listParts(ListPartsRequest(uniqueBucket(), "k", "u")))
+      _ <- failure[S3Error.NoSuchUpload](backend.listParts(ListPartsRequest(Always, b, "k", s"missing-${randomHex()}")))
+      _ <- failure[S3Error.NoSuchBucket](backend.listParts(ListPartsRequest(Always, uniqueBucket(), "k", "u")))
     yield succeed
 
   conformance("listMultipartUploads lists by key, then by creation"):
@@ -356,9 +358,9 @@ trait MultipartConformance extends ConformanceSupport:
       p <- part(b, "done", done.uploadId, 1, bytes("x"))
       _ <- completeUpload(b, "done", done.uploadId, p)
       aborted <- upload(b, "gone")
-      _ <- backend.abortMultipartUpload(AbortUploadRequest(b, "gone", aborted.uploadId))
+      _ <- backend.abortMultipartUpload(AbortUploadRequest(Always, b, "gone", aborted.uploadId))
       r <- listedUploads(b)
-      _ <- failure[S3Error.NoSuchBucket](backend.listMultipartUploads(ListUploadsRequest(uniqueBucket())))
+      _ <- failure[S3Error.NoSuchBucket](backend.listMultipartUploads(ListUploadsRequest(Always, uniqueBucket())))
     yield assert(r.uploads == Vector(a, b1, b2, cd) && r.commonPrefixes.isEmpty && !r.truncated)
 
   conformance("prefix and delimiter group uploads like keys"):
@@ -395,7 +397,7 @@ trait MultipartConformance extends ConformanceSupport:
 
   private def getPart(bucket: String, key: String, n: Int,
     select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None)): Future[ObjectData] =
-    backend.getObject(GetObjectRequest(bucket, key, select, partNumber = Some(n)))
+    backend.getObject(GetObjectRequest(Always, bucket, key, select, partNumber = Some(n)))
 
   conformance("getObject with a partNumber serves that part of a multipart object"):
     val first = mib(5, 1)

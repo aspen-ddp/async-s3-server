@@ -43,8 +43,10 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           Some("allow-unordered" -> v)))
       case _ => Right(())
 
-  private def fetch(request: S3Request, c: Common, after: Option[String]): Future[ListObjectsResult] =
-    backend.listObjects(ListObjectsRequest(bucketName(request), c.prefix, c.delimiter, after, c.maxKeys))
+  private def fetch(request: S3Request, context: RequestContext, c: Common, after: Option[String])
+    : Future[ListObjectsResult] =
+    backend.listObjects(ListObjectsRequest(Authorization.ofRequest(request, context, S3Action.ListBucket),
+      bucketName(request), c.prefix, c.delimiter, after, c.maxKeys))
 
   def listObjects(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val q = request.query
@@ -52,7 +54,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(c) =>
         val marker = q.get("marker").getOrElse("")
-        fetch(request, c, Some(marker).filter(_.nonEmpty)).map: r =>
+        fetch(request, context, c, Some(marker).filter(_.nonEmpty)).map: r =>
           val w = Writer(c.urlEncoded)
           w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Name", bucketName(request))
@@ -80,7 +82,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     parsed match
       case Left(error) => Future.failed(error)
       case Right((c, after)) =>
-        fetch(request, c, after).map: r =>
+        fetch(request, context, c, after).map: r =>
           val w = Writer(c.urlEncoded)
           w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Name", bucketName(request))
@@ -163,10 +165,10 @@ object ListOperations:
 
   /** An `XmlWriter` whose `encoded` fields are percent-encoded (`/` kept) when the listing asked for it. */
   private[s3] final class Writer(urlEncoded: Boolean):
-    private val w = XmlWriter()
-    def open(name: String, attrs: (String, String)*): Writer = { w.open(name, attrs*); this }
-    def close(): Writer = { w.close(); this }
-    def leaf(name: String, text: String): Writer = { w.leaf(name, text); this }
+    private[s3] val xml = XmlWriter()
+    def open(name: String, attrs: (String, String)*): Writer = { xml.open(name, attrs*); this }
+    def close(): Writer = { xml.close(); this }
+    def leaf(name: String, text: String): Writer = { xml.leaf(name, text); this }
     def encoded(name: String, text: String): Writer =
       leaf(name, if urlEncoded then SigV4.uriEncode(text.getBytes(UTF_8), encodeSlash = false) else text)
-    def toBytes: Array[Byte] = w.toBytes
+    def toBytes: Array[Byte] = xml.toBytes

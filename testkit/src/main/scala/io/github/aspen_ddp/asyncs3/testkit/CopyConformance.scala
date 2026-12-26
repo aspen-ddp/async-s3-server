@@ -4,6 +4,7 @@ import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.time.Instant
 import org.scalatest.Assertion
 import scala.concurrent.Future
@@ -54,40 +55,41 @@ trait CopyConformance extends MultipartConformance:
         u <- upload(bucket, key, kind.checksum, kind.checksumType, Original, ObjectOwner)
         sent <- oneAfterAnother(parts.zipWithIndex)((p, i) => part(bucket, key, u.uploadId, i + 1, p, kind.checksum))
         // The core sends the checksums the parts were uploaded with.
-        done <- backend.completeMultipartUpload(CompleteUploadRequest(bucket, key, u.uploadId,
+        done <- backend.completeMultipartUpload(CompleteUploadRequest(Always, bucket, key, u.uploadId,
           sent.map(p => CompletedPart(p.partNumber, p.etag, p.checksum.map(_.base64)))))
       yield done
 
   private def copying(from: (String, String), to: (String, String), metadata: Option[ObjectMetadata] = None,
     owner: AccountId = Copier, selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
     precondition: Option[WritePrecondition] = None): Future[ObjectInfo] =
-    backend.copyObject(CopyObjectRequest(to._1, to._2, CopySource(from._1, from._2), owner, metadata, selectSource,
-      precondition))
+    backend.copyObject(CopyObjectRequest(Always, Always, to._1, to._2, CopySource(from._1, from._2), owner, metadata,
+      selectSource, precondition))
 
   /** Puts objects in `scratch` until one is later than `time`, by the backend's own clock. */
   private def later(scratch: String, time: Instant): Future[Unit] =
     putBytes(scratch, "clock", bytes("t")).flatMap: info =>
       if info.lastModified.isAfter(time) then Future.unit else later(scratch, time)
 
-  private def head(at: (String, String)): Future[ObjectInfo] = backend.headObject(HeadObjectRequest(at._1, at._2))
+  private def head(at: (String, String)): Future[ObjectInfo] =
+    backend.headObject(HeadObjectRequest(Always, at._1, at._2))
 
   private def gone(at: (String, String)): Future[Assertion] =
     failure[S3Error.NoSuchKey](head(at)).map(_ => succeed)
 
   private def delete(at: (String, String)): Future[DeleteResult] =
-    backend.deleteObject(DeleteObjectRequest(at._1, at._2))
+    backend.deleteObject(DeleteObjectRequest(Always, at._1, at._2))
 
   /** The object `at` reads as `info` and `kind`'s bytes: whole, over a range in its middle, and part by part. */
   private def holds(at: (String, String), info: ObjectInfo, kind: Kind): Future[Assertion] =
     val parts = kind.parts()
     val all = Array.concat(parts*)
     def read(range: Option[ByteRange] = None, partNumber: Option[Int] = None): Future[(ObjectData, Array[Byte])] =
-      backend.getObject(GetObjectRequest(at._1, at._2, _ => Right(range), partNumber = partNumber))
+      backend.getObject(GetObjectRequest(Always, at._1, at._2, _ => Right(range), partNumber = partNumber))
         .flatMap(data => bodyOf(data).map(data -> _))
     def whole: Future[Assertion] =
       for
         headed <- head(at)
-        listed <- backend.listObjects(ListObjectsRequest(at._1, prefix = at._2))
+        listed <- backend.listObjects(ListObjectsRequest(Always, at._1, prefix = at._2))
         (data, got) <- read()
       yield
         assert(headed == info && data.info == info)
@@ -310,9 +312,9 @@ trait CopyConformance extends MultipartConformance:
       source <- make(kind, a, "src")
       copy <- copying(a -> "src", b -> "copy")
       _ <- delete(a -> "src")
-      _ <- backend.deleteBucket(DeleteBucketRequest(a))
+      _ <- backend.deleteBucket(DeleteBucketRequest(Always, a))
       _ <- settle()
-      _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(a)))
+      _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(Always, a)))
       _ <- holds(b -> "copy", copy, kind)
     yield assert(copy == source.copy(key = "copy", owner = Copier, lastModified = copy.lastModified))
 
@@ -353,7 +355,7 @@ trait CopyConformance extends MultipartConformance:
         for
           _ <- putBytes(a, "src", varied(size, 1))
           e <- failure[S3Error.NoSuchBucket](copying(a -> "src", missing -> "dst"))
-          _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(missing)))
+          _ <- failure[S3Error.NoSuchBucket](backend.headBucket(HeadBucketRequest(Always, missing)))
         yield assert(e.bucket == missing)
     yield succeed
 

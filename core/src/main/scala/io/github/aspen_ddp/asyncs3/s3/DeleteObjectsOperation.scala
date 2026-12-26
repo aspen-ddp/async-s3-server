@@ -2,8 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{DeleteCondition, DeleteObjectsRequest, DeleteResult, HeadBucketRequest,
-  ObjectIdentifier, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, DeleteCondition, DeleteObjectsRequest, DeleteResult,
+  HeadBucketRequest, ObjectIdentifier, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.{ExecutionContext, Future}
@@ -18,9 +18,12 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
     val bucket = request.resource match
       case Resource.Bucket(name) => name
       case other => throw IllegalArgumentException(s"not a bucket: $other")
+    def authorize(key: String): Authorize = Authorization.authorize(context.account, S3Action.DeleteObject, bucket,
+      Some(key), Authorization.expectedOwner(request))
     for
       // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
-      _ <- backend.headBucket(HeadBucketRequest(bucket))
+      // The requester's rights are judged by key, with the deletion.
+      _ <- backend.headBucket(HeadBucketRequest(Authorization.ofExpectedOwner(request), bucket))
       _ <- if hasIntegrityHeader(request) then Future.unit else Future.failed(MissingDigest)
       // A body declared too long is refused before any of it is read.
       _ <- if context.contentLength.exists(_ > MaxDeleteBytes) then Future.failed(S3Error.MalformedXML())
@@ -31,7 +34,7 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
       (quiet, entries) <- parse(body).fold(Future.failed, Future.successful)
       checked = entries.map(identify)
       sent = checked.collect { case Right(id) => id }
-      results <- backend.deleteObjects(DeleteObjectsRequest(bucket, sent))
+      results <- backend.deleteObjects(DeleteObjectsRequest(authorize, bucket, sent))
       _ <- if results.map(_._1) == sent then Future.unit
         else Future.failed(IllegalStateException(
           s"backend deleteObjects broke its contract: ${sent.size} identifiers sent, ${results.size} results " +

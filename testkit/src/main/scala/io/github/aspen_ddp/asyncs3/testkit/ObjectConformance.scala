@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.temporal.ChronoUnit
@@ -20,8 +21,9 @@ trait ObjectConformance extends ConformanceSupport:
   /** Each key in `present` is there, each in `absent` is `NoSuchKey`. */
   private def keysAre(bucket: String, present: Seq[String], absent: Seq[String]): Future[Unit] =
     for
-      _ <- oneAfterAnother(present)(k => backend.headObject(HeadObjectRequest(bucket, k)))
-      _ <- oneAfterAnother(absent)(k => failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(bucket, k))))
+      _ <- oneAfterAnother(present)(k => backend.headObject(HeadObjectRequest(Always, bucket, k)))
+      _ <- oneAfterAnother(absent)(k =>
+        failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, bucket, k))))
     yield ()
 
   private val x = "x".getBytes(UTF_8)
@@ -33,8 +35,8 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       info <- putBytes(b, "dir/k", bytes, meta, owner = author, checksum = Some(ChecksumAlgorithm.CRC32))
-      head <- backend.headObject(HeadObjectRequest(b, "dir/k"))
-      data <- backend.getObject(GetObjectRequest(b, "dir/k"))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "dir/k"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "dir/k"))
       read <- bodyOf(data)
     yield
       assert(info.key == "dir/k" && info.size == bytes.length && info.owner == author && info.metadata == meta)
@@ -50,7 +52,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       info <- putBytes(b, "empty", Array.emptyByteArray)
-      data <- backend.getObject(GetObjectRequest(b, "empty"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "empty"))
       read <- bodyOf(data)
     yield assert(info.size == 0 && info.etag == "d41d8cd98f00b204e9800998ecf8427e" && read.isEmpty)
 
@@ -59,7 +61,7 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       _ <- putBytes(b, "k", "old".getBytes(UTF_8), ObjectMetadata(user = Vector("m" -> "1")))
       info <- putBytes(b, "k", "newer".getBytes(UTF_8))
-      data <- backend.getObject(GetObjectRequest(b, "k"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k"))
       read <- bodyOf(data)
     yield
       assert(info.metadata == ObjectMetadata() && info.size == 5)
@@ -69,10 +71,10 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "k", "0123456789".getBytes(UTF_8))
-      data <- backend.getObject(GetObjectRequest(b, "k", _ => Right(Some(ByteRange(2, 7)))))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k", _ => Right(Some(ByteRange(2, 7)))))
       read <- bodyOf(data)
       e <- failure[S3Error.PreconditionFailed](
-        backend.getObject(GetObjectRequest(b, "k", _ => Left(S3Error.PreconditionFailed("If-Match")))))
+        backend.getObject(GetObjectRequest(Always, b, "k", _ => Left(S3Error.PreconditionFailed("If-Match")))))
     yield
       assert(data.range.contains(ByteRange(2, 7)))
       assert(new String(read, UTF_8) == "234567")
@@ -83,7 +85,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       info <- putBytes(b, "k", "abc".getBytes(UTF_8))
-      data <- backend.getObject(GetObjectRequest(b, "k", i => { seen = Some(i); Right(None) }))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k", i => { seen = Some(i); Right(None) }))
     yield
       data.body.cancel()
       assert(seen.contains(info))
@@ -93,12 +95,12 @@ trait ObjectConformance extends ConformanceSupport:
     val body = ByteStream(x)
     for
       b <- newBucket()
-      e1 <- failure[S3Error.NoSuchKey](backend.getObject(GetObjectRequest(b, "nope")))
-      e2 <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "nope")))
-      _ <- failure[S3Error.NoSuchBucket](backend.getObject(GetObjectRequest(missing, "k")))
-      _ <- failure[S3Error.NoSuchBucket](backend.headObject(HeadObjectRequest(missing, "k")))
-      _ <- failure[S3Error.NoSuchBucket](backend.deleteObject(DeleteObjectRequest(missing, "k")))
-      _ <- failure[S3Error.NoSuchBucket](backend.putObject(PutObjectRequest(missing, "k", 1, body,
+      e1 <- failure[S3Error.NoSuchKey](backend.getObject(GetObjectRequest(Always, b, "nope")))
+      e2 <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "nope")))
+      _ <- failure[S3Error.NoSuchBucket](backend.getObject(GetObjectRequest(Always, missing, "k")))
+      _ <- failure[S3Error.NoSuchBucket](backend.headObject(HeadObjectRequest(Always, missing, "k")))
+      _ <- failure[S3Error.NoSuchBucket](backend.deleteObject(DeleteObjectRequest(Always, missing, "k")))
+      _ <- failure[S3Error.NoSuchBucket](backend.putObject(PutObjectRequest(Always, missing, "k", 1, body,
         Future.successful(digestsOf(x)), ObjectOwner)))
       read <- body.read().transform(r => Success(r))
     yield
@@ -112,11 +114,11 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       old <- putBytes(b, "k", "old".getBytes(UTF_8))
       _ <- failure[S3Error.BadDigest](backend.putObject(
-        PutObjectRequest(b, "k", 4, ByteStream(bytes), bad, ObjectOwner)))
-      head <- backend.headObject(HeadObjectRequest(b, "k"))
+        PutObjectRequest(Always, b, "k", 4, ByteStream(bytes), bad, ObjectOwner)))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "k"))
       _ <- failure[S3Error.BadDigest](backend.putObject(
-        PutObjectRequest(b, "k2", 4, ByteStream(bytes), bad, ObjectOwner)))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k2")))
+        PutObjectRequest(Always, b, "k2", 4, ByteStream(bytes), bad, ObjectOwner)))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k2")))
     yield assert(head == old)
 
   conformance("a PUT whose body fails commits nothing"):
@@ -125,8 +127,9 @@ trait ObjectConformance extends ConformanceSupport:
       def cancel() = ()
     for
       b <- newBucket()
-      put <- backend.putObject(PutObjectRequest(b, "k", 4, broken, Future.never, ObjectOwner)).transform(Success(_))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      put <- backend.putObject(PutObjectRequest(Always, b, "k", 4, broken, Future.never, ObjectOwner))
+        .transform(Success(_))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
     yield assert(put.isFailure)
 
   conformance("a GET already answered streams its own version, whatever happens to the key after"):
@@ -134,9 +137,9 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "k", first)
-      data <- backend.getObject(GetObjectRequest(b, "k"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k"))
       _ <- putBytes(b, "k", Array.fill[Byte](5)(2))
-      _ <- backend.deleteObject(DeleteObjectRequest(b, "k"))
+      _ <- backend.deleteObject(DeleteObjectRequest(Always, b, "k"))
       read <- bodyOf(data)
     yield assert(read.sameElements(first))
 
@@ -144,9 +147,9 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "k", x)
-      first <- backend.deleteObject(DeleteObjectRequest(b, "k"))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
-      again <- backend.deleteObject(DeleteObjectRequest(b, "k"))
+      first <- backend.deleteObject(DeleteObjectRequest(Always, b, "k"))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
+      again <- backend.deleteObject(DeleteObjectRequest(Always, b, "k"))
     yield assert(first == DeleteResult() && again == DeleteResult())
 
   conformance("deleteObjects removes the listed keys and answers one result per identifier, in order"):
@@ -154,7 +157,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- oneAfterAnother(Seq("a", "b", "c"))(putBytes(b, _, x))
-      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      results <- backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids))
       _ <- keysAre(b, present = Seq("b"), absent = Seq("a", "c"))
     yield assert(results == ids.map(_ -> Right(DeleteResult())))
 
@@ -163,26 +166,27 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "a", x)
-      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      results <- backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids))
       _ <- keysAre(b, present = Seq.empty, absent = Seq("a"))
     yield assert(results == ids.map(_ -> Right(DeleteResult())))
 
   conformance("deleteObjects of no identifiers answers nothing; of a missing bucket fails NoSuchBucket"):
     for
       b <- newBucket()
-      results <- backend.deleteObjects(DeleteObjectsRequest(b, Vector.empty))
-      _ <- failure[S3Error.NoSuchBucket](backend.deleteObjects(DeleteObjectsRequest(uniqueBucket(), Vector.empty)))
+      results <- backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, Vector.empty))
       _ <- failure[S3Error.NoSuchBucket](
-        backend.deleteObjects(DeleteObjectsRequest(uniqueBucket(), Vector(ObjectIdentifier("a")))))
+        backend.deleteObjects(DeleteObjectsRequest(_ => Always, uniqueBucket(), Vector.empty)))
+      _ <- failure[S3Error.NoSuchBucket](
+        backend.deleteObjects(DeleteObjectsRequest(_ => Always, uniqueBucket(), Vector(ObjectIdentifier("a")))))
     yield assert(results.isEmpty)
 
   conformance("deleteBucket of a bucket holding an object fails BucketNotEmpty"):
     for
       b <- newBucket()
       _ <- putBytes(b, "k", x)
-      e <- failure[S3Error.BucketNotEmpty](backend.deleteBucket(DeleteBucketRequest(b)))
-      _ <- backend.deleteObject(DeleteObjectRequest(b, "k"))
-      _ <- backend.deleteBucket(DeleteBucketRequest(b))
+      e <- failure[S3Error.BucketNotEmpty](backend.deleteBucket(DeleteBucketRequest(Always, b)))
+      _ <- backend.deleteObject(DeleteObjectRequest(Always, b, "k"))
+      _ <- backend.deleteBucket(DeleteBucketRequest(Always, b))
     yield assert(e.bucket == b)
 
   // Conditional writes and deletes.
@@ -193,7 +197,7 @@ trait ObjectConformance extends ConformanceSupport:
       info <- conditional(b, "k", bytes("first"), WritePrecondition.IfNoneMatch)
       _ <- failure[S3Error.PreconditionFailed](
         conditional(b, "k", bytes("second"), WritePrecondition.IfNoneMatch))
-      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "k"))
       stored <- content(b, "k")
     yield assert(head == info && stored == "first")
 
@@ -204,7 +208,7 @@ trait ObjectConformance extends ConformanceSupport:
       second <- conditional(b, "k", bytes("second"), WritePrecondition.IfMatch(first.etag))
       _ <- failure[S3Error.PreconditionFailed](
         conditional(b, "k", bytes("stale"), WritePrecondition.IfMatch(first.etag)))
-      head <- backend.headObject(HeadObjectRequest(b, "k"))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "k"))
       kept <- content(b, "k")
       _ <- conditional(b, "k", bytes("any"), WritePrecondition.IfMatch("*"))
       replaced <- content(b, "k")
@@ -216,12 +220,12 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       _ <- oneAfterAnother(Seq("*", "0" * 32)): tag =>
         failure[S3Error.NoSuchKey](conditional(b, "k", x, WritePrecondition.IfMatch(tag)))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
       info <- putBytes(b, "k", x)
-      _ <- backend.deleteObject(DeleteObjectRequest(b, "k"))
+      _ <- backend.deleteObject(DeleteObjectRequest(Always, b, "k"))
       _ <- oneAfterAnother(Seq("*", info.etag)): tag =>
         failure[S3Error.NoSuchKey](conditional(b, "k", x, WritePrecondition.IfMatch(tag)))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
       _ <- conditional(b, "k", bytes("again"), WritePrecondition.IfNoneMatch)
       stored <- content(b, "k")
     yield assert(stored == "again")
@@ -231,7 +235,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "k", bytes("old"))
-      _ <- failure[S3Error.PreconditionFailed](backend.putObject(PutObjectRequest(b, "k", 1, body, Future.never,
+      _ <- failure[S3Error.PreconditionFailed](backend.putObject(PutObjectRequest(Always, b, "k", 1, body, Future.never,
         ObjectOwner, precondition = Some(WritePrecondition.IfNoneMatch))))
       stored <- content(b, "k")
     yield assert(body.reads == 0 && body.cancelled && stored == "old")
@@ -267,8 +271,8 @@ trait ObjectConformance extends ConformanceSupport:
         if chunk.isEmpty then ended.trySuccess(())
         chunk
       def cancel(): Unit = inner.cancel()
-    val put = backend.putObject(PutObjectRequest(bucket, key, data.length.toLong, body, digests.future, ObjectOwner,
-      precondition = Some(precondition)))
+    val put = backend.putObject(PutObjectRequest(Always, bucket, key, data.length.toLong, body, digests.future,
+      ObjectOwner, precondition = Some(precondition)))
     // Not the PUT's own error as it is: the caller expects that of the commit, and would take it for one.
     put.onComplete: result =>
       ended.tryFailure(RuntimeException(s"the PUT ended before its body was read: $result", result.failed.getOrElse(null)))
@@ -307,17 +311,17 @@ trait ObjectConformance extends ConformanceSupport:
           DeleteCondition(lastModified = Some(seconds(i))))),
         "size" -> (i => (Some(DeleteCondition(size = Some(i.size + 1))), DeleteCondition(size = Some(i.size)))))
     def delete(b: String, key: String, condition: DeleteCondition) =
-      backend.deleteObject(DeleteObjectRequest(b, key, condition = Some(condition)))
+      backend.deleteObject(DeleteObjectRequest(Always, b, key, condition = Some(condition)))
     newBucket().flatMap: b =>
       oneAfterAnother(conditions): (key, of) =>
         for
           _ <- putBytes(b, key, bytes("body"))
-          info <- backend.headObject(HeadObjectRequest(b, key))
+          info <- backend.headObject(HeadObjectRequest(Always, b, key))
           (no, yes) = of(info)
           _ <- oneAfterAnother(no.toSeq)(c => failure[S3Error.PreconditionFailed](delete(b, key, c)))
           kept <- content(b, key)
           result <- delete(b, key, yes)
-          _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, key)))
+          _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, key)))
         yield assert(kept == "body" && result == DeleteResult(), key)
       .map(_ => succeed)
 
@@ -325,8 +329,9 @@ trait ObjectConformance extends ConformanceSupport:
     val condition = DeleteCondition(Some("0" * 32), Some(java.time.Instant.EPOCH), Some(99))
     for
       b <- newBucket()
-      result <- backend.deleteObject(DeleteObjectRequest(b, "missing", condition = Some(condition)))
-      any <- backend.deleteObject(DeleteObjectRequest(b, "missing", condition = Some(DeleteCondition(Some("*")))))
+      result <- backend.deleteObject(DeleteObjectRequest(Always, b, "missing", condition = Some(condition)))
+      any <- backend.deleteObject(DeleteObjectRequest(Always, b, "missing",
+        condition = Some(DeleteCondition(Some("*")))))
     yield assert(result == DeleteResult() && any == DeleteResult())
 
   conformance("deleteObjects judges each identifier's own condition"):
@@ -338,7 +343,7 @@ trait ObjectConformance extends ConformanceSupport:
       ids = Vector(ObjectIdentifier("a", condition = Some(DeleteCondition(Some(a.etag)))),
         ObjectIdentifier("b", condition = wrong), ObjectIdentifier("c"),
         ObjectIdentifier("missing", condition = wrong))
-      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      results <- backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids))
       _ <- keysAre(b, present = Seq("b"), absent = Seq("a", "c", "missing"))
       kept <- content(b, "b")
     yield
@@ -353,7 +358,7 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "a", x)
-      results <- backend.deleteObjects(DeleteObjectsRequest(b, ids))
+      results <- backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids))
       _ <- keysAre(b, present = Seq.empty, absent = Seq("a"))
     yield
       assert(results.map(_._1) == ids)
@@ -369,9 +374,9 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- oneAfterAnother(Seq[() => Future[?]](
-        () => backend.getObject(GetObjectRequest(b, "k", versionId = Some("v"))),
-        () => backend.headObject(HeadObjectRequest(b, "k", versionId = Some("v"))),
-        () => backend.deleteObject(DeleteObjectRequest(b, "k", versionId = Some("v")))))(f =>
+        () => backend.getObject(GetObjectRequest(Always, b, "k", versionId = Some("v"))),
+        () => backend.headObject(HeadObjectRequest(Always, b, "k", versionId = Some("v"))),
+        () => backend.deleteObject(DeleteObjectRequest(Always, b, "k", versionId = Some("v")))))(f =>
         failure[S3Error.NotImplemented](f()))
     yield succeed
 
@@ -380,17 +385,17 @@ trait ObjectConformance extends ConformanceSupport:
     for
       b <- newBucket()
       _ <- putBytes(b, "a", Array.emptyByteArray)
-      _ <- failure[S3Error.NotImplemented](backend.deleteObjects(DeleteObjectsRequest(b, ids)))
-      head <- backend.headObject(HeadObjectRequest(b, "a"))
+      _ <- failure[S3Error.NotImplemented](backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids)))
+      head <- backend.headObject(HeadObjectRequest(Always, b, "a"))
     yield assert(head.key == "a")
 
   conformance("a PUT whose digests disagree with its length is IncompleteBody"):
     val digests = BodyDigests(3, new Array[Byte](16), None)
     for
       b <- newBucket()
-      _ <- failure[S3Error.IncompleteBody](backend.putObject(PutObjectRequest(b, "k", 4,
+      _ <- failure[S3Error.IncompleteBody](backend.putObject(PutObjectRequest(Always, b, "k", 4,
         ByteStream("abc".getBytes(UTF_8)), Future.successful(digests), ObjectOwner)))
-      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(b, "k")))
+      _ <- failure[S3Error.NoSuchKey](backend.headObject(HeadObjectRequest(Always, b, "k")))
     yield succeed
 
   conformance("served buffers are read-only, so a reader cannot change the stored object"):
@@ -399,13 +404,13 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       // The body hands over the caller's own array: changing it after the PUT must not change the object.
       _ <- backend.putObject(
-        PutObjectRequest(b, "k", 3, ByteStream(bytes), Future.successful(digestsOf(bytes)), ObjectOwner))
+        PutObjectRequest(Always, b, "k", 3, ByteStream(bytes), Future.successful(digestsOf(bytes)), ObjectOwner))
       _ = bytes(0) = 'z'.toByte
-      data <- backend.getObject(GetObjectRequest(b, "k"))
+      data <- backend.getObject(GetObjectRequest(Always, b, "k"))
       buf <- data.body.read()
       _ = buf.filterNot(_.isReadOnly).foreach(_.put(0, 'z'.toByte))
       _ = data.body.cancel()
-      again <- backend.getObject(GetObjectRequest(b, "k"))
+      again <- backend.getObject(GetObjectRequest(Always, b, "k"))
       read <- bodyOf(again)
     yield assert(new String(read, UTF_8) == "abc")
 
@@ -414,5 +419,5 @@ trait ObjectConformance extends ConformanceSupport:
       b <- newBucket()
       _ <- putBytes(b, "k", "abc".getBytes(UTF_8))
       errors <- oneAfterAnother(Seq(ByteRange(1, 3), ByteRange(2, 1), ByteRange(-1, 1)))(range =>
-        failure[S3Error.InvalidRange](backend.getObject(GetObjectRequest(b, "k", _ => Right(Some(range))))))
+        failure[S3Error.InvalidRange](backend.getObject(GetObjectRequest(Always, b, "k", _ => Right(Some(range))))))
     yield assert(errors.forall(_.actualObjectSize == 3), errors)

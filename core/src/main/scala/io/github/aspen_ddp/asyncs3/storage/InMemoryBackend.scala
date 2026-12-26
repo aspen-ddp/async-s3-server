@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.storage
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.BodyDigests
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
@@ -28,6 +29,8 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private final class BucketState(val info: BucketInfo):
     val objects = mutable.TreeMap.empty[String, StoredObject](using Listing.Utf8Order)
     val uploads = mutable.HashMap.empty[String, Upload]
+    var grants = Map.empty[AccountId, Set[Permission]]
+    def access: BucketAccess = BucketAccess(info.owner, grants)
 
   private var uploadCount = 0L
 
@@ -36,6 +39,26 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private def locked[T](f: => T): Future[T] = Future(synchronized(f))
 
   private def bucket(name: String): BucketState = buckets.getOrElse(name, throw NoSuchBucket(name))
+
+  /** The bucket `name`, if `authorize` allows its use: how every operation but a commit finds its bucket. */
+  private def authorized(name: String, authorize: Authorize): BucketState =
+    val b = bucket(name)
+    orThrow(authorize(b.access))
+    b
+
+  /** The bucket `name` as a write that has read its body commits to it: authorized again only if it is no longer
+    * `checked`, the one the write was authorized for before it read the body.
+    */
+  private def stillAuthorized(name: String, authorize: Authorize, checked: BucketState): BucketState =
+    val b = bucket(name)
+    if b ne checked then orThrow(authorize(b.access))
+    b
+
+  /** Replaces the rights of the accounts that do not own `bucket`; `NoSuchBucket` if it is missing. Calls that start
+    * once this has completed see the change.
+    */
+  def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]): Future[Unit] = locked:
+    this.bucket(bucket).grants = grants
 
   def createBucket(request: CreateBucketRequest): Future[BucketInfo] = locked:
     val CreateBucketRequest(name, owner) = request
@@ -48,11 +71,12 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         info
 
   def deleteBucket(request: DeleteBucketRequest): Future[Unit] = locked:
-    if bucket(request.name).objects.nonEmpty then throw BucketNotEmpty(request.name)
+    if authorized(request.name, request.authorize).objects.nonEmpty then throw BucketNotEmpty(request.name)
     buckets.remove(request.name)
     ()
 
-  def headBucket(request: HeadBucketRequest): Future[BucketInfo] = locked(bucket(request.name).info)
+  def headBucket(request: HeadBucketRequest): Future[BucketInfo] = locked:
+    authorized(request.name, request.authorize).info
 
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]] = locked:
     buckets.valuesIterator.map(_.info).filter(_.owner == request.owner).toVector
@@ -72,21 +96,24 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo] =
     val checked = locked:
-      checkPrecondition(bucket(request.bucket), request.key, request.precondition)
+      val b = authorized(request.bucket, request.authorize)
+      checkPrecondition(b, request.key, request.precondition)
+      b
     checked
       .recoverWith:
         case e =>
           request.body.cancel()
           Future.failed(e)
-      .flatMap(_ => readChunks(request.body, Vector.empty))
-      .flatMap(chunks => request.digests.map(d => (chunks, d)))
-      .flatMap: (chunks, digests) =>
-        locked(commit(request, chunks, digests))
+      .flatMap(b => readChunks(request.body, Vector.empty).map(chunks => (b, chunks)))
+      .flatMap((b, chunks) => request.digests.map(d => (b, chunks, d)))
+      .flatMap: (b, chunks, digests) =>
+        locked(commit(request, b, chunks, digests))
 
-  private def commit(request: PutObjectRequest, chunks: Vector[Array[Byte]], digests: BodyDigests): ObjectInfo =
+  private def commit(request: PutObjectRequest, checked: BucketState, chunks: Vector[Array[Byte]],
+    digests: BodyDigests): ObjectInfo =
     if digests.length != request.length || chunks.iterator.map(_.length.toLong).sum != request.length then
       throw IncompleteBody()
-    val b = bucket(request.bucket)
+    val b = stillAuthorized(request.bucket, request.authorize, checked)
     checkPrecondition(b, request.key, request.precondition)
     val info = ObjectInfo(
       key = request.key,
@@ -102,8 +129,9 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   /** The copy shares the source's bytes and part table: nothing that stores an object changes either. */
   override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] = locked:
     refuseVersion(request.source.versionId)
-    val source = stored(request.source.bucket, request.source.key)
-    val b = bucket(request.bucket)
+    // Both buckets first: who is refused either learns nothing of the source or of the object replaced.
+    val b = authorized(request.bucket, request.authorize)
+    val source = stored(authorized(request.source.bucket, request.authorizeSource), request.source.key)
     orThrow(request.selectSource(source.info))
     checkPrecondition(b, request.key, request.precondition)
     val info = source.info.copy(key = request.key, lastModified = now(), owner = request.owner,
@@ -120,12 +148,12 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         buf.get(bytes)
         readChunks(body, acc :+ bytes)
 
-  private def stored(bucketName: String, key: String): StoredObject =
-    bucket(bucketName).objects.getOrElse(key, throw NoSuchKey(key))
+  private def stored(b: BucketState, key: String): StoredObject =
+    b.objects.getOrElse(key, throw NoSuchKey(key))
 
   def getObject(request: GetObjectRequest): Future[ObjectData] = locked:
     refuseVersion(request.versionId)
-    val obj = stored(request.bucket, request.key)
+    val obj = stored(authorized(request.bucket, request.authorize), request.key)
     request.select(obj.info) match
       case Left(error) => throw error
       case Right(Some(r)) if r.first < 0 || r.first > r.last || r.last >= obj.info.size =>
@@ -152,34 +180,36 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def headObject(request: HeadObjectRequest): Future[ObjectInfo] = locked:
     refuseVersion(request.versionId)
-    stored(request.bucket, request.key).info
+    stored(authorized(request.bucket, request.authorize), request.key).info
 
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = locked:
     refuseVersion(request.versionId)
-    orThrow(delete(bucket(request.bucket), request.key, request.condition))
+    orThrow(delete(authorized(request.bucket, request.authorize), request.key, request.condition))
 
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
     locked:
       val b = bucket(request.bucket)
       request.objects.foreach(id => refuseVersion(id.versionId))
-      request.objects.map(id => id -> delete(b, id.key, id.condition))
+      request.objects.map: id =>
+        id -> request.authorize(id.key)(b.access).flatMap(_ => delete(b, id.key, id.condition))
 
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
-    val ListObjectsRequest(name, prefix, delimiter, after, maxKeys) = request
-    val entries = bucket(name).objects.iteratorFrom(Listing.start(prefix, after)).map((k, o) => k -> o.info)
+    val ListObjectsRequest(authorize, name, prefix, delimiter, after, maxKeys) = request
+    val objects = authorized(name, authorize).objects
+    val entries = objects.iteratorFrom(Listing.start(prefix, after)).map((k, o) => k -> o.info)
     val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
     ListObjectsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter)
 
   private def now(): java.time.Instant = clock.instant().truncatedTo(ChronoUnit.MILLIS)
 
   /** The upload `uploadId` of `key`, or `NoSuchUpload` (also when the id names an upload of another key). */
-  private def upload(bucketName: String, key: String, uploadId: String): Upload =
-    bucket(bucketName).uploads.get(uploadId).filter(_.info.key == key).getOrElse(throw NoSuchUpload(uploadId))
+  private def upload(b: BucketState, key: String, uploadId: String): Upload =
+    b.uploads.get(uploadId).filter(_.info.key == key).getOrElse(throw NoSuchUpload(uploadId))
 
   private def orThrow[T](result: Either[S3Error, T]): T = result.fold(e => throw e, identity)
 
   def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo] = locked:
-    val b = bucket(request.bucket)
+    val b = authorized(request.bucket, request.authorize)
     uploadCount += 1
     // A counter first, so ids sort by creation; then randomness, so ids are not guessable from one another.
     val id = f"$uploadCount%016x${java.util.concurrent.ThreadLocalRandom.current().nextLong()}%016x"
@@ -189,26 +219,30 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     info
 
   def uploadPart(request: UploadPartRequest): Future[PartInfo] =
-    locked(upload(request.bucket, request.key, request.uploadId))
+    val checked = locked:
+      val b = authorized(request.bucket, request.authorize)
+      upload(b, request.key, request.uploadId)
+      b
+    checked
       .recoverWith:
         case e =>
           request.body.cancel()
           Future.failed(e)
-      .flatMap(_ => readChunks(request.body, Vector.empty))
-      .flatMap(chunks => request.digests.map(d => (chunks, d)))
-      .flatMap: (chunks, digests) =>
+      .flatMap(b => readChunks(request.body, Vector.empty).map(chunks => (b, chunks)))
+      .flatMap((b, chunks) => request.digests.map(d => (b, chunks, d)))
+      .flatMap: (b, chunks, digests) =>
         locked:
           if digests.length != request.length || chunks.iterator.map(_.length.toLong).sum != request.length then
             throw IncompleteBody()
           // The upload may have been completed or aborted while the part streamed.
-          val up = upload(request.bucket, request.key, request.uploadId)
+          val up = upload(stillAuthorized(request.bucket, request.authorize, b), request.key, request.uploadId)
           val checksum = orThrow(Multipart.partChecksum(up.info, digests))
           val info = PartInfo(request.partNumber, digests.md5Hex, request.length, now(), checksum)
           up.parts(request.partNumber) = (info, chunks)
           info
 
   def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo] = locked:
-    val b = bucket(request.bucket)
+    val b = authorized(request.bucket, request.authorize)
     b.uploads.get(request.uploadId).filter(_.info.key == request.key) match
       case None =>
         // A retry of a completion that succeeded: the key holds the object these parts produced.
@@ -226,12 +260,13 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         info
 
   def abortMultipartUpload(request: AbortUploadRequest): Future[Unit] = locked:
-    upload(request.bucket, request.key, request.uploadId)
-    bucket(request.bucket).uploads.remove(request.uploadId)
+    val b = authorized(request.bucket, request.authorize)
+    upload(b, request.key, request.uploadId)
+    b.uploads.remove(request.uploadId)
     ()
 
   def listParts(request: ListPartsRequest): Future[ListPartsResult] = locked:
-    val up = upload(request.bucket, request.key, request.uploadId)
+    val up = upload(authorized(request.bucket, request.authorize), request.key, request.uploadId)
     val after = request.afterPart.getOrElse(0)
     val candidates = up.parts.valuesIterator.map(_._1).filter(_.partNumber > after).toVector
     val page = candidates.take(request.maxParts)
@@ -241,8 +276,8 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private val UploadOrder: Ordering[(String, String)] = Ordering.Tuple2(using Listing.Utf8Order, Ordering.String)
 
   def listMultipartUploads(request: ListUploadsRequest): Future[ListUploadsResult] = locked:
-    val ListUploadsRequest(name, prefix, delimiter, afterKey, afterUploadId, maxUploads) = request
-    val uploads = bucket(name).uploads.valuesIterator.map(_.info).toVector
+    val ListUploadsRequest(authorize, name, prefix, delimiter, afterKey, afterUploadId, maxUploads) = request
+    val uploads = authorized(name, authorize).uploads.valuesIterator.map(_.info).toVector
     val sorted = uploads.sortBy(u => (u.key, u.uploadId))(using UploadOrder)
     // Past (afterKey, afterUploadId) when both are given; else past every upload of afterKey (Listing's `after`).
     val (entries, after) = (afterKey, afterUploadId) match

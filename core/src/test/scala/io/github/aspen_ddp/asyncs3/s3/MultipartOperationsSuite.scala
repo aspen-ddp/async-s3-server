@@ -4,6 +4,7 @@ import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -151,7 +152,7 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
     val id = create(h, "k")
     val (r, body) = uploadPart(h, "k", id, 1, "abc".getBytes(UTF_8), Headers("Content-MD5" -> "1B2M2Y8AsgTpgAmY7PhCfg=="))
     assert(r.status == 400 && code(body).contains("BadDigest"))
-    assert(Await.result(backend.listParts(ListPartsRequest("bkt1", "k", id)), 5.seconds).parts.isEmpty)
+    assert(Await.result(backend.listParts(ListPartsRequest(Always, "bkt1", "k", id)), 5.seconds).parts.isEmpty)
 
   test("AbortMultipartUpload answers 204; a second abort is NoSuchUpload"):
     val h = handler()

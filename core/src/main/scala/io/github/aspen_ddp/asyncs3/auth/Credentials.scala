@@ -5,7 +5,7 @@ import scala.concurrent.Future
 /** An access key, its secret, and the account the key belongs to. */
 final case class Credentials(accessKeyId: String, secretAccessKey: String, account: AccountId)
 
-/** Finds the secret and account for an access key id. Phase 1: any known key has full access to every bucket. */
+/** Finds the secret and account for an access key id. */
 trait CredentialProvider:
   def lookup(accessKeyId: String): Future[Option[Credentials]]
 

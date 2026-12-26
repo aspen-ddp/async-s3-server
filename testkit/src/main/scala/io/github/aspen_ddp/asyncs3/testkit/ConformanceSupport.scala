@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
@@ -102,13 +103,13 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
     owner: AccountId = ObjectOwner, checksum: Option[ChecksumAlgorithm] = None): Future[ObjectInfo] =
     val third = (bytes.length + 2) / 3
     val chunks = bytes.grouped(math.max(third, 1)).toSeq
-    backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(chunks*),
+    backend.putObject(PutObjectRequest(Always, bucket, key, bytes.length.toLong, ByteStream(chunks*),
       Future.successful(digestsOf(bytes, checksum)), owner, metadata))
 
   /** Puts `bytes` under `precondition`. */
   protected def conditional(bucket: String, key: String, bytes: Array[Byte],
     precondition: WritePrecondition): Future[ObjectInfo] =
-    backend.putObject(PutObjectRequest(bucket, key, bytes.length.toLong, ByteStream(bytes),
+    backend.putObject(PutObjectRequest(Always, bucket, key, bytes.length.toLong, ByteStream(bytes),
       Future.successful(digestsOf(bytes)), ObjectOwner, precondition = Some(precondition)))
 
   /** All of a read object's bytes. */
@@ -118,7 +119,7 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
 
   /** The stored object's bytes. */
   protected def readObject(bucket: String, key: String): Future[Array[Byte]] =
-    backend.getObject(GetObjectRequest(bucket, key)).flatMap(bodyOf)
+    backend.getObject(GetObjectRequest(Always, bucket, key)).flatMap(bodyOf)
 
   /** The stored object's bytes, as text. */
   protected def content(bucket: String, key: String): Future[String] = readObject(bucket, key).map(String(_, UTF_8))

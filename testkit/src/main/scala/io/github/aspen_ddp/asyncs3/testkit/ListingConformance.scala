@@ -3,6 +3,7 @@ package io.github.aspen_ddp.asyncs3.testkit
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.Future
 
@@ -15,7 +16,7 @@ trait ListingConformance extends ConformanceSupport:
 
   private def list(bucket: String, prefix: String = "", delimiter: Option[String] = None, after: Option[String] = None,
     maxKeys: Int = 1000): Future[ListObjectsResult] =
-    backend.listObjects(ListObjectsRequest(bucket, prefix, delimiter, after, maxKeys))
+    backend.listObjects(ListObjectsRequest(Always, bucket, prefix, delimiter, after, maxKeys))
 
   private def names(r: ListObjectsResult): Vector[String] = r.objects.map(_.key)
 
@@ -42,7 +43,7 @@ trait ListingConformance extends ConformanceSupport:
     for
       b <- newBucket()
       r <- list(b)
-      _ <- failure[S3Error.NoSuchBucket](backend.listObjects(ListObjectsRequest(uniqueBucket())))
+      _ <- failure[S3Error.NoSuchBucket](backend.listObjects(ListObjectsRequest(Always, uniqueBucket())))
     yield assert(r == Empty)
 
   conformance("prefix limits the keys, and a key equal to the prefix is listed"):
@@ -159,8 +160,8 @@ trait ListingConformance extends ConformanceSupport:
       def cancel() = ()
     for
       b <- bucketWith("gone", "kept")
-      _ <- backend.deleteObject(DeleteObjectRequest(b, "gone"))
+      _ <- backend.deleteObject(DeleteObjectRequest(Always, b, "gone"))
       newer <- putBytes(b, "kept", "longer".getBytes(UTF_8))
-      _ = backend.putObject(PutObjectRequest(b, "pending", 1, stalled, Future.never, ObjectOwner))
+      _ = backend.putObject(PutObjectRequest(Always, b, "pending", 1, stalled, Future.never, ObjectOwner))
       r <- list(b)
     yield assert(r.objects == Vector(newer)) // "pending" absent; "kept" has the new size and ETag

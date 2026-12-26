@@ -30,44 +30,50 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         request.http.body.cancel()
         Future.failed(error)
       case Right((length, precondition, metadata)) =>
+        val authorize = Authorization.ofRequest(request, context, S3Action.PutObject)
         backend
-          .putObject(PutObjectRequest(bucket, key, length, request.http.body, context.digests, context.account,
-            metadata, precondition))
+          .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
+            context.account, metadata, precondition))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
             HttpResponse(200, Headers((("ETag" -> s"\"${info.etag}\"") +: checksum).toVector))
 
   def getObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    val (bucket, key) = objectOf(request)
     readChecks(request) match
       case Left(error) => Future.failed(error)
       case Right(partNumber) =>
-        getPart(bucket, key, request, partNumber).map: data =>
+        getPart(request, context, partNumber).map: data =>
           val length = data.range.fold(data.info.size)(_.length)
           HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber, data.partChecksum), data.body,
             Some(length))
 
   /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. */
-  private def getPart(bucket: String, key: String, request: S3Request, partNumber: Option[Int]) =
+  private def getPart(request: S3Request, context: RequestContext, partNumber: Option[Int]) =
+    val (bucket, key) = objectOf(request)
     val headers = request.http.headers
     val chooser: ObjectInfo => Either[S3Error, Option[ByteRange]] = partNumber match
       case None => info => select(headers, info)
       case Some(_) => info => Preconditions.check(headers, info).map(_ => None)
-    backend.getObject(GetObjectRequest(bucket, key, chooser, partNumber = partNumber))
+    val authorize = Authorization.ofRequest(request, context, S3Action.GetObject)
+    backend.getObject(GetObjectRequest(authorize, bucket, key, chooser, partNumber = partNumber))
+
+  /** The request's object, which the requester must be allowed `action` on. */
+  private def head(request: S3Request, context: RequestContext, action: S3Action): Future[ObjectInfo] =
+    val (bucket, key) = objectOf(request)
+    backend.headObject(HeadObjectRequest(Authorization.ofRequest(request, context, action), bucket, key))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    val (bucket, key) = objectOf(request)
     readChecks(request) match
       case Left(error) => Future.failed(error)
       case Right(Some(n)) =>
         // The part's extent is known only to the backend's read; the bytes are not wanted.
-        getPart(bucket, key, request, Some(n)).map: data =>
+        getPart(request, context, Some(n)).map: data =>
           data.body.cancel()
           val length = data.range.fold(data.info.size)(_.length)
           val headers = describe(request, data.info, data.range, Some(n), data.partChecksum).set("Content-Length", length.toString)
           HttpResponse(data.range.fold(200)(_ => 206), headers)
       case Right(None) =>
-        backend.headObject(HeadObjectRequest(bucket, key)).flatMap: info =>
+        head(request, context, S3Action.GetObject).flatMap: info =>
           select(request.http.headers, info) match
             case Left(error) => Future.failed(error)
             case Right(range) =>
@@ -85,17 +91,18 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     checked match
       case Left(error) => Future.failed(error)
       case Right(condition) =>
-        backend.deleteObject(DeleteObjectRequest(bucket, key, condition = condition)).map(_ => HttpResponse(204))
+        val authorize = Authorization.ofRequest(request, context, S3Action.DeleteObject)
+        backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, condition = condition))
+          .map(_ => HttpResponse(204))
 
   /** An empty `TagSet` for an object that exists: none can have tags, as every request that would set them is
     * refused.
     */
   def getObjectTagging(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    val (bucket, key) = objectOf(request)
     versionCheck(request.query) match
       case Left(error) => Future.failed(error)
       case Right(_) =>
-        backend.headObject(HeadObjectRequest(bucket, key)).map: _ =>
+        head(request, context, S3Action.GetObjectTagging).map: _ =>
           val w = XmlWriter()
           w.open("Tagging", "xmlns" -> XmlWriter.S3Namespace).open("TagSet").close().close()
           S3Handler.xmlResponse(200, w.toBytes)

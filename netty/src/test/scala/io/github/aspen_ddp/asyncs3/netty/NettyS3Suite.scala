@@ -5,14 +5,17 @@ import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.s3.{CopyStubBackend, KeepAlive, PartCopyStubBackend, RequestContext, Resource,
   S3Config, S3Error, S3Handler, S3Request}
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest as ClientRequest, HttpResponse as ClientResponse}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, CreateUploadRequest, InMemoryBackend, ListPartsRequest,
   ObjectInfo, PartInfo}
-import java.time.Instant
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
+import java.time.{Duration, Instant}
 import org.scalatest.funsuite.AnyFunSuite
-import scala.concurrent.duration.*
+import scala.concurrent.duration.DurationInt
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 
 class NettyS3Suite extends AnyFunSuite:
@@ -25,7 +28,9 @@ class NettyS3Suite extends AnyFunSuite:
 
   private val Creds = Credentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     AccountId.hashOf("AKIAIOSFODNN7EXAMPLE"))
-  private val provider = CredentialProvider.static(Creds)
+  private val Other = Credentials("AKIAOTHEREXAMPLE0000", "otherSecretKeyEXAMPLEotherSecretKeyEXAMPL",
+    AccountId.hashOf("AKIAOTHEREXAMPLE0000"))
+  private val provider = CredentialProvider.static(Creds, Other)
 
   private def latin1(s: String): String = new String(s.getBytes(UTF_8), ISO_8859_1)
 
@@ -79,6 +84,23 @@ class NettyS3Suite extends AnyFunSuite:
         assert(c.readHead().status == 204)
         c.send(signed("HEAD", "/sock-bucket"))
         assert(c.readHead().status == 404)
+
+  test("a large PUT refused to a stranger gets its 403 through a real client, whose next request succeeds"):
+    withServer: server =>
+      val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
+      def send(method: String, path: String, body: ClientRequest.BodyPublisher): ClientResponse[String] =
+        val host = s"127.0.0.1:${server.port}"
+        val r = TestSigner.sign(HttpRequest(method, path, "", Headers("Host" -> host), ByteStream.empty),
+          Other, "us-east-1", Instant.now())
+        val request = ClientRequest.newBuilder(URI.create(s"http://$host$path")).method(method, body)
+          .timeout(Duration.ofSeconds(20))
+        // The client sets Host itself, to the same value.
+        for (n, v) <- r.headers.entries if n != "Host" do request.header(n, v)
+        client.send(request.build(), ClientResponse.BodyHandlers.ofString())
+      val refused = send("PUT", "/b/large", ClientRequest.BodyPublishers.ofByteArray(new Array[Byte](32 << 20)))
+      assert(refused.statusCode == 403 && refused.body.contains("<Code>AccessDenied</Code>"), refused.body)
+      val next = send("GET", "/", ClientRequest.BodyPublishers.noBody())
+      assert(next.statusCode == 200, next.body)
 
   test("non-ASCII user metadata over a socket is stored as text and returned RFC 2047 encoded"):
     withServer: server =>
@@ -141,9 +163,9 @@ class NettyS3Suite extends AnyFunSuite:
   private def withHeldCopy(gate: Promise[Unit])(f: (NettyServer, String, () => Vector[PartInfo]) => Unit): Unit =
     val inner = backend()
     val held = PartCopyStubBackend(inner)(request => gate.future.flatMap(_ => inner.uploadPartCopy(request)))
-    val create = CreateUploadRequest("b", "dst", AccountId.hashOf("o"))
+    val create = CreateUploadRequest(Always, "b", "dst", AccountId.hashOf("o"))
     val upload = Await.result(inner.createMultipartUpload(create), 5.seconds)
-    def parts() = Await.result(inner.listParts(ListPartsRequest("b", "dst", upload.uploadId)), 5.seconds).parts
+    def parts() = Await.result(inner.listParts(ListPartsRequest(Always, "b", "dst", upload.uploadId)), 5.seconds).parts
     withHandler(S3Handler(S3Config(), provider, held, keepAlive = KeepAlive(50.millis, 50.millis))): server =>
       TestClient.using(server.port): c =>
         c.send(signed("PUT", "/b/src", headers = Seq("Content-Length" -> "11")) + "hello world")

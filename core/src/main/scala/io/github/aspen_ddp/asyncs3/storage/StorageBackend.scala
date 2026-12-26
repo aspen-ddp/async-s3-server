@@ -16,9 +16,9 @@ final case class BucketInfo(name: String, owner: AccountId, created: Instant)
 
 final case class CreateBucketRequest(name: String, owner: AccountId)
 
-final case class DeleteBucketRequest(name: String)
+final case class DeleteBucketRequest(authorize: Authorize, name: String)
 
-final case class HeadBucketRequest(name: String)
+final case class HeadBucketRequest(authorize: Authorize, name: String)
 
 /** All of `owner`'s buckets (pagination is a later addition). */
 final case class ListBucketsRequest(owner: AccountId)
@@ -121,6 +121,7 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
   * also fail so before reading `body`, which it then cancels.
   */
 final case class PutObjectRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   length: Long,
@@ -144,8 +145,13 @@ final case class PutObjectRequest(
   * retries may call it again, on the source as it then is. `precondition` is on the object replaced, as for
   * `PutObjectRequest`. A missing source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a
   * call that fails for any of these changes nothing.
+  *
+  * `authorize` is called on the target's bucket and `authorizeSource` on the source's, both before the source's object
+  * is read; within one bucket, both on that one.
   */
 final case class CopyObjectRequest(
+  authorize: Authorize,
+  authorizeSource: Authorize,
   bucket: String,
   key: String,
   source: CopySource,
@@ -163,20 +169,21 @@ final case class CopyObjectRequest(
   * `ByteRange` is empty).
   */
 final case class GetObjectRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   select: ObjectInfo => Either[S3Error, Option[ByteRange]] = _ => Right(None),
   versionId: Option[String] = None,
   partNumber: Option[Int] = None)
 
-final case class HeadObjectRequest(bucket: String, key: String, versionId: Option[String] = None)
+final case class HeadObjectRequest(authorize: Authorize, bucket: String, key: String, versionId: Option[String] = None)
 
 /** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
   * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
   * check's error and the object stays.
   */
-final case class DeleteObjectRequest(bucket: String, key: String, versionId: Option[String] = None,
-  condition: Option[DeleteCondition] = None)
+final case class DeleteObjectRequest(authorize: Authorize, bucket: String, key: String,
+  versionId: Option[String] = None, condition: Option[DeleteCondition] = None)
 
 /** What a delete did. Phase 1: always the defaults (S3 answers a delete of a missing key with success). */
 final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Boolean = false)
@@ -185,7 +192,8 @@ final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Bo
 final case class ObjectIdentifier(key: String, versionId: Option[String] = None,
   condition: Option[DeleteCondition] = None)
 
-final case class DeleteObjectsRequest(bucket: String, objects: Vector[ObjectIdentifier])
+/** `authorize` gives the check of each key: its `Left` is that key's result, and leaves the others unaffected. */
+final case class DeleteObjectsRequest(authorize: String => Authorize, bucket: String, objects: Vector[ObjectIdentifier])
 
 /** A listing page, for ListObjects V1 and V2 alike (the core maps marker, start-after and continuation tokens
   * onto `after`). Keys are ordered by their UTF-8 bytes. Only keys starting with `prefix` and greater than `after`
@@ -197,6 +205,7 @@ final case class DeleteObjectsRequest(bucket: String, objects: Vector[ObjectIden
   * `Listing.Pager` over a scan that is asynchronous or seeks.
   */
 final case class ListObjectsRequest(
+  authorize: Authorize,
   bucket: String,
   prefix: String = "",
   delimiter: Option[String] = None,
@@ -221,6 +230,7 @@ final case class UploadInfo(
 
 /** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. */
 final case class CreateUploadRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   owner: AccountId,
@@ -235,6 +245,7 @@ final case class CreateUploadRequest(
   * the core).
   */
 final case class UploadPartRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   uploadId: String,
@@ -253,8 +264,13 @@ final case class UploadPartRequest(
   * range (`None`: the whole source), or fails the call. The upload is judged first (`NoSuchUpload`), then the source
   * (`NoSuchBucket`, `NoSuchKey`, `select`'s failure, `InvalidRange` for a range not within it). `select`
   * also bounds what is copied to `Multipart.MaxPartSize` (the core's does).
+  *
+  * `authorize` is called on the target's bucket, before the upload is looked up, and `authorizeSource` on the source's,
+  * before the source's object is.
   */
 final case class UploadPartCopyRequest(
+  authorize: Authorize,
+  authorizeSource: Authorize,
   bucket: String,
   key: String,
   uploadId: String,
@@ -284,6 +300,7 @@ final case class CompletedPart(partNumber: Int, etag: String, checksum: Option[S
   * running, answers that object whatever its condition.
   */
 final case class CompleteUploadRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   uploadId: String,
@@ -294,12 +311,13 @@ final case class CompleteUploadRequest(
   checksumType: Option[ChecksumType] = None)
 
 /** Discards the upload and its parts; `NoSuchUpload` if there is none. */
-final case class AbortUploadRequest(bucket: String, key: String, uploadId: String)
+final case class AbortUploadRequest(authorize: Authorize, bucket: String, key: String, uploadId: String)
 
 /** The upload's parts after `afterPart`, by number, at most `maxParts` of them. With `maxParts` 0 the answer is the
   * upload alone, `truncated` false: a backend then reads no part.
   */
 final case class ListPartsRequest(
+  authorize: Authorize,
   bucket: String,
   key: String,
   uploadId: String,
@@ -314,6 +332,7 @@ final case class ListPartsResult(upload: UploadInfo, parts: Vector[PartInfo], tr
   * group, follow `ListObjectsRequest`.
   */
 final case class ListUploadsRequest(
+  authorize: Authorize,
   bucket: String,
   prefix: String = "",
   delimiter: Option[String] = None,
@@ -334,6 +353,15 @@ final case class ListUploadsResult(
 /** Where S3 data lives. Every operation takes a request case class, so later phases add fields with defaults
   * without breaking backends; a Phase 1 backend refuses a request that sets a later-phase field with
   * `NotImplemented` (or keeps the default of an operation added after Phase 1).
+  *
+  * Every request that names a bucket, but CreateBucket, carries the core's check of the requester's rights,
+  * `authorize`. A backend calls it on the access (owner and grants) of the bucket incarnation acted on, before anything
+  * else is read, revealed or changed, and before the body is read; its `Left` fails the call, cancelling the body. A
+  * missing bucket is `NoSuchBucket`, whoever asks. An access change that completed before a call began is seen by it;
+  * a call that has passed its check finishes. The function is pure and may be called repeatedly. A write never lands
+  * in a bucket it was not checked against: a retry or a commit that finds another incarnation of the bucket than the
+  * one checked calls `authorize` on that one, or fails `NoSuchBucket`. A call that cannot tell whether an earlier
+  * attempt of its own committed never fails `AccessDenied`.
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
@@ -364,9 +392,10 @@ trait StorageBackend:
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
-    * mention. An identifier whose condition fails has that error as its result and leaves the others unaffected. A
-    * missing bucket fails the whole call with `NoSuchBucket`. A Phase 1 backend refuses any identifier with a
-    * `versionId` by failing the whole call with `NotImplemented`, before deleting anything.
+    * mention. An identifier that `authorize` refuses, or else whose condition fails, has that error as its result and
+    * leaves the others unaffected. A missing bucket fails the whole call with `NoSuchBucket`. A Phase 1 backend
+    * refuses any identifier with a `versionId` by failing the whole call with `NotImplemented`, before deleting
+    * anything.
     */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]
@@ -378,17 +407,18 @@ trait StorageBackend:
     * part. A backend may override it.
     */
   def uploadPartCopy(request: UploadPartCopyRequest)(using ExecutionContext): Future[PartInfo] =
-    import request.{bucket, key, uploadId, partNumber, source}
+    import request.{authorize, authorizeSource, bucket, key, uploadId, partNumber, source}
     for
-      upload <- listParts(ListPartsRequest(bucket, key, uploadId, maxParts = 0)).map(_.upload)
-      data <- getObject(GetObjectRequest(source.bucket, source.key, request.select, source.versionId))
+      // Checks the target, so that a requester refused there learns nothing of the source.
+      upload <- listParts(ListPartsRequest(authorize, bucket, key, uploadId, maxParts = 0)).map(_.upload)
+      data <- getObject(GetObjectRequest(authorizeSource, source.bucket, source.key, request.select, source.versionId))
       // The upload's own algorithm counts as asked for: `Multipart.partChecksum` refuses a default in its place.
       body = DigestStream(data.body, None, Some(upload.checksumAlgorithm.getOrElse(ChecksumAlgorithm.CRC64NVME)), None,
         defaulted = upload.checksumAlgorithm.isEmpty)
       length = data.range.fold(data.info.size)(_.length)
       // An `uploadPart` that fails cancels its body; one that throws may not have.
       part <-
-        try uploadPart(UploadPartRequest(bucket, key, uploadId, partNumber, length, body, body.digests))
+        try uploadPart(UploadPartRequest(authorize, bucket, key, uploadId, partNumber, length, body, body.digests))
         catch
           case NonFatal(e) =>
             body.cancel()

@@ -3,6 +3,7 @@ package io.github.aspen_ddp.asyncs3.testkit
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import org.scalatest.Assertion
 import scala.concurrent.Future
 
@@ -11,11 +12,11 @@ trait PartCopyConformance extends CopyConformance:
 
   private def copyPart(from: (String, String), to: UploadInfo, bucket: String, n: Int = 1,
     range: Option[ByteRange] = None): Future[PartInfo] =
-    backend.uploadPartCopy(UploadPartCopyRequest(bucket, to.key, to.uploadId, n, CopySource(from._1, from._2),
-      _ => Right(range)))
+    backend.uploadPartCopy(UploadPartCopyRequest(Always, Always, bucket, to.key, to.uploadId, n,
+      CopySource(from._1, from._2), _ => Right(range)))
 
   private def partsOf(bucket: String, u: UploadInfo): Future[Vector[PartInfo]] =
-    backend.listParts(ListPartsRequest(bucket, u.key, u.uploadId)).map(_.parts)
+    backend.listParts(ListPartsRequest(Always, bucket, u.key, u.uploadId)).map(_.parts)
 
   /** `part` is part `n`, holds `bytes`, and has the checksum of `algorithm` */
   private def isPart(part: PartInfo, n: Int, bytes: Array[Byte],
@@ -35,7 +36,7 @@ trait PartCopyConformance extends CopyConformance:
         u <- upload(b, "dst")
         copied <- copyPart(a -> "src", u, b)
         listed <- partsOf(b, u)
-        _ <- backend.deleteObject(DeleteObjectRequest(a, "src"))
+        _ <- backend.deleteObject(DeleteObjectRequest(Always, a, "src"))
         _ <- settle()
         info <- completeUpload(b, "dst", u.uploadId, copied)
         _ <- settle()
@@ -83,7 +84,7 @@ trait PartCopyConformance extends CopyConformance:
       u <- upload(a, "dst", Some(ChecksumAlgorithm.SHA256))
       copied <- copyPart(a -> "src", u, a)
       small <- copyPart(a -> "small", u, a, 2)
-      done <- backend.completeMultipartUpload(CompleteUploadRequest(a, "dst", u.uploadId,
+      done <- backend.completeMultipartUpload(CompleteUploadRequest(Always, a, "dst", u.uploadId,
         Vector(copied, small).map(p => CompletedPart(p.partNumber, p.etag, p.checksum.map(_.base64)))))
     yield
       isPart(copied, 1, data, ChecksumAlgorithm.SHA256)
@@ -117,8 +118,8 @@ trait PartCopyConformance extends CopyConformance:
       _ <- failure[S3Error.NoSuchUpload](copyPart(a -> "src", u.copy(key = "other"), a))
       _ <- failure[S3Error.NoSuchUpload](copyPart(a -> "absent", u.copy(uploadId = "none"), a))
       seen = scala.collection.mutable.ArrayBuffer.empty[ObjectInfo]
-      refused <- failure[S3Error.PreconditionFailed](backend.uploadPartCopy(UploadPartCopyRequest(a, "dst", u.uploadId,
-        1, CopySource(a, "src"), info => { seen += info; Left(refusal) })))
+      refused <- failure[S3Error.PreconditionFailed](backend.uploadPartCopy(UploadPartCopyRequest(Always, Always, a,
+        "dst", u.uploadId, 1, CopySource(a, "src"), info => { seen += info; Left(refusal) })))
       _ <- failure[S3Error.InvalidRange](copyPart(a -> "src", u, a, range = Some(ByteRange(5, 6))))
       _ <- failure[S3Error.InvalidRange](copyPart(a -> "empty", u, a, range = Some(ByteRange(0, 0))))
       stored <- partsOf(a, u)

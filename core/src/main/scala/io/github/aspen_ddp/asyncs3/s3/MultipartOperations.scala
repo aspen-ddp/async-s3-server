@@ -34,9 +34,10 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     checked match
       case Left(error) => Future.failed(error)
       case Right((metadata, checksum)) =>
+        val authorize = Authorization.ofRequest(request, context, S3Action.PutObject)
         backend
-          .createMultipartUpload(CreateUploadRequest(bucket, key, context.account, metadata, checksum.map(_._1),
-            checksum.map(_._2)))
+          .createMultipartUpload(CreateUploadRequest(authorize, bucket, key, context.account, metadata,
+            checksum.map(_._1), checksum.map(_._2)))
           .map: upload =>
             val w = XmlWriter()
             w.open("InitiateMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -63,9 +64,10 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
         request.http.body.cancel()
         Future.failed(error)
       case Right((partNumber, length)) =>
+        val authorize = Authorization.ofRequest(request, context, S3Action.PutObject)
         backend
-          .uploadPart(UploadPartRequest(bucket, key, uploadIdOf(request), partNumber, length, request.http.body,
-            context.digests))
+          .uploadPart(UploadPartRequest(authorize, bucket, key, uploadIdOf(request), partNumber, length,
+            request.http.body, context.digests))
           .map: part =>
             val checksum = part.checksum.map(c => c.algorithm.headerName -> c.base64)
             HttpResponse(200, Headers((("ETag" -> s"\"${part.etag}\"") +: checksum.toSeq).toVector))
@@ -87,8 +89,8 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
           objectSize <- parseObjectSize(headers)
           checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize,
-          checksumType)
+        yield CompleteUploadRequest(Authorization.ofRequest(request, context, S3Action.PutObject), bucket, key,
+          uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
       info <- backend.completeMultipartUpload(parsed)
     yield
@@ -112,7 +114,8 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     parsed match
       case Left(error) => Future.failed(error)
       case Right((maxParts, marker)) =>
-        backend.listParts(ListPartsRequest(bucket, key, uploadIdOf(request), marker, maxParts)).map: r =>
+        val authorize = Authorization.ofRequest(request, context, S3Action.ListMultipartUploadParts)
+        backend.listParts(ListPartsRequest(authorize, bucket, key, uploadIdOf(request), marker, maxParts)).map: r =>
           val w = XmlWriter()
           w.open("ListPartsResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Bucket", bucket).leaf("Key", key).leaf("UploadId", r.upload.uploadId)
@@ -150,8 +153,10 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
         val keyMarker = q.get("key-marker").filter(_.nonEmpty)
         // AWS ignores upload-id-marker without key-marker.
         val uploadIdMarker = keyMarker.flatMap(_ => q.get("upload-id-marker").filter(_.nonEmpty))
+        val authorize = Authorization.ofRequest(request, context, S3Action.ListBucketMultipartUploads)
         backend
-          .listMultipartUploads(ListUploadsRequest(bucket, prefix, delimiter, keyMarker, uploadIdMarker, maxUploads))
+          .listMultipartUploads(ListUploadsRequest(authorize, bucket, prefix, delimiter, keyMarker, uploadIdMarker,
+            maxUploads))
           .map: r =>
             val w = ListOperations.Writer(urlEncoded)
             w.open("ListMultipartUploadsResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -167,9 +172,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
             for u <- r.uploads do
               w.open("Upload")
               w.encoded("Key", u.key).leaf("UploadId", u.uploadId)
-              val id = u.owner.toString
-              w.open("Initiator").leaf("ID", id).leaf("DisplayName", id).close()
-              w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
+              people(w.xml, u.owner)
               w.leaf("StorageClass", "STANDARD")
               w.leaf("Initiated", BucketOperations.IsoDate.format(u.initiated))
               for (alg, kind) <- u.checksumAlgorithm.zip(Multipart.checksumType(u)) do
@@ -183,7 +186,9 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
 
   def abortMultipartUpload(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
-    backend.abortMultipartUpload(AbortUploadRequest(bucket, key, uploadIdOf(request))).map(_ => HttpResponse(204))
+    val authorize = Authorization.ofRequest(request, context, S3Action.AbortMultipartUpload)
+    backend.abortMultipartUpload(AbortUploadRequest(authorize, bucket, key, uploadIdOf(request)))
+      .map(_ => HttpResponse(204))
 
 object MultipartOperations:
   /** The most CompleteMultipartUpload body read: 10000 parts with checksums, with room for XML escaping. */

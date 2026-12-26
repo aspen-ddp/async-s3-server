@@ -1,0 +1,273 @@
+package io.github.aspen_ddp.asyncs3.s3
+
+import io.github.aspen_ddp.asyncs3.auth.Credentials
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.*
+import io.github.aspen_ddp.asyncs3.xml.TestXml
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.Base64
+import org.scalatest.funsuite.AnyFunSuite
+import org.w3c.dom.Element
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, Future}
+
+/** Who may do what, asked of every operation through the handler. */
+class PermissionsSuite extends AnyFunSuite with HandlerTesting:
+  import Permission.{Read, Write}
+
+  private val ExpectedOwner = "x-amz-expected-bucket-owner"
+  private val ExpectedSourceOwner = "x-amz-source-expected-bucket-owner"
+
+  /** A request that uses `World.Bucket`, and whether a read and a write grant on it allow that. `allowed` is the status
+    * when they do, `expected` the header naming the owner expected of that bucket.
+    */
+  private final case class Op(name: String, read: Boolean, write: Boolean, method: String, path: String,
+    query: String = "", headers: Seq[(String, String)] = Nil, body: String = "", allowed: Int = 200,
+    expected: String = ExpectedOwner):
+
+    def allows(rights: Set[Permission]): Boolean = (read && rights(Read)) || (write && rights(Write))
+
+  private def await[T](f: Future[T]): T = Await.result(f, 5.seconds)
+
+  private def md5(text: String): Array[Byte] = MessageDigest.getInstance("MD5").digest(text.getBytes(UTF_8))
+
+  /** `Creds` owns `bucket` and `Other` owns `others`; each holds object `k` and an upload of `up` with one part. */
+  private class World:
+    val backend = InMemoryBackend(clock)
+    private val handler = S3Handler(S3Config(), provider, backend, clock)
+    private val uploads = Seq("bucket" -> Creds, "others" -> Other).map: (name, owner) =>
+      await(backend.createBucket(CreateBucketRequest(name, owner.account)))
+      assert(request(owner, "PUT", s"/$name/k", body = "hello world")._1.status == 200)
+      val id = await(backend.createMultipartUpload(CreateUploadRequest(Authorize.Always, name, "up", owner.account)))
+        .uploadId
+      assert(request(owner, "PUT", s"/$name/up", s"partNumber=1&uploadId=$id", body = "part")._1.status == 200)
+      name -> id
+    .toMap
+
+    def request(creds: Credentials, method: String, path: String, query: String = "",
+      headers: Seq[(String, String)] = Nil, body: String = ""): (HttpResponse, Array[Byte]) =
+      stream(creds, method, path, query, headers, ByteStream(body.getBytes(UTF_8)), body.length)
+
+    def stream(creds: Credentials, method: String, path: String, query: String, headers: Seq[(String, String)],
+      body: ByteStream, length: Int): (HttpResponse, Array[Byte]) =
+      send(handler, signed(method, path, query, body = body, creds = creds,
+        headers = Headers((headers :+ ("Content-Length" -> length.toString))*)))
+
+    def run(op: Op, creds: Credentials, extra: (String, String)*): (HttpResponse, Array[Byte]) =
+      request(creds, op.method, op.path, op.query, op.headers ++ extra, op.body)
+
+    def grant(bucket: String, to: Credentials, rights: Set[Permission]): Unit =
+      await(backend.setGrants(bucket, Map(to.account -> rights)))
+
+    /** Everything stored in the buckets that exist. */
+    def state: Seq[Any] =
+      for
+        owner <- Seq(Creds, Other)
+        bucket <- await(backend.listBuckets(ListBucketsRequest(owner.account)))
+        listed = await(backend.listMultipartUploads(ListUploadsRequest(Authorize.Always, bucket.name)))
+        parts = listed.uploads.map: u =>
+          await(backend.listParts(ListPartsRequest(Authorize.Always, bucket.name, u.key, u.uploadId)))
+        objects = await(backend.listObjects(ListObjectsRequest(Authorize.Always, bucket.name)))
+      yield (bucket, objects, parts)
+
+    /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
+      * and an upload that do not exist in it.
+      */
+    def operations(bucket: String = "bucket", present: Boolean = true): Seq[Op] =
+      val k = if present then "k" else "missing"
+      val id = if present then uploads("bucket") else "missing"
+      val part = s"partNumber=2&uploadId=$id"
+      val etag = md5("part").map(b => f"${b & 0xff}%02x").mkString
+      val complete = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber>" +
+        s"<ETag>$etag</ETag></Part></CompleteMultipartUpload>"
+      val fromOthers = Seq("x-amz-copy-source" -> "/others/k")
+      val fromBucket = Seq("x-amz-copy-source" -> s"/$bucket/$k")
+      Seq(
+        Op("HeadBucket", true, false, "HEAD", s"/$bucket"),
+        Op("GetBucketLocation", true, true, "GET", s"/$bucket", "location"),
+        Op("GetBucketVersioning", true, true, "GET", s"/$bucket", "versioning"),
+        // Its owner is past the check: the bucket is not empty.
+        Op("DeleteBucket", false, false, "DELETE", s"/$bucket", allowed = 409),
+        Op("ListObjects", true, false, "GET", s"/$bucket"),
+        Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
+        Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),
+        Op("GetObject", true, false, "GET", s"/$bucket/$k"),
+        Op("GetObject of a part", true, false, "GET", s"/$bucket/$k", "partNumber=1"),
+        Op("HeadObject", true, false, "HEAD", s"/$bucket/$k"),
+        Op("HeadObject of a part", true, false, "HEAD", s"/$bucket/$k", "partNumber=1"),
+        Op("GetObjectTagging", true, false, "GET", s"/$bucket/$k", "tagging"),
+        Op("PutObject", false, true, "PUT", s"/$bucket/$k", body = "changed"),
+        Op("DeleteObject", false, true, "DELETE", s"/$bucket/$k", allowed = 204),
+        Op("CreateMultipartUpload", false, true, "POST", s"/$bucket/$k", "uploads"),
+        Op("UploadPart", false, true, "PUT", s"/$bucket/up", part, body = "changed"),
+        Op("CompleteMultipartUpload", false, true, "POST", s"/$bucket/up", s"uploadId=$id", body = complete),
+        Op("ListParts", false, true, "GET", s"/$bucket/up", s"uploadId=$id"),
+        Op("AbortMultipartUpload", false, true, "DELETE", s"/$bucket/up", s"uploadId=$id", allowed = 204),
+        Op("CopyObject into the bucket", false, true, "PUT", s"/$bucket/new", headers = fromOthers),
+        Op("CopyObject from the bucket", true, false, "PUT", "/others/new", headers = fromBucket,
+          expected = ExpectedSourceOwner),
+        Op("UploadPartCopy into the bucket", false, true, "PUT", s"/$bucket/up", part, fromOthers),
+        Op("UploadPartCopy from the bucket", true, false, "PUT", "/others/up",
+          s"partNumber=2&uploadId=${uploads("others")}", fromBucket, expected = ExpectedSourceOwner))
+
+  /** Runs `check` on every operation, each in a world of its own. */
+  private def everyOperation(bucket: String = "bucket", present: Boolean = true)(check: (World, Op) => Unit): Unit =
+    for i <- World().operations().indices do
+      val world = World()
+      check(world, world.operations(bucket, present)(i))
+
+  private def code(body: Array[Byte]): Option[String] = TestXml.child(TestXml.parse(body), "Code")
+
+  private def assertFailed(op: Op, answer: (HttpResponse, Array[Byte]), status: Int, error: String): Unit =
+    val (r, body) = answer
+    assert(r.status == status, op.name)
+    if op.method == "HEAD" then assert(body.isEmpty, op.name)
+    else assert(code(body).contains(error), op.name)
+
+  private def assertDenied(op: Op, answer: (HttpResponse, Array[Byte])): Unit =
+    assertFailed(op, answer, 403, "AccessDenied")
+
+  test("these tests try every operation"):
+    val tried = World().operations().map: op =>
+      Router.route(signed(op.method, op.path, op.query, headers = Headers(op.headers*))).map(_.operation)
+    // CreateBucket and ListBuckets are every account's; DeleteObjects answers by key, and has tests of its own.
+    val others = Set(Operation.CreateBucket, Operation.ListBuckets, Operation.DeleteObjects)
+    assert(tried.collect { case Right(o) => o }.toSet == Operation.values.toSet -- others)
+
+  test("a stranger is refused every operation, and changes nothing"):
+    everyOperation(): (world, op) =>
+      val before = world.state
+      assertDenied(op, world.run(op, Other))
+      assert(world.state == before, op.name)
+
+  test("a stranger is refused alike where the object or the upload does not exist"):
+    everyOperation(present = false)((world, op) => assertDenied(op, world.run(op, Other)))
+
+  test("a missing bucket is NoSuchBucket for everyone"):
+    everyOperation(bucket = "absent"): (world, op) =>
+      assertFailed(op, world.run(op, Other), 404, "NoSuchBucket")
+
+  test("the owner may do everything"):
+    everyOperation(): (world, op) =>
+      world.grant("others", Creds, Set(Read, Write))
+      assert(world.run(op, Creds)._1.status == op.allowed, op.name)
+
+  for rights <- Seq(Set(Read), Set(Write), Set(Read, Write)) do
+    test(s"a grant of ${rights.mkString(" and ")} allows its operations, and no others"):
+      everyOperation(): (world, op) =>
+        world.grant("bucket", Other, rights)
+        val before = world.state
+        val answer = world.run(op, Other)
+        if op.allows(rights) then assert(answer._1.status == op.allowed, op.name)
+        else
+          assertDenied(op, answer)
+          assert(world.state == before, op.name)
+
+  test("a revoked grant is refused"):
+    val world = World()
+    world.grant("bucket", Other, Set(Read))
+    assert(world.request(Other, "GET", "/bucket/k")._1.status == 200)
+    world.grant("bucket", Other, Set.empty)
+    assert(world.request(Other, "GET", "/bucket/k")._1.status == 403)
+
+  test("a stranger does not learn whether a condition holds"):
+    val world = World()
+    val source = "x-amz-copy-source" -> "/bucket/k"
+    val requests = Seq(
+      ("GET", "/bucket/k", Seq("If-Match" -> "\"no\"")),
+      ("GET", "/bucket/k", Seq("If-None-Match" -> "*")),
+      ("GET", "/bucket/k", Seq("Range" -> "bytes=100-")),
+      ("PUT", "/bucket/k", Seq("If-None-Match" -> "*")),
+      ("PUT", "/bucket/missing", Seq("If-Match" -> "*")),
+      ("DELETE", "/bucket/k", Seq("If-Match" -> "\"no\"")),
+      ("PUT", "/others/new", Seq(source, "x-amz-copy-source-if-match" -> "\"no\"")),
+      ("PUT", "/bucket/k", Seq("x-amz-copy-source" -> "/others/k", "If-None-Match" -> "*")))
+    for (method, path, headers) <- requests do
+      val (r, body) = world.request(Other, method, path, headers = headers)
+      assert(r.status == 403 && code(body).contains("AccessDenied"), s"$method $path $headers")
+
+  test("a copy within one bucket needs both rights in it"):
+    val copy = Seq("x-amz-copy-source" -> "/bucket/k")
+    for (rights, status) <- Seq(Set(Read) -> 403, Set(Write) -> 403, Set(Read, Write) -> 200) do
+      val world = World()
+      world.grant("bucket", Other, rights)
+      assert(world.request(Other, "PUT", "/bucket/new", headers = copy)._1.status == status, rights)
+
+  test("the writer of an object in another's bucket cannot read it without a read grant"):
+    val world = World()
+    world.grant("bucket", Other, Set(Write))
+    assert(world.request(Other, "PUT", "/bucket/theirs", body = "x")._1.status == 200)
+    assert(world.request(Other, "GET", "/bucket/theirs")._1.status == 403)
+    assert(world.request(Creds, "GET", "/bucket/theirs")._1.status == 200)
+
+  /** A body of which nothing may be read. */
+  private class UnreadBody extends ByteStream:
+    @volatile var reads = 0
+    @volatile var cancelled = false
+    def read(): Future[Option[ByteBuffer]] =
+      reads += 1
+      Future.successful(None)
+    def cancel(): Unit = cancelled = true
+
+  test("a refused PutObject and UploadPart cancel the body, unread"):
+    everyOperation(): (world, op) =>
+      if Set("PutObject", "UploadPart")(op.name) then
+        val body = UnreadBody()
+        assertDenied(op, world.stream(Other, op.method, op.path, op.query, op.headers, body, 5))
+        assert(body.reads == 0 && body.cancelled, op.name)
+
+  /** Ids that are not the owner's of `bucket`: another account's, and malformed ones. */
+  private val WrongIds = Seq(Other.account.toString, Creds.account.toString.toUpperCase, "123456789012", "")
+
+  test("the expected owner is checked on every operation"):
+    everyOperation(): (world, op) =>
+      world.grant("others", Creds, Set(Read, Write))
+      val before = world.state
+      for wrong <- WrongIds do assertDenied(op, world.run(op, Creds, op.expected -> wrong))
+      assert(world.state == before, op.name)
+      assert(world.run(op, Creds, op.expected -> Creds.account.toString)._1.status == op.allowed, op.name)
+
+  private def deleteObjects(world: World, creds: Credentials, bucket: String, keys: Seq[String],
+    headers: (String, String)*): (HttpResponse, Array[Byte]) =
+    val xml = keys.map(k => s"<Object><Key>$k</Key></Object>").mkString("<Delete>", "", "</Delete>")
+    val digest = "Content-MD5" -> Base64.getEncoder.encodeToString(md5(xml))
+    world.request(creds, "POST", s"/$bucket", "delete", digest +: headers, xml)
+
+  /** The entries `name` of a DeleteObjects answer: each key, and its code if it is an `Error`. */
+  private def entries(body: Array[Byte], name: String): Seq[(Option[String], Option[String])] =
+    val nodes = TestXml.parse(body).getChildNodes
+    (0 until nodes.getLength).map(nodes.item).collect:
+      case e: Element if e.getLocalName == name => TestXml.child(e, "Key") -> TestXml.child(e, "Code")
+
+  test("DeleteObjects refuses each key to who may not write, whether it exists or not"):
+    for rights <- Seq(Set.empty[Permission], Set(Read)) do
+      val world = World()
+      world.grant("bucket", Other, rights)
+      val before = world.state
+      val (r, body) = deleteObjects(world, Other, "bucket", Seq("k", "missing"))
+      assert(r.status == 200)
+      assert(entries(body, "Error") == Seq("k", "missing").map(k => Some(k) -> Some("AccessDenied")))
+      assert(entries(body, "Deleted").isEmpty)
+      assert(world.state == before)
+
+  test("DeleteObjects deletes for who may write"):
+    val world = World()
+    world.grant("bucket", Other, Set(Write))
+    val (r, body) = deleteObjects(world, Other, "bucket", Seq("k", "missing"))
+    assert(r.status == 200)
+    assert(entries(body, "Deleted").flatMap(_._1) == Seq("k", "missing") && entries(body, "Error").isEmpty)
+    assert(world.request(Creds, "GET", "/bucket/k")._1.status == 404)
+
+  test("DeleteObjects of a missing bucket, or with a wrong expected owner, fails whole"):
+    val world = World()
+    val before = world.state
+    val (missing, missingBody) = deleteObjects(world, Other, "absent", Seq("k"))
+    assert(missing.status == 404 && code(missingBody).contains("NoSuchBucket"))
+    for wrong <- WrongIds do
+      val (r, body) = deleteObjects(world, Creds, "bucket", Seq("k"), ExpectedOwner -> wrong)
+      assert(r.status == 403 && code(body).contains("AccessDenied"), wrong)
+    assert(world.state == before)
+    val (r, body) = deleteObjects(world, Creds, "bucket", Seq("k"), ExpectedOwner -> Creds.account.toString)
+    assert(r.status == 200 && entries(body, "Deleted").size == 1)

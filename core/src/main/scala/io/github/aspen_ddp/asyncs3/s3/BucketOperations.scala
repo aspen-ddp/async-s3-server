@@ -1,8 +1,8 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, DeleteBucketRequest, HeadBucketRequest,
-  ListBucketsRequest, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{BucketInfo, CreateBucketRequest, DeleteBucketRequest,
+  HeadBucketRequest, ListBucketsRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -59,10 +59,15 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
             case _ => Right(())
 
   def deleteBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.deleteBucket(DeleteBucketRequest(bucketName(request))).map(_ => HttpResponse(204))
+    val authorize = Authorization.ofRequest(request, context, S3Action.DeleteBucket)
+    backend.deleteBucket(DeleteBucketRequest(authorize, bucketName(request))).map(_ => HttpResponse(204))
+
+  /** The request's bucket, which the requester must be allowed `action` on. */
+  private def head(request: S3Request, context: RequestContext, action: S3Action): Future[BucketInfo] =
+    backend.headBucket(HeadBucketRequest(Authorization.ofRequest(request, context, action), bucketName(request)))
 
   def headBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
+    head(request, context, S3Action.ListBucket).map: _ =>
       HttpResponse(200, Headers("x-amz-bucket-region" -> config.region))
 
   /** The requester's buckets in name order, filtered by `prefix` and `bucket-region` (every bucket is in this
@@ -108,7 +113,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
           S3Handler.xmlResponse(200, w.toBytes)
 
   def getBucketLocation(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
+    head(request, context, S3Action.GetBucketLocation).map: _ =>
       val w = XmlWriter()
       val ns = "xmlns" -> XmlWriter.S3Namespace
       // S3 answers us-east-1 with an empty constraint.
@@ -120,7 +125,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
     * versioning was never enabled.
     */
   def getBucketVersioning(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    backend.headBucket(HeadBucketRequest(bucketName(request))).map: _ =>
+    head(request, context, S3Action.GetBucketVersioning).map: _ =>
       val w = XmlWriter()
       w.empty("VersioningConfiguration", "xmlns" -> XmlWriter.S3Namespace)
       S3Handler.xmlResponse(200, w.toBytes)

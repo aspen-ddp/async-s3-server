@@ -5,6 +5,7 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, CopySource, CreateBucketRequest, CreateUploadRequest,
   InMemoryBackend, ListPartsRequest, ObjectInfo, PartInfo, PutObjectRequest}
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
@@ -131,13 +132,14 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
     val data = "hello world".getBytes
     val md5 = java.security.MessageDigest.getInstance("MD5").digest(data)
     for key <- keys do
-      await(backend.putObject(PutObjectRequest("b", key, data.length, ByteStream(data),
+      await(backend.putObject(PutObjectRequest(Always, "b", key, data.length, ByteStream(data),
         Future.successful(BodyDigests(data.length, md5, None)), AccountId.hashOf("o"))))
     backend
 
   test("a copy against a backend: the part, and the errors of a missing upload, bucket and key in their order"):
     val backend = stored("k")
-    val upload = await(backend.createMultipartUpload(CreateUploadRequest("b", "dst", AccountId.hashOf("o")))).uploadId
+    val upload = await(backend.createMultipartUpload(CreateUploadRequest(Always, "b", "dst",
+      AccountId.hashOf("o")))).uploadId
     val handler = S3Handler(S3Config(), provider, backend, clock)
     def ask(from: String, uploadId: String = upload, headers: Seq[(String, String)] = Nil) =
       send(handler, signed("PUT", "/b/dst", s"partNumber=3&uploadId=$uploadId",
@@ -147,7 +149,7 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
       val (r, body) = ask(from, id)
       assert(r.status == status && code(body).contains(error), from)
     assert(ask("/b/k", headers = Seq(range("bytes=6-10")))._1.status == 200)
-    val parts = await(backend.listParts(ListPartsRequest("b", "dst", upload))).parts
+    val parts = await(backend.listParts(ListPartsRequest(Always, "b", "dst", upload))).parts
     assert(parts.map(p => (p.partNumber, p.size, p.etag)) == Vector((3, 5, "7d793037a0760186574b0282f2f435e7")))
 
   test("GetObjectTagging of an object is an empty TagSet; of a missing key or bucket, its error"):
