@@ -55,3 +55,4 @@ s3tests/functional/test_s3.py::test_put_object_ifmatch_nonexisted_failed
 s3tests/functional/test_s3.py::test_put_object_ifmatch_overwrite_existed_good
 s3tests/functional/test_s3.py::test_put_object_ifnonmatch_nonexisted_good
 s3tests/functional/test_s3.py::test_put_object_ifnonmatch_overwrite_existed_failed
+s3tests/functional/test_s3.py::test_set_cors

@@ -12,12 +12,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses) |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `AccountId`, `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`), `Listing`, `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -48,14 +48,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `rawPath`/`rawQuery` are byte strings (one char per byte), so unescaped UTF-8 decodes like its escaped form.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
-- Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
-  and `ResourceType`). Known subresources outside Phase 1 (`?versioning`, `?tagging`, `?policy`, ...; `?acl` with a
-  method other than `GET` or `PUT`),
-  POST uploads → `NotImplemented` (501), except `GET` of an object's `?tagging`: `GetObjectTagging`, an empty `TagSet`
-  for an object that exists (AWS CLI 2 asks before a copy in parts; no object can have tags). `PUT` with `uploadId` is
-  always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an
-  object with `x-amz-copy-source` is `CopyObject`. Other query parameters (`x-id`,
-  `response-*`, `versionId`) do not affect routing
+- `OPTIONS` is a CORS preflight and never routed (below). Methods other than `GET HEAD PUT POST DELETE`, or anything but
+  `GET` on `/` → `MethodNotAllowed` (with `Method` and `ResourceType`). Known subresources outside Phase 1
+  (`?versioning`, `?tagging`, `?policy`, ...; `?acl` with a method other than `GET` or `PUT`, `?cors` on a bucket with a
+  method other than `GET`, `PUT` or `DELETE`), POST uploads → `NotImplemented` (501), except `GET` of an object's
+  `?tagging`: `GetObjectTagging`, an empty `TagSet` for an object that exists (AWS CLI 2 asks before a copy in parts; no
+  object can have tags). `PUT` with `uploadId` is always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source`
+  (even without `partNumber`); any other `PUT` of an object with `x-amz-copy-source` is `CopyObject`. Other query
+  parameters (`x-id`, `response-*`, `versionId`) do not affect routing
+- `GET`, `PUT` and `DELETE` of a bucket's `?cors` are GetBucketCors, PutBucketCors and DeleteBucketCors, routed before
+  the other PUTs and DELETEs, so that none of them creates or deletes the bucket. One subresource is served at a time
 - `PlainRequest.of` (after authentication, before routing) makes the plain form the router, `RequestBody` and the
   operations read: path-style (above) and, for a presigned request, with the query's `x-amz-*` parameters as headers
   (below). `S3Request.http` is that form; `S3Request.received` is the request as sent, whose body must not be read
@@ -67,10 +69,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `responseHeaders` are sent with it, and
   `NotModified` (`304`, for L6's conditional GET/HEAD) has `ETag` and `Last-Modified` and neither body nor
   `Content-Type`
-- Authentication (`SigV4Authenticator`, before anything else, on the request as sent): SigV4 in the `Authorization`
-  header or a presigned URL's query (below), service `s3`, the handler's region. Neither → `AccessDenied` (SigV2 query
-  → `InvalidRequest`, saying to sign with SigV4, in boto3 `Config(signature_version='s3v4')`); `Authorization` together
-  with presigned or SigV2 query parameters → `InvalidArgument` ("Only one auth mechanism allowed", `ArgumentName`
+- Authentication (`SigV4Authenticator`, before anything else but for `OPTIONS`, on the request as sent): SigV4 in the
+  `Authorization` header or a presigned URL's query (below), service `s3`, the handler's region. Neither →
+  `AccessDenied` (SigV2 query → `InvalidRequest`, saying to sign with SigV4, in boto3
+  `Config(signature_version='s3v4')`); `Authorization` together with presigned or SigV2 query parameters →
+  `InvalidArgument` ("Only one auth mechanism allowed", `ArgumentName`
   `Authorization`). For the header: another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential
   scope, wrong region (with `<Region>`, for SDK redirects), service, terminal or credential date →
   `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
@@ -136,9 +139,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   streams and checks them at its end: a mismatch or an invalid trailer value → `BadDigest`.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
-- `S3Handler.handle`: authenticate, `PlainRequest.of`, route, `RequestBody.prepare`, then `dispatch(request,
-  RequestContext(requestId, accessKeyId, account, contentLength, digests))` (overridable; a synchronous throw counts as
-  a failure). `contentLength` is
+- `S3Handler.handle`: an `OPTIONS` goes to `CorsResponses.preflight`; any other request, its response decorated by
+  `CorsResponses.decorate`, is authenticated, then `PlainRequest.of`, route, `RequestBody.prepare`, then
+  `dispatch(request, RequestContext(requestId, accessKeyId, account, contentLength, digests))` (overridable; a
+  synchronous throw counts as a failure). `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
   failures are rendered as themselves, and any failed request's body is cancelled (whoever refused it); any other failure is logged to `System.err` and becomes `InternalError`
@@ -155,7 +159,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
     DeleteObject, each key of DeleteObjects; a copy's target
   - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning
-  - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl
+  - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors (the actions
+    `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`)
   - every account: CreateBucket, ListBuckets (which lists its own buckets only)
   A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
   for everyone. `x-amz-expected-bucket-owner`, and `x-amz-source-expected-bucket-owner` for a copy's source, must be
@@ -189,7 +194,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   Phase 1
   backends refuse a later-phase field that is set
   (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so
-  backends need not implement it. A copy has the source's content, ETag, checksum, parts count and part boundaries,
+  backends need not implement it. `getBucketCors` (`Option[CorsConfiguration]`), `putBucketCors` (replaces all rules)
+  and `deleteBucketCors` (succeeds without rules) keep a bucket's CORS rules, which go with the bucket; a put or delete
+  that completed is seen by every call that begins later. Their defaults: get checks through `headBucket` and answers
+  `None`, the others are `NotImplemented`. The handler also calls `getBucketCors` with `Authorize.Always`, for
+  preflights and responses, and only to match: the lookup never shows the rules. A backend bounds its reads: the handler
+  sets no timer. A copy has the source's content, ETag, checksum, parts count and part boundaries,
   and `selectSource` sees the info of exactly what is copied. Conditional writes and deletes are part of the contract:
   a `precondition` (`WritePrecondition.check`, judged at commit) or `condition` (`DeleteCondition.check`, judged
   as the object is removed) is honoured, never ignored; PUT and Complete over no object fail `If-Match` with
@@ -384,6 +394,43 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `UploadId`, `Initiator`, `Owner`, `StorageClass`, `Initiated`, checksum algorithm and type), `CommonPrefixes`,
     `EncodingType`; with `url`, `Key`, `Prefix`, `Delimiter`, `KeyMarker`, `NextKeyMarker` and common prefixes
     are percent-encoded
+- CORS calls (`CorsOperations`, `CorsDocument`; `x-amz-expected-bucket-owner` counts):
+  - PutBucketCors: the bucket is checked (`headBucket` for `s3:PutBucketCORS`) before the body is read, and again by
+    `putBucketCors`. `200`, empty; it replaces all rules. `Content-MD5` and checksums are verified if sent, not required
+  - The body is `CORSConfiguration` (any namespace) of `CORSRule`s, each of `ID`, `AllowedHeader`, `AllowedMethod`,
+    `AllowedOrigin`, `ExposeHeader` and `MaxAgeSeconds`, values trimmed. In order: over 64 KiB (declared or read), not
+    XML, another root, no rule, an element with no place there, `ID` or `MaxAgeSeconds` twice, `MaxAgeSeconds` not an
+    integer from 0 to 2^31-1, a rule without a method or an origin → `MalformedXML`; then over 100 rules →
+    `InvalidRequest`; then, rule by rule, `InvalidRequest` for an `ID` over 255 characters, a method other than exactly
+    `GET`, `PUT`, `POST`, `DELETE`, `HEAD`, two `*` in an origin or allowed header, any `*` in an exposed header, an
+    origin that is empty or not all visible ASCII, a header that is no header name. What is sent back in headers cannot
+    break one
+  - GetBucketCors: `200` with the rules and values in the order given; without rules `404 NoSuchCORSConfiguration`.
+    DeleteBucketCors: `204`, also without rules
+- Matching (`CorsMatching`): the first rule, in order, that allows the origin (equal, case and all, or a pattern whose
+  one `*` stands for any characters, none included, prefix and suffix not overlapping), the method, and, on a preflight,
+  every name of `Access-Control-Request-Headers` (every such header, split at commas, trimmed, empty skipped), in any
+  case, by the same patterns. Several `Origin` headers, or an empty one, match no rule, not even `*`
+- Preflight (`CorsResponses.preflight`; every `OPTIONS`): no authentication; a signature, the query and the key's length
+  are not looked at, nor whether the key exists; the body is cancelled unread. The bucket is the path's or the
+  hostname's. In order: a URI that does not parse (a bad escape in the path, a hostname bucket no hostname could have) →
+  `InvalidURI`; no `Origin` → `400 BadRequest`; `Access-Control-Request-Method` missing or not one of the five → `400
+  BadRequest` (nothing is read from storage so far); no bucket (`/`), no such bucket or no rules → `403 AccessForbidden`
+  "CORSResponse: CORS is not enabled for this bucket."; no rule matches → `403 AccessForbidden` "CORSResponse: This CORS
+  request is not allowed.", with `Vary`; else `200`, empty, with the headers below. Both `403`s have `Method` (the one
+  asked for) and `ResourceType`. A failed lookup is answered with its error
+- Other responses (`CorsResponses.decorate`): for a request with an `Origin` whose path or hostname names a bucket, the
+  lookup starts before authentication and runs beside the request; the response waits for both. It depends on the bucket
+  alone, so a request whose key is too long or does not decode has the headers too. Everything the handler answers has
+  them: errors, `304`, `HEAD`, refused signatures, the early `200` of a slow UploadPartCopy; what the Netty adapter
+  refuses itself has none. A lookup that fails changes nothing but the headers (there are none) and is logged, unless it
+  is `NoSuchBucket`. The method matched is `Access-Control-Request-Method` if sent, else the request's
+- CORS headers, in order: `Access-Control-Allow-Origin` (`*` if the rule has the origin `*`, else the request's),
+  `-Allow-Credentials: true` (not with `*`), `-Allow-Methods` (all the rule's, `, `), `-Allow-Headers` (preflight only:
+  the requested ones, lowercased), `-Expose-Headers` and `-Max-Age` (the rule's), each left out when empty; then `Vary:
+  Origin, Access-Control-Request-Headers, Access-Control-Request-Method`, which every response to a request with an
+  `Origin` to a bucket with rules has, matched or not (but for a preflight's `400`s), so that a shared cache keeps the
+  answers apart. Without an `Origin` there is no lookup and no `Vary`
 - Every Phase 1 operation is served; later-phase ones are refused by the router with `NotImplemented`
 
 ## Netty adapter behavior
@@ -437,7 +484,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
   (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
   `partNumber` reads); copy (`copyObject`, over all of them); part copy (`uploadPartCopy`); access (each operation's
-  check, over all of them)
+  check, over all of them); CORS (the three calls, their check, the rules' life with their bucket)
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -472,7 +519,8 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `--base-domain D` (repeatable) sets `S3Config.baseDomains`
 - The boto3 smoke also GETs and PUTs through presigned URLs fetched with `urllib`, path-style and, on
   `bucket.localhost`, virtual-hosted: `boto3.sh` starts the server with `--base-domain localhost`, and an external
-  `S3_ENDPOINT` must be configured with it too
+  `S3_ENDPOINT` must be configured with it too. It also sets CORS rules and, through presigned URLs, sends the
+  preflights and requests of an allowed origin and another
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too

@@ -17,7 +17,8 @@ owner has access to it; the storage backend may hold grants of read, write or bo
 - Read allows GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket and reading a copy's source. Write
   allows PutObject, the multipart writes and ListParts, the deletes and writing a copy's target. It does not include
   read. Either allows ListMultipartUploads, GetBucketLocation and GetBucketVersioning
-- DeleteBucket and the ACL calls are the owner's alone. Every account may create buckets, and lists its own
+- DeleteBucket, the ACL calls and the [CORS](#cors) calls are the owner's alone. Every account may create buckets, and
+  lists its own
 - Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for everyone.
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
 - The check comes before anything about the bucket's content, and before the request's body is read, except that
@@ -109,8 +110,9 @@ class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConform
 
 A backend built in stages can mix the area traits one at a time, in order. Each uses only its own operations and
 those of the areas before it: `BucketConformance`, `ObjectConformance`, `ListingConformance`,
-`MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`, then
-`AccessConformance`.
+`MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`,
+`AccessConformance`, then `CorsConformance` (for a backend that keeps CORS rules). `StorageBackendConformance` has
+them all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -158,6 +160,47 @@ None is configured by default.
 - boto3 uses path-style with a custom endpoint unless given `Config(s3={"addressing_style": "virtual"})`.
   `bucket.localhost` usually resolves without DNS setup, with `localhost` as a base domain
 
+## CORS
+
+A web page of another origin can use a bucket, above all to upload and download through presigned URLs, once the
+bucket has CORS rules that allow it. Rules for uploads from a browser, in `cors.json`:
+
+```json
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["https://app.example.com"],
+      "AllowedMethods": ["GET", "PUT", "POST", "DELETE"],
+      "AllowedHeaders": ["*"],
+      "ExposeHeaders": ["ETag"],
+      "MaxAgeSeconds": 3000
+    }
+  ]
+}
+```
+
+```
+aws s3api put-bucket-cors --endpoint-url http://127.0.0.1:9000 --bucket photos --cors-configuration file://cors.json
+```
+
+`GET` and `PUT` download and upload; a multipart upload also needs `POST` to start and complete it, `DELETE` to abort
+it, and `ETag` exposed, for the page to read each part's.
+
+- PutBucketCors, GetBucketCors and DeleteBucketCors are the bucket owner's alone; no grant allows them. A bucket has at
+  most 100 rules, in at most 64 KiB. The first rule that allows the origin, the method and every requested header
+  answers
+- A rule lets a browser show a page the answer. It gives no right to anything: the request is still signed and checked
+- A preflight (`OPTIONS`) is not signed, so anyone can send one, and it reads the bucket's rules from storage, as does
+  every request with an `Origin` to a bucket, signed or not
+- A change of the rules applies to every request that begins after it. A browser may hold on to a preflight's answer for
+  the rule's `MaxAgeSeconds`
+- Errors, refused signatures included, carry the CORS headers too, so the page can read them
+- `Vary` names `Origin` on every response to a request with one, if the bucket has rules. A response to a request
+  without an `Origin` has neither `Vary` nor CORS headers, so a URL loaded both ways (by an `<img>` and by `fetch`,
+  say) can be cached without CORS headers and then be refused by the browser. Load it one way only
+- A backend keeps the rules with `getBucketCors`, `putBucketCors` and `deleteBucketCors`. Without them a bucket has
+  none, and PutBucketCors and DeleteBucketCors are `NotImplemented`
+
 ## Running against real clients
 
 The `netty` module includes a standalone server over the in-memory backend, for trying clients against. Its data
@@ -175,7 +218,8 @@ Smoke scripts start the server on a free port, run a client through bucket, obje
 and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its client is not
 installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv` environment and
 also tries presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs `localhost` as a base
-domain for it). `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc). The s3fs and
+domain for it), and CORS rules with the preflights and requests of an allowed and another origin. `mc` is the MinIO
+Client (its last open-source release, from github.com/minio/mc). The s3fs and
 mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
 delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
 these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage
@@ -211,7 +255,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-26, 290 of 998 tests pass (29.1%). Most failures are features outside Phase 1 (versioning, public and
+As of 2026-12-26, 291 of 998 tests pass (29.2%). Most failures are features outside Phase 1 (versioning, public and
 per-user ACLs, policies, Object Lock, encryption, POST uploads, SigV2); the remaining Phase 1
 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

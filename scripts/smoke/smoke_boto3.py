@@ -42,15 +42,21 @@ def refused(call, **request):
         check(False, f"{request}: not refused")
 
 
-def fetch(url, method="GET", body=None, headers=None):
-    """The status and body of the answer to `url`, fetched without boto3 and so without credentials."""
+def answer(url, method="GET", body=None, headers=None):
+    """The status, headers and body of the answer to `url`, fetched without boto3 and so without credentials."""
     request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, response.read()
+            return response.status, response.headers, response.read()
     except urllib.error.HTTPError as e:
         with e:
-            return e.code, e.read()
+            return e.code, e.headers, e.read()
+
+
+def fetch(url, method="GET", body=None, headers=None):
+    """`answer` without the headers."""
+    status, _, body = answer(url, method, body, headers)
+    return status, body
 
 
 def altered(url):
@@ -100,6 +106,70 @@ def presigned_both_ways():
                               ("virtual", f"http://localhost:{port}", f"http://{BUCKET}.localhost:{port}/")):
         config = Config(signature_version="s3v4", s3={"addressing_style": style})
         presigned(boto3.client("s3", endpoint_url=url, region_name="us-east-1", config=config), start)
+
+
+def cors(s3):
+    """CORS rules for BUCKET, and what a browser on an allowed origin, or another, then gets through presigned URLs."""
+    origin, other = "https://app.example", "https://evil.example"
+    target = {"Bucket": BUCKET, "Key": "cors"}
+
+    def rules_missing():
+        try:
+            s3.get_bucket_cors(Bucket=BUCKET)
+        except ClientError as e:
+            code = e.response["Error"]["Code"]
+            check(code == "NoSuchCORSConfiguration", f"GetBucketCors without rules: {code}")
+        else:
+            check(False, "GetBucketCors without rules: not refused")
+
+    def allowed(headers, what):
+        check(headers["Access-Control-Allow-Origin"] == origin, f"{what}: headers {headers.items()}")
+        check(headers["Access-Control-Expose-Headers"] == "ETag", f"{what}: headers {headers.items()}")
+
+    rules_missing()
+    rules = [{"AllowedMethods": ["GET", "PUT"], "AllowedOrigins": [origin], "AllowedHeaders": ["*"],
+              "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 60}]
+    s3.put_bucket_cors(Bucket=BUCKET, CORSConfiguration={"CORSRules": rules})
+    got = s3.get_bucket_cors(Bucket=BUCKET)["CORSRules"]
+    check(got == rules, f"CORS rules {got}")
+
+    signer = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1",
+                          config=Config(signature_version="s3v4"))
+    put = signer.generate_presigned_url("put_object", Params={**target, "ContentType": "text/plain"}, ExpiresIn=60)
+    get = signer.generate_presigned_url("get_object", Params=target, ExpiresIn=60)
+
+    def preflight(asking):
+        return answer(put, "OPTIONS", headers={"Origin": asking, "Access-Control-Request-Method": "PUT",
+                                               "Access-Control-Request-Headers": "content-type"})
+
+    status, headers, body = preflight(origin)
+    check(status == 200, f"preflight: {status} {body!r}")
+    allowed(headers, "preflight")
+    check(headers["Access-Control-Allow-Headers"] == "content-type", f"preflight: headers {headers.items()}")
+    check("PUT" in headers["Access-Control-Allow-Methods"], f"preflight: headers {headers.items()}")
+    check(headers["Access-Control-Max-Age"] == "60", f"preflight: headers {headers.items()}")
+
+    status, headers, body = answer(put, "PUT", b"from a browser", {"Origin": origin, "Content-Type": "text/plain"})
+    check(status == 200, f"cross-origin PUT: {status} {body!r}")
+    allowed(headers, "cross-origin PUT")
+    status, headers, body = answer(get, headers={"Origin": origin})
+    check((status, body) == (200, b"from a browser"), f"cross-origin GET: {status} {body!r}")
+    allowed(headers, "cross-origin GET")
+    status, headers, body = answer(altered(get), headers={"Origin": origin})
+    check(status == 403 and b"SignatureDoesNotMatch" in body, f"altered signature: {status} {body!r}")
+    allowed(headers, "altered signature")
+
+    status, headers, body = preflight(other)
+    check(status == 403 and b"AccessForbidden" in body, f"preflight of another origin: {status} {body!r}")
+    status, headers, body = answer(get, headers={"Origin": other})
+    check(status == 200, f"GET of another origin: {status} {body!r}")
+    check(headers["Access-Control-Allow-Origin"] is None, f"GET of another origin: headers {headers.items()}")
+
+    s3.delete_bucket_cors(Bucket=BUCKET)
+    rules_missing()
+    status, headers, body = preflight(origin)
+    check(status == 403 and b"AccessForbidden" in body, f"preflight without rules: {status} {body!r}")
+    s3.delete_object(**target)
 
 
 def main():
@@ -168,6 +238,7 @@ def main():
     check(left == 0, f"{left} objects left after the conditional delete")
 
     presigned_both_ways()
+    cors(s3)
 
     everything = keys + ["small"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})
