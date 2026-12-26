@@ -127,8 +127,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   The check comes before anything about the bucket's content: a refused caller learns neither whether a key or upload
   exists nor whether a condition holds, and none of its body is read. Checks of the request alone (malformed or refused
   arguments and headers) may come first. CompleteMultipartUpload and DeleteObjects read their own XML body before the
-  check, since the backend call needs what it says. A condition on a write or delete needs no right but the operation's
-  own, so a write-only account can learn by `If-Match` whether an object has an ETag
+  check, since the backend call needs what it says. A condition may need a second right (`Authorization.writing` and
+  `deleting`), as AWS documents: `If-Match` on a write, `*` included, and an ETag to match on a delete need
+  `s3:GetObject` too; `If-None-Match: *`, and `If-Match: *` on a delete, do not. A delete's size and date, of which
+  AWS says nothing, need it as an ETag does. Without it the answer is `AccessDenied`, whatever the condition's outcome.
+  In DeleteObjects each `Object` is judged with its own condition
 - ACLs: there are none, as on an S3 bucket with ACLs disabled. GetBucketAcl and GetObjectAcl answer an
   `AccessControlPolicy` with the owner (an object's is the account that wrote it) and one `FULL_CONTROL` grant to it.
   PutBucketAcl and PutObjectAcl change nothing and succeed only for `x-amz-acl: private` (an object also takes

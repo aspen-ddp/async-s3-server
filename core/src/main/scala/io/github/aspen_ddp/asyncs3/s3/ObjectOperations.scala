@@ -31,7 +31,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         request.http.body.cancel()
         Future.failed(error)
       case Right((length, precondition, metadata)) =>
-        val authorize = Authorization.ofRequest(request, context, S3Action.PutObject)
+        val authorize = Authorization.ofRequest(request, context, Authorization.writing(precondition)*)
         backend
           .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
             context.account, metadata, precondition))
@@ -92,7 +92,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     checked match
       case Left(error) => Future.failed(error)
       case Right(condition) =>
-        val authorize = Authorization.ofRequest(request, context, S3Action.DeleteObject)
+        val authorize = Authorization.ofRequest(request, context, Authorization.deleting(condition)*)
         backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, condition = condition))
           .map(_ => HttpResponse(204))
 

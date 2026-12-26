@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, Permission}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, DeleteCondition, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
@@ -65,23 +65,44 @@ object Authorization:
     */
   def authorize(account: AccountId, action: S3Action, bucket: String, key: Option[String],
     expectedOwners: Seq[String] = Nil): Authorize =
+    authorizeAll(account, Seq(action), bucket, key, expectedOwners)
+
+  /** `authorize` for a request that needs every one of `actions`. */
+  def authorizeAll(account: AccountId, actions: Seq[S3Action], bucket: String, key: Option[String],
+    expectedOwners: Seq[String] = Nil): Authorize =
     access =>
       ownedBy(expectedOwners)(access).flatMap: _ =>
-        Either.cond(allows(account, action, access), (), S3Error.AccessDenied())
+        Either.cond(actions.forall(allows(account, _, access)), (), S3Error.AccessDenied())
+
+  /** What a write with `precondition` is checked for. As on AWS, `If-Match` needs `s3:GetObject` too, since its outcome
+    * tells of the object there; `If-None-Match` does not.
+    */
+  def writing(precondition: Option[WritePrecondition]): Seq[S3Action] = precondition match
+    case Some(WritePrecondition.IfMatch(_)) => Seq(S3Action.PutObject, S3Action.GetObject)
+    case Some(WritePrecondition.IfNoneMatch) | None => Seq(S3Action.PutObject)
+
+  /** What a delete with `condition` is checked for. As on AWS, an ETag to match needs `s3:GetObject` too, and `*` does
+    * not. AWS does not say what a size or a date needs; they tell as much as an ETag, so they need the same.
+    */
+  def deleting(condition: Option[DeleteCondition]): Seq[S3Action] =
+    if condition.exists(c => c.etag.exists(_ != "*") || c.lastModified.isDefined || c.size.isDefined) then
+      Seq(S3Action.DeleteObject, S3Action.GetObject)
+    else
+      Seq(S3Action.DeleteObject)
 
   /** The check of the bucket's owner alone: that each of `expectedOwners` is its id. */
   private def ownedBy(expectedOwners: Seq[String]): Authorize =
     access => Either.cond(expectedOwners.forall(_ == access.owner.toString), (), S3Error.AccessDenied())
 
-  /** The check that the requester may perform `action` on the request's bucket or object, whose owner must be the one
-    * `x-amz-expected-bucket-owner` names, if sent.
+  /** The check that the requester may perform every one of `actions` on the request's bucket or object, whose owner
+    * must be the one `x-amz-expected-bucket-owner` names, if sent.
     */
-  private[s3] def ofRequest(request: S3Request, context: RequestContext, action: S3Action): Authorize =
+  private[s3] def ofRequest(request: S3Request, context: RequestContext, actions: S3Action*): Authorize =
     val (bucket, key) = request.resource match
       case Resource.Bucket(name) => (name, None)
       case Resource.Object(name, key) => (name, Some(key))
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
-    authorize(context.account, action, bucket, key, expectedOwners(request))
+    authorizeAll(context.account, actions, bucket, key, expectedOwners(request))
 
   /** `x-amz-expected-bucket-owner`'s check alone, where the requester's rights are checked later. */
   private[s3] def ofExpectedOwner(request: S3Request): Authorize = ownedBy(expectedOwners(request))

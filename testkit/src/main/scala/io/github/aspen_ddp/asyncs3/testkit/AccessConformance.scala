@@ -80,7 +80,8 @@ trait AccessConformance extends ConformanceSupport:
   private def forbidden(name: String)(run: => Future[Any]): Op = Op(name, false, false, () => run)
 
   /** `deleteObjects` of one object, failing with that key's error. */
-  private def deleteOne(authorize: String => Authorize, bucket: String, id: ObjectIdentifier): Future[DeleteResult] =
+  private def deleteOne(authorize: ObjectIdentifier => Authorize, bucket: String, id: ObjectIdentifier)
+    : Future[DeleteResult] =
     backend.deleteObjects(DeleteObjectsRequest(authorize, bucket, Vector(id))).flatMap: results =>
       results.head._2.fold(Future.failed, Future.successful)
 
@@ -115,7 +116,7 @@ trait AccessConformance extends ConformanceSupport:
       Op("deleteObject", false, true, () =>
         backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "doomed"), b, "doomed"))),
       Op("deleteObjects", false, true, () =>
-        deleteOne(key => on(A.DeleteObject, key), b, ObjectIdentifier("doomed2"))),
+        deleteOne(id => on(A.DeleteObject, id.key), b, ObjectIdentifier("doomed2"))),
       Op("createMultipartUpload", false, true, () =>
         backend.createMultipartUpload(CreateUploadRequest(on(A.PutObject, "up"), b, "up", w.stranger))),
       Op("uploadPart", false, true, () =>
@@ -249,11 +250,11 @@ trait AccessConformance extends ConformanceSupport:
         forbidden("putObject, If-Match of no key")(put("no", WritePrecondition.IfMatch("*"))),
         forbidden("putObject, If-None-Match")(put("k", WritePrecondition.IfNoneMatch)),
         forbidden("deleteObject, no key")(backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "no"), b, "no"))),
-        forbidden("deleteObjects, no key")(deleteOne(key => on(A.DeleteObject, key), b, ObjectIdentifier("no"))),
+        forbidden("deleteObjects, no key")(deleteOne(id => on(A.DeleteObject, id.key), b, ObjectIdentifier("no"))),
         forbidden("deleteObject, condition")(
           backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "k"), b, "k", condition = Some(no)))),
         forbidden("deleteObjects, condition")(
-          deleteOne(key => on(A.DeleteObject, key), b, ObjectIdentifier("k", condition = Some(no)))),
+          deleteOne(id => on(A.DeleteObject, id.key), b, ObjectIdentifier("k", condition = Some(no)))),
         forbidden("copyObject into, no source")(backend.copyObject(copyInto("no"))),
         forbidden("copyObject into, If-None-Match")(
           backend.copyObject(copyInto("k").copy(precondition = Some(WritePrecondition.IfNoneMatch)))),
@@ -308,7 +309,7 @@ trait AccessConformance extends ConformanceSupport:
     for
       w <- world()
       results <- backend.deleteObjects(DeleteObjectsRequest(
-        key => check(if key == "doomed" then w.owner else w.stranger, S3Action.DeleteObject, w.bucket, key),
+        id => check(if id.key == "doomed" then w.owner else w.stranger, S3Action.DeleteObject, w.bucket, id.key),
         w.bucket, Vector(ObjectIdentifier("k"), ObjectIdentifier("doomed"))))
       listed <- backend.listObjects(ListObjectsRequest(Always, w.bucket))
     yield
@@ -316,6 +317,19 @@ trait AccessConformance extends ConformanceSupport:
       assert(results(0)._2.left.exists(_.isInstanceOf[S3Error.AccessDenied]))
       assert(results(1)._2.isRight)
       assert(listed.objects.map(_.key) == Vector("doomed2", "k"))
+
+  conformance("deleteObjects asks for each mention of a key"):
+    val refused = ObjectIdentifier("k", condition = Some(DeleteCondition(size = Some(0))))
+    for
+      w <- world()
+      results <- backend.deleteObjects(DeleteObjectsRequest(
+        id => check(if id == refused then w.stranger else w.owner, S3Action.DeleteObject, w.bucket, id.key),
+        w.bucket, Vector(refused, ObjectIdentifier("k"))))
+      listed <- backend.listObjects(ListObjectsRequest(Always, w.bucket))
+    yield
+      assert(results(0)._2.left.exists(_.isInstanceOf[S3Error.AccessDenied]))
+      assert(results(1)._2.isRight)
+      assert(!listed.objects.exists(_.key == "k"))
 
   conformance("a putObject whose bucket another account recreates while its body is read stores nothing there"):
     val (name, data) = (uniqueBucket(), bytes("late"))

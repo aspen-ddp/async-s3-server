@@ -22,7 +22,8 @@ owner has access to it; the storage backend may hold grants of read, write or bo
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
 - The check comes before anything about the bucket's content, and before the request's body is read, except that
   CompleteMultipartUpload and DeleteObjects read their own XML body first: the backend call needs it
-- A conditional write or delete needs only the right for the write or delete itself
+- As on AWS, a write with `If-Match` needs read as well as write, and so does a delete with `If-Match` of an ETag, or
+  with a size or a date to match. `If-None-Match: *`, and a delete with `If-Match: *`, need only write
 
 There are no users within accounts, no policies, no anonymous access and no ACLs. Every bucket and object is private,
 as in an S3 bucket with ACLs disabled: GetBucketAcl and GetObjectAcl answer the owner with `FULL_CONTROL`, and

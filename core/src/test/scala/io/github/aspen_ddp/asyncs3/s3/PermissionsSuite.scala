@@ -192,6 +192,53 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
       val (r, body) = world.request(Other, method, path, headers = headers)
       assert(r.status == 403 && code(body).contains("AccessDenied"), s"$method $path $headers")
 
+  /** Conditions of a write or a delete of `/bucket/<key>`, each with the status the request has where it is allowed. */
+  private val etag = md5("hello world").map(b => f"${b & 0xff}%02x").mkString
+  private val readingConditions = Seq(
+    ("PUT", "k", Seq("If-Match" -> etag), 200),
+    ("PUT", "k", Seq("If-Match" -> "\"no\""), 412),
+    ("PUT", "k", Seq("If-Match" -> "*"), 200),
+    ("PUT", "missing", Seq("If-Match" -> etag), 404),
+    ("PUT", "k", Seq("x-amz-copy-source" -> "/others/k", "If-Match" -> etag), 200),
+    ("DELETE", "k", Seq("If-Match" -> etag), 204),
+    ("DELETE", "k", Seq("If-Match" -> "\"no\""), 412),
+    ("DELETE", "missing", Seq("If-Match" -> etag), 204),
+    ("DELETE", "k", Seq("x-amz-if-match-size" -> "11"), 204),
+    ("DELETE", "k", Seq("If-Match" -> "*", "x-amz-if-match-size" -> "1"), 412),
+    ("DELETE", "k", Seq("x-amz-if-match-last-modified-time" -> "2001-01-01T00:00:00Z"), 412))
+  private val otherConditions = Seq(
+    ("PUT", "k", Seq("If-None-Match" -> "*"), 412),
+    ("PUT", "missing", Seq("If-None-Match" -> "*"), 200),
+    ("DELETE", "k", Seq("If-Match" -> "*"), 204))
+
+  test("a condition on an object's ETag, size or date needs the read right too, any other does not"):
+    for
+      (conditions, reads) <- Seq(readingConditions -> true, otherConditions -> false)
+      (method, key, headers, status) <- conditions
+      rights <- Seq(Set(Read), Set(Write), Set(Read, Write))
+    do
+      val world = World()
+      world.grant("bucket", Other, rights)
+      val before = world.state
+      val (r, body) = world.request(Other, method, s"/bucket/$key", headers = headers)
+      val clue = s"$method $key $headers, granted $rights"
+      if rights(Write) && (rights(Read) || !reads) then assert(r.status == status, clue)
+      else
+        assert(r.status == 403 && code(body).contains("AccessDenied"), clue)
+        assert(world.state == before, clue)
+
+  test("a CompleteMultipartUpload with If-Match needs the read right too, one with If-None-Match does not"):
+    for
+      (header, status) <- Seq(("If-Match" -> "\"no\"") -> 404, ("If-None-Match" -> "*") -> 200)
+      rights <- Seq(Set(Write), Set(Read, Write))
+    do
+      val world = World()
+      world.grant("bucket", Other, rights)
+      val complete = world.operations().find(_.name == "CompleteMultipartUpload").get
+      val answer = world.run(complete, Other, header)
+      if rights(Read) || header._1 == "If-None-Match" then assert(answer._1.status == status, s"$header $rights")
+      else assertDenied(complete, answer)
+
   test("a copy within one bucket needs both rights in it"):
     val copy = Seq("x-amz-copy-source" -> "/bucket/k")
     for (rights, status) <- Seq(Set(Read) -> 403, Set(Write) -> 403, Set(Read, Write) -> 200) do
@@ -273,6 +320,24 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
     assert(r.status == 200)
     assert(entries(body, "Deleted").flatMap(_._1) == Seq("k", "missing") && entries(body, "Error").isEmpty)
     assert(world.request(Creds, "GET", "/bucket/k")._1.status == 404)
+
+  test("DeleteObjects needs the read right for an object whose condition asks for it, and for no other"):
+    val objects = Seq("<Key>k</Key><ETag>no</ETag>", "<Key>k</Key><Size>1</Size>",
+      "<Key>k</Key><LastModifiedTime>2001-01-01T00:00:00Z</LastModifiedTime>", "<Key>missing</Key><ETag>no</ETag>",
+      "<Key>k</Key><ETag>*</ETag>", "<Key>k</Key>")
+    val xml = objects.map(o => s"<Object>$o</Object>").mkString("<Delete>", "", "</Delete>")
+    val digest = "Content-MD5" -> Base64.getEncoder.encodeToString(md5(xml))
+    val denied = Some("AccessDenied")
+    val failed = Some("PreconditionFailed")
+    for (rights, errors) <- Seq(
+      Set(Write) -> Seq("k" -> denied, "k" -> denied, "k" -> denied, "missing" -> denied),
+      Set(Read, Write) -> Seq("k" -> failed, "k" -> failed, "k" -> failed)) do
+      val world = World()
+      world.grant("bucket", Other, rights)
+      val (r, body) = world.request(Other, "POST", "/bucket", "delete", Seq(digest), xml)
+      assert(r.status == 200)
+      assert(entries(body, "Error") == errors.map((key, error) => Some(key) -> error), rights)
+      assert(world.request(Creds, "GET", "/bucket/k")._1.status == 404)
 
   test("DeleteObjects of a missing bucket, or with a wrong expected owner, fails whole"):
     val world = World()

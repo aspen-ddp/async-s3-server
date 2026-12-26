@@ -192,8 +192,11 @@ final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Bo
 final case class ObjectIdentifier(key: String, versionId: Option[String] = None,
   condition: Option[DeleteCondition] = None)
 
-/** `authorize` gives the check of each key: its `Left` is that key's result, and leaves the others unaffected. */
-final case class DeleteObjectsRequest(authorize: String => Authorize, bucket: String, objects: Vector[ObjectIdentifier])
+/** `authorize` gives the check of each of `objects`: its `Left` is that object's result, and leaves the others
+  * unaffected. It depends on the condition, so two mentions of one key may have different checks.
+  */
+final case class DeleteObjectsRequest(authorize: ObjectIdentifier => Authorize, bucket: String,
+  objects: Vector[ObjectIdentifier])
 
 /** A listing page, for ListObjects V1 and V2 alike (the core maps marker, start-after and continuation tokens
   * onto `after`). Keys are ordered by their UTF-8 bytes. Only keys starting with `prefix` and greater than `after`

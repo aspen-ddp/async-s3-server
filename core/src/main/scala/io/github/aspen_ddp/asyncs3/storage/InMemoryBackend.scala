@@ -191,7 +191,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       val b = bucket(request.bucket)
       request.objects.foreach(id => refuseVersion(id.versionId))
       request.objects.map: id =>
-        id -> request.authorize(id.key)(b.access).flatMap(_ => delete(b, id.key, id.condition))
+        id -> request.authorize(id)(b.access).flatMap(_ => delete(b, id.key, id.condition))
 
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
     val ListObjectsRequest(authorize, name, prefix, delimiter, after, maxKeys) = request

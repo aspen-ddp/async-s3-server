@@ -90,8 +90,8 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
           objectSize <- parseObjectSize(headers)
           checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(Authorization.ofRequest(request, context, S3Action.PutObject), bucket, key,
-          uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
+        yield CompleteUploadRequest(Authorization.ofRequest(request, context, Authorization.writing(precondition)*),
+          bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
       info <- backend.completeMultipartUpload(parsed)
     yield
