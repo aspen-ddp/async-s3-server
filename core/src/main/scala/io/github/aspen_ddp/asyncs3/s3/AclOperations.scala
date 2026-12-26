@@ -116,18 +116,26 @@ object AclOperations:
     else
       XmlReader.parse(body).left.map(_ => S3Error.MalformedACLError()).flatMap(judgeDocument(_, owner.toString))
 
-  /** A document must say what GetAcl answers: one grant, of `FULL_CONTROL` to `owner`, and no other `Owner`. Only the
-    * ids and the permission are compared.
+  /** A document must say what GetAcl answers: one grant, of `FULL_CONTROL` to `owner`, and no other `Owner`. An
+    * element where no ACL has one is malformed; a grantee that also names a `URI` or an `EmailAddress` is another
+    * grantee. Otherwise only the ids and the permission are compared.
     */
   private def judgeDocument(root: XmlElement, owner: String): Either[S3Error, Unit] =
     def texts(of: Vector[XmlElement], name: String) = of.flatMap(_.childrenNamed(name)).map(_.text.trim)
+    def holdsOnly(element: XmlElement, names: String*) = element.children.forall(c => names.contains(c.name))
     val lists = root.childrenNamed("AccessControlList")
-    if root.name != "AccessControlPolicy" || lists.size != 1 then Left(S3Error.MalformedACLError())
+    val grants = lists.flatMap(_.childrenNamed("Grant"))
+    val wellFormed = root.name == "AccessControlPolicy" && lists.size == 1 &&
+      holdsOnly(root, "Owner", "AccessControlList") &&
+      holdsOnly(lists.head, "Grant") &&
+      grants.forall(holdsOnly(_, "Grantee", "Permission"))
+    if !wellFormed then
+      Left(S3Error.MalformedACLError())
     else
-      val grants = lists.head.childrenNamed("Grant")
       val grantees = grants.flatMap(_.childrenNamed("Grantee"))
       val same = texts(root.childrenNamed("Owner"), "ID").forall(_ == owner) &&
         grants.size == 1 &&
         texts(grants, "Permission") == Vector(FullControl) &&
-        grantees.size == 1 && texts(grantees, "ID") == Vector(owner)
+        grantees.size == 1 && texts(grantees, "ID") == Vector(owner) &&
+        grantees.forall(g => g.child("URI").isEmpty && g.child("EmailAddress").isEmpty)
       Either.cond(same, (), S3Error.AccessControlListNotSupported())

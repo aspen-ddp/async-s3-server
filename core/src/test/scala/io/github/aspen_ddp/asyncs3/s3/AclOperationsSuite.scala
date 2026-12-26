@@ -166,6 +166,28 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
     for path <- Targets; (name, body) <- bodies do
       assertError(world.putAcl(path, body = body), 400, "AccessControlListNotSupported", s"$path $name")
 
+  test("PUT ?acl refuses the owner's id in a grantee that also names a group or an email address"):
+    val world = World()
+    val others = Seq("<URI>http://acs.amazonaws.com/groups/global/AllUsers</URI>",
+      "<EmailAddress>someone@example.com</EmailAddress>")
+    for path <- Targets; other <- others do
+      val body = policy(owner, grant(owner).replace("</ID>", s"</ID>$other"))
+      assertError(world.putAcl(path, body = body), 400, "AccessControlListNotSupported", s"$path $other")
+
+  test("an element where no ACL has one is MalformedACLError"):
+    val world = World()
+    val public = grant(stranger, "READ")
+    val good = policy(owner, grant(owner))
+    val bodies = Seq(
+      "a grant outside the list" -> good.replace("</AccessControlPolicy>", s"$public</AccessControlPolicy>"),
+      "a grant under another element of the root" ->
+        good.replace("</AccessControlPolicy>", s"<Extra>$public</Extra></AccessControlPolicy>"),
+      "a grant under another element of the list" -> policy(owner, grant(owner), s"<Extra>$public</Extra>"),
+      "a grant inside a grant" -> policy(owner, grant(owner).replace("</Grant>", s"$public</Grant>")),
+      "another element in a grant" -> policy(owner, grant(owner).replace("</Grant>", "<Extra/></Grant>")))
+    for path <- Targets; (name, body) <- bodies do
+      assertError(world.putAcl(path, body = body), 400, "MalformedACLError", s"$path $name")
+
   test("a body without an Owner is judged by its grant"):
     val world = World()
     val body = s"<AccessControlPolicy><AccessControlList>${grant(owner)}</AccessControlList></AccessControlPolicy>"
