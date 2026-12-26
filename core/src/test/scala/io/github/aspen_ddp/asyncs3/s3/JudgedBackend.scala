@@ -38,8 +38,10 @@ object JudgedBackend:
     ("owner", BucketAccess(account), true),
     ("read grant", BucketAccess(Someone, Map(account -> Set(Permission.Read))), true),
     ("read by everyone", ReadOnly, false),
+    ("write grant, read by everyone", ReadOnly.copy(grants = Map(account -> Set(Permission.Write))), false),
     ("listing of all", public(PublicRules(read = ReadAll, listAll = true)), true),
     ("listing of the key's prefix",
-      public(PublicRules(read = ReadAll, listPrefixes = Vector(KeyPattern(missing.dropRight(1), prefix = true)))), true),
+      public(PublicRules(read = ReadAll, listPrefixes = Vector(KeyPattern(missing.dropRight(1), prefix = true)))),
+      true),
     ("listing of another prefix",
       public(PublicRules(read = ReadAll, listPrefixes = Vector(KeyPattern("other/", prefix = true)))), false))

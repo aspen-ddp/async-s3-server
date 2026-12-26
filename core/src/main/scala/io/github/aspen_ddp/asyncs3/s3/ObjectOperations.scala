@@ -62,8 +62,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
 
   /** The read of the request's object, for GetObject and HeadObject. */
   private def judgedRead(request: S3Request, context: RequestContext): JudgedRead =
-    val (bucket, key) = objectOf(request)
-    JudgedRead(context.account, bucket, key, Authorization.ofRequest(request, context, S3Action.GetObject))
+    val (_, key) = objectOf(request)
+    JudgedRead(context.account, key, Authorization.ofRequest(request, context, S3Action.GetObject))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     readChecks(request) match

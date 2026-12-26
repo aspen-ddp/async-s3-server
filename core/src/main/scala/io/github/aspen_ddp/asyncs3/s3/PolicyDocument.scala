@@ -244,8 +244,3 @@ private[s3] object PolicyDocument:
     val values = items.collect { case Json.Str(value) => value }
     check(values.nonEmpty && values.size == items.size, s"$what is a string, or an array of at least one")
       .map(_ => values)
-
-  /** Every result of `f`, or its first failure. */
-  private def each[A, B](values: Vector[A])(f: A => Either[S3Error, B]): Either[S3Error, Vector[B]] =
-    values.foldLeft[Either[S3Error, Vector[B]]](Right(Vector.empty)): (done, value) =>
-      done.flatMap(results => f(value).map(results :+ _))

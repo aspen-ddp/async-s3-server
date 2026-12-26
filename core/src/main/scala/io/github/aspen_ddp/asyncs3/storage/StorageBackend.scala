@@ -150,8 +150,9 @@ final case class PutObjectRequest(
   * `selectSource` judges the source (the `x-amz-copy-source-if-*` conditions and what else depends on the source):
   * it sees the info of exactly what is then copied, from one snapshot, and its `Left` fails the call. A backend that
   * retries may call it again, on the source as it then is. `precondition` is on the object replaced, as for
-  * `PutObjectRequest`. A missing source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a
-  * call that fails for any of these changes nothing.
+  * `PutObjectRequest`, and is judged last: a missing source, then `selectSource`, fail the call before it. A missing
+  * source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a call that fails for any of these
+  * changes nothing.
   *
   * `authorize` is called on the target's bucket and `authorizeSource` on the source's, both before the source's object
   * is read; within one bucket, both on that one.
@@ -365,13 +366,15 @@ final case class ListUploadsResult(
   * `NotImplemented` (or keeps the default of an operation added after Phase 1).
   *
   * Every request that names a bucket, but CreateBucket, carries the core's check of the requester's rights,
-  * `authorize`. A backend calls it on the access (owner and grants) of the bucket incarnation acted on, before anything
-  * else is read, revealed or changed, and before the body is read; its `Left` fails the call, cancelling the body. A
-  * missing bucket is `NoSuchBucket`, whoever asks. An access change that completed before a call began is seen by it;
-  * a call that has passed its check finishes (but see `uploadPartCopy`'s default). The function is pure and may be
-  * called repeatedly. A write never lands in a bucket it was not checked against: a retry or a commit that finds
-  * another incarnation of the bucket than the one checked calls `authorize` on that one, or fails `NoSuchBucket`. A
-  * call that cannot tell whether an earlier attempt of its own committed never fails `AccessDenied`.
+  * `authorize`. A backend calls it on the access of the bucket incarnation acted on (its owner, its grants, and its
+  * public rules and public access block as one read found them: rules passed without their block would not be
+  * suspended), before anything else is read, revealed or changed, and before the body is read; its `Left` fails the
+  * call, cancelling the body. A missing bucket is `NoSuchBucket`, whoever asks. An access change that completed before
+  * a call began is seen by it; a call that has passed its check finishes (but see `uploadPartCopy`'s default). The
+  * function is pure and may be called repeatedly. A write never lands in a bucket it was not checked against: a retry
+  * or a commit that finds another incarnation of the bucket than the one checked calls `authorize` on that one, or
+  * fails `NoSuchBucket`. A call that cannot tell whether an earlier attempt of its own committed never fails
+  * `AccessDenied`.
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,

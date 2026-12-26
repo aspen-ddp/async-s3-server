@@ -16,13 +16,16 @@ private[s3] object PublicAccessBlockDocument:
   private val RestrictPublicBuckets = "RestrictPublicBuckets"
   private val Elements = Set(BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, RestrictPublicBuckets)
 
-  /** The settings of a document, one that is left out being false. */
+  /** The settings of a document, one that is left out being false. Text beside the settings is refused: it may be one
+    * that was meant.
+    */
   def parse(body: Array[Byte]): Either[S3Error, PublicAccessBlock] =
     for
       root <- XmlReader.parse(body)
       names = root.children.map(_.name)
-      _ <- Either.cond(root.name == Root && names.forall(Elements) && names.distinct.size == names.size &&
-        root.children.forall(c => c.children.isEmpty && Set("true", "false")(c.text.trim)), (), S3Error.MalformedXML())
+      _ <- Either.cond(root.name == Root && root.text.isBlank && names.forall(Elements) &&
+        names.distinct.size == names.size && root.children.forall(c =>
+          c.children.isEmpty && Set("true", "false")(c.text.trim)), (), S3Error.MalformedXML())
     yield
       def set(name: String) = root.child(name).exists(_.text.trim == "true")
       PublicAccessBlock(set(BlockPublicAcls), set(IgnorePublicAcls), set(BlockPublicPolicy), set(RestrictPublicBuckets))

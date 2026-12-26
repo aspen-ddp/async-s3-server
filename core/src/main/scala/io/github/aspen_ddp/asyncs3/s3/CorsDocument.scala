@@ -100,8 +100,3 @@ private[s3] object CorsDocument:
       S3Error.InvalidRequest(s"An $element is not a valid header name"))
 
   private def wildcards(s: String): Int = s.count(_ == '*')
-
-  /** Every result of `f`, or its first failure. */
-  private def each[A, B](values: Vector[A])(f: A => Either[S3Error, B]): Either[S3Error, Vector[B]] =
-    values.foldLeft[Either[S3Error, Vector[B]]](Right(Vector.empty)): (done, value) =>
-      done.flatMap(results => f(value).map(results :+ _))

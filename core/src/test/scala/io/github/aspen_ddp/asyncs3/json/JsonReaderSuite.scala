@@ -48,3 +48,9 @@ class JsonReaderSuite extends AnyFunSuite:
       assert(parse(document).isRight, document)
     for document <- Seq(arrays(33), objects(33), "[" * 100000, """{"a":""" * 100000) do
       refused(document)
+
+  test("only what is not JSON is said not to be"):
+    assert(parse("{").left.exists(_.startsWith("Not JSON: ")))
+    val twice = parse("""{"a":1,"a":2}""")
+    assert(twice == Left("The name \"a\" is given twice in one object, at character 10"))
+    assert(parse("[" * 33) == Left("Arrays and objects nest more than 32 deep, at character 32"))

@@ -34,6 +34,12 @@ class PublicAccessBlockDocumentSuite extends AnyFunSuite:
     assert(configuration("<BlockPublicAcls>\n  true\n </BlockPublicAcls>") ==
       Right(PublicAccessBlock(blockPublicAcls = true)))
 
+  test("whitespace between the elements counts for nothing"):
+    val both = "\n  <BlockPublicAcls>true</BlockPublicAcls>\r\n\t<IgnorePublicAcls>true</IgnorePublicAcls>\n"
+    assert(configuration(both) ==
+      Right(PublicAccessBlock(blockPublicAcls = true, ignorePublicAcls = true)))
+    assert(configuration("\n") == Right(PublicAccessBlock()))
+
   test("what is not such a document is MalformedXML"):
     def malformed(result: Either[S3Error, PublicAccessBlock], clue: String) =
       assert(result.left.toOption.map(_.code).contains("MalformedXML"), s"$clue: $result")
@@ -42,5 +48,6 @@ class PublicAccessBlockDocumentSuite extends AnyFunSuite:
     for elements <- Seq("<Other>true</Other>",
         "<BlockPublicAcls>true</BlockPublicAcls><BlockPublicAcls>true</BlockPublicAcls>",
         "<BlockPublicAcls>yes</BlockPublicAcls>", "<BlockPublicAcls>TRUE</BlockPublicAcls>", "<BlockPublicAcls/>",
-        "<BlockPublicAcls>true<a/></BlockPublicAcls>") do
+        "<BlockPublicAcls>true<a/></BlockPublicAcls>",
+        "true", "false", "x<BlockPublicAcls>true</BlockPublicAcls>", "<BlockPublicAcls>true</BlockPublicAcls>\n x") do
       malformed(configuration(elements), elements)

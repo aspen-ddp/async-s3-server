@@ -44,7 +44,10 @@ object JsonReader:
       if at < text.length then refuse("text after the value")
       result
 
-    private def refuse(what: String): Nothing = throw Refused(s"Not JSON: $what, at character $at")
+    private def refuse(what: String): Nothing = refuseJson(s"Not JSON: $what")
+
+    /** Refuses what may well be JSON, but is not taken. */
+    private def refuseJson(what: String): Nothing = throw Refused(s"$what, at character $at")
 
     /** The next character, or NUL at the end, which no token starts with. */
     private def peek: Char = if at < text.length then text.charAt(at) else '\u0000'
@@ -89,7 +92,7 @@ object JsonReader:
           skipSpace()
           if peek != '"' then refuse("a name expected")
           val name = string()
-          if !names.add(name) then refuse(s"the name \"$name\" twice in one object")
+          if !names.add(name) then refuseJson(s"The name \"$name\" is given twice in one object")
           skipSpace()
           expect(':')
           fields += name -> value(depth)
@@ -113,7 +116,7 @@ object JsonReader:
 
     /** Past the bracket that opens an array or object at `depth`. */
     private def enter(depth: Int): Unit =
-      if depth > MaxDepth then refuse(s"nested more than $MaxDepth deep")
+      if depth > MaxDepth then refuseJson(s"Arrays and objects nest more than $MaxDepth deep")
       at += 1
 
     private def number(): Json =
