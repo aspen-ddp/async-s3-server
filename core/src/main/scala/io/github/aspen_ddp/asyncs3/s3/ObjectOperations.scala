@@ -3,9 +3,10 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
   ObjectInfo, PutObjectRequest, StorageBackend}
+import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import scala.concurrent.{ExecutionContext, Future}
 
-/** The object operations: PutObject, GetObject, HeadObject and DeleteObject. */
+/** The object operations: PutObject, GetObject, HeadObject, DeleteObject and GetObjectTagging. */
 final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
   import ObjectOperations.*
 
@@ -85,6 +86,19 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(condition) =>
         backend.deleteObject(DeleteObjectRequest(bucket, key, condition = condition)).map(_ => HttpResponse(204))
+
+  /** An empty `TagSet` for an object that exists: none can have tags, as every request that would set them is
+    * refused.
+    */
+  def getObjectTagging(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val (bucket, key) = objectOf(request)
+    versionCheck(request.query) match
+      case Left(error) => Future.failed(error)
+      case Right(_) =>
+        backend.headObject(HeadObjectRequest(bucket, key)).map: _ =>
+          val w = XmlWriter()
+          w.open("Tagging", "xmlns" -> XmlWriter.S3Namespace).open("TagSet").close().close()
+          S3Handler.xmlResponse(200, w.toBytes)
 
   /** The conditions, then the range: `Right(None)` serves the whole object. */
   private def select(headers: Headers, info: ObjectInfo): Either[S3Error, Option[ByteRange]] =

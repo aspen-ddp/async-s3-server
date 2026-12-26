@@ -33,7 +33,7 @@ enum Resource:
 enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
-    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject
+    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging
 
 final case class S3Request(operation: Operation, resource: Resource, query: QueryParams, http: HttpRequest)
 
@@ -108,14 +108,15 @@ object Router:
             case _ => Left(NotImplemented("POST object uploads are not implemented"))
 
       case _: Resource.Object =>
-        unsupported(ObjectSubresources).toLeft(()).flatMap: _ =>
+        // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).
+        if method == "GET" && q.contains("tagging") then Right(GetObjectTagging)
+        else unsupported(ObjectSubresources).toLeft(()).flatMap: _ =>
           method match
             case "GET" if q.contains("uploadId") => Right(ListParts)
             case "GET" => Right(GetObject)
             case "HEAD" => Right(HeadObject)
             case "PUT" if req.headers.contains("x-amz-copy-source") =>
-              if q.contains("uploadId") then Left(NotImplemented("UploadPartCopy is not implemented"))
-              else Right(CopyObject)
+              if q.contains("uploadId") then Right(UploadPartCopy) else Right(CopyObject)
             // Any uploadId means UploadPart: its handler rejects a missing partNumber, where PutObject would
             // overwrite the whole object with one part.
             case "PUT" if q.contains("uploadId") => Right(UploadPart)

@@ -40,9 +40,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
   and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...),
-  UploadPartCopy (`x-amz-copy-source` with `uploadId`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is
-  always `UploadPart` (even without `partNumber`); any other `PUT` of an object with `x-amz-copy-source` is
-  `CopyObject`. Other query parameters (`x-id`,
+  POST uploads → `NotImplemented` (501), except `GET` of an object's `?tagging`: `GetObjectTagging`, an empty `TagSet`
+  for an object that exists (AWS CLI 2 asks before a copy in parts; no object can have tags). `PUT` with `uploadId` is
+  always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an
+  object with `x-amz-copy-source` is `CopyObject`. Other query parameters (`x-id`,
   `response-*`, `versionId`) do not affect routing
 - `S3Error` is a sealed hierarchy of S3's exact codes, statuses and extra fields (sizes, keys, ...), with no stack
   trace; `ErrorResponse` renders `<Error>` with Code, Message, the error's extra fields, Resource (the raw path),
@@ -190,6 +191,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `NotImplemented`: what PUT refuses, `x-amz-tagging-directive: REPLACE`, `x-amz-copy-source-range`,
     `x-amz-copy-source-server-side-encryption-*`
   - Answer: `CopyObjectResult` with `LastModified`, `ETag`, and the checksum with its type, if any
+- UploadPartCopy (`CopyOperation`; the request's body is not used):
+  - `partNumber` as UploadPart's, `x-amz-copy-source` as CopyObject's. `x-amz-copy-source-range` is `bytes=first-last`,
+    anything else → `InvalidArgument`. Encryption headers, the part's or the source's → `NotImplemented`
+  - The upload is judged before the source. The request's `select` judges the source: `x-amz-copy-source-if-*` (every
+    failure a `412`), then a range not wholly inside it → `InvalidRange`, then over 5 GiB to copy → `InvalidRequest`
+  - `StorageBackend.uploadPartCopy`'s default streams `getObject` into `uploadPart` through a `DigestStream` (checksum:
+    the upload's algorithm, or CRC64NVME as a default), after `listParts` with `maxParts` 0 (the upload alone)
+  - Answer: `CopyPartResult` with `LastModified`, `ETag` and the part's checksum. It goes through `KeepAliveResponse`
+    (`S3Handler`'s `keepAlive`): after 10 s a chunked `200` with the XML declaration, a space every 10 s, then the
+    document, an `Error` if it failed. A client that disconnects does not stop the copy
 - Listing (`ListOperations`, ListObjects V1 and V2):
   - `prefix` (default `""`), `delimiter` (empty = none), `max-keys` (absent or empty → 1000; digits fitting an
     `Int`, else `InvalidArgument` with ArgumentName `max-keys`; over 1000 clamped, `MaxKeys` echoes the clamped
@@ -374,8 +385,9 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3TESTS_EXCEPTIONS=<file>` (`node-id  # reason` lines) names pass-listed tests that are known gaps of that server:
   `report.py --exceptions` leaves them out of the regressions, prints `excepted: N` and lists those that passed;
   an exception not on the pass list exits 2
-- The s3fs script renames, chmods and touches (s3fs does those with CopyObject; files over 512 MiB would need
-  UploadPartCopy); mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
+- The s3fs script renames, chmods and touches (s3fs does those with CopyObject), and renames an object with
+  UploadPartCopy in one part (with more, s3fs 1.96 and 1.97 fail on any server: s3fs-fuse issue 2989);
+  mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
   `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
   pytest plugin, swaps in a ListObjectsV2 listing for cleanup only

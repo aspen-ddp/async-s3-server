@@ -35,11 +35,23 @@ with `412`, and `If-Match` and `If-None-Match: *` apply to the object replaced, 
 and an `x-amz-checksum-algorithm` other than that of the source's own full-object checksum (another would mean reading
 the data).
 
-UploadPartCopy is not implemented and answers `501`. Sources over 5 GiB need it, and managed copies switch to it at
-their multipart threshold, 8 MB by default in boto3's `copy()` and in `aws s3 cp`, `mv` and `sync` between buckets, so
-they fail for larger objects. Call `copy_object` directly, or raise `multipart_threshold`.
-
 A backend implements it with `StorageBackend.copyObject`; without it, the answer is `NotImplemented`.
+
+## UploadPartCopy
+
+A `PUT` with `x-amz-copy-source` and an `uploadId` fills a part of a multipart upload from an object, or from the range
+of it in `x-amz-copy-source-range` (`bytes=first-last`, wholly inside the object, else `416`), up to 5 GiB. It copies
+objects over 5 GiB, and managed copies use it over their multipart threshold: 8 MB by default in boto3's `copy()` and in
+`aws s3 cp`, `mv` and `sync` between buckets. A range of a small source is allowed, which AWS refuses. The part's
+checksum is computed from the bytes copied. `StorageBackend.uploadPartCopy` has a default over `getObject` and
+`uploadPart`, which a backend may override.
+
+A copy that takes over 10 s is answered `200` at once, with a space every 10 s until its result is known, as S3 does, so
+that the client does not time out. A failure after that is an `Error` document in the `200`, which the AWS SDKs look for.
+
+AWS CLI 2 asks for the source's tags first, so `GET ?tagging` answers an empty `TagSet` for an object that exists;
+setting tags is `NotImplemented`. s3fs renames files over 512 MiB with UploadPartCopy, but its versions 1.96 and 1.97
+fail to on any server when the copy has more than one part (s3fs-fuse issue 2989).
 
 ## Testing a backend
 
@@ -124,9 +136,9 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-25, 274 of 998
-tests pass (27.5%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
-encryption, UploadPartCopy, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
+As of 2026-12-25, 281 of 998
+tests pass (28.2%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
+encryption, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
 for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.

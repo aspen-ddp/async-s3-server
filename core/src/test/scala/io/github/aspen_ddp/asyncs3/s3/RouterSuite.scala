@@ -94,21 +94,26 @@ class RouterSuite extends AnyFunSuite:
     assert(route("get", "/b/k") == Left(S3Error.MethodNotAllowed("get", "OBJECT")))
 
   test("unimplemented subresources and features are NotImplemented"):
-    val copy = Headers("x-amz-copy-source" -> "/src/k")
     val cases = Seq(
       route("PUT", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
-      route("DELETE", "/b", "lifecycle"), route("GET", "/b/k", "tagging"), route("PUT", "/b/k", "retention"),
-      route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"),
-      route("PUT", "/b/k", "partNumber=1&uploadId=u", copy))
+      route("DELETE", "/b", "lifecycle"), route("PUT", "/b/k", "tagging"), route("DELETE", "/b/k", "tagging"),
+      route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
+      route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
     assert(route("PUT", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
     assert(route("GET", "/b", "versioning").map(_.operation) == Right(Operation.GetBucketVersioning))
-    val partCopy = route("PUT", "/b/k", "partNumber=1&uploadId=u", copy)
-    assert(partCopy.left.toOption.get.getMessage.contains("UploadPartCopy"))
 
   test("a PUT with uploadId is UploadPart even without partNumber, so it never overwrites the object"):
     assert(route("PUT", "/b/k", "uploadId=u").map(_.operation) == Right(Operation.UploadPart))
     assert(route("PUT", "/b/k", "partNumber=1").map(_.operation) == Right(Operation.PutObject))
+
+  test("a PUT with x-amz-copy-source and uploadId is UploadPartCopy, even without partNumber"):
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    for q <- Seq("partNumber=1&uploadId=u", "uploadId=u") do
+      assert(route("PUT", "/b/k", q, copy).map(_.operation) == Right(Operation.UploadPartCopy), q)
+
+  test("a GET of an object's tagging is GetObjectTagging"):
+    assert(route("GET", "/b/k", "tagging").map(_.operation) == Right(Operation.GetObjectTagging))
 
   test("a PUT with x-amz-copy-source and no uploadId is CopyObject"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")

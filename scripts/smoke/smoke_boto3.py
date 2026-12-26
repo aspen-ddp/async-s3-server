@@ -57,7 +57,7 @@ def main():
         s3.download_file(BUCKET, "large", back, Config=config)
         check(sha256(source) == sha256(back), "downloaded large object differs")
 
-        # CopyObject, one request whatever the size (boto3's managed copy would send UploadPartCopy): the multipart
+        # CopyObject, one request whatever the size: the multipart
         # object keeps its ETag, and the copy outlives its source.
         s3.create_bucket(Bucket=COPIES)
         small = {"Bucket": BUCKET, "Key": "small"}
@@ -73,7 +73,18 @@ def main():
         os.remove(back)
         s3.download_file(COPIES, "large", back, Config=config)
         check(sha256(source) == sha256(back), "the copy of the large object differs")
-        s3.delete_objects(Bucket=COPIES, Delete={"Objects": [{"Key": "small"}, {"Key": "large"}]})
+
+        # The managed copy sends UploadPartCopy over its threshold: the source's plain ETag becomes one of 3 parts.
+        with open(source, "rb") as f:
+            whole = s3.put_object(Bucket=BUCKET, Key="whole", Body=f)["ETag"]
+        s3.copy({"Bucket": BUCKET, "Key": "whole"}, COPIES, "managed", Config=config)
+        managed = s3.head_object(Bucket=COPIES, Key="managed")["ETag"]
+        check("-" not in whole and managed.strip('"').endswith("-3"), f"managed copy ETag {managed} of {whole}")
+        s3.delete_object(Bucket=BUCKET, Key="whole")
+        os.remove(back)
+        s3.download_file(COPIES, "managed", back, Config=config)
+        check(sha256(source) == sha256(back), "the managed copy differs")
+        s3.delete_objects(Bucket=COPIES, Delete={"Objects": [{"Key": k} for k in ("small", "large", "managed")]})
         s3.delete_bucket(Bucket=COPIES)
 
     keys = [f"p/{n:02d}" for n in range(25)]

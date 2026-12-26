@@ -59,6 +59,7 @@ class KeepAliveResponseSuite extends AnyFunSuite:
       f.timer.fire()
       assert(now(f.answer) eq response)
       assert(f.timer.pending == 0, "the timer goes on after the answer")
+      assert(rest(response.body).endsWith(">"), "the late answer took the body of this one")
 
     test(s"a late $name follows a 200, the declaration and a space per tick, as one XML document"):
       val f = Fixture()
@@ -87,6 +88,24 @@ class KeepAliveResponseSuite extends AnyFunSuite:
       val whole = first.get + "  " + document
       assert(TestXml.parse(whole.getBytes(UTF_8)).getTagName == TestXml.parse(original.getBytes(UTF_8)).getTagName)
       assert(f.timer.asked.take(3) == Vector(3.seconds, 7.seconds, 7.seconds))
+
+  test("the result's body is read once, however many spaces came before it"):
+    val f = Fixture()
+    f.timer.fire()
+    val body = f.body
+    text(body.read())
+    for _ <- 1 to 3 do
+      val space = body.read()
+      f.timer.fire()
+      assert(text(space).contains(" "))
+    val last = body.read()
+    val inner = success.body
+    var reads = 0
+    f.result.success(success.copy(body = new ByteStream:
+      def read() = { reads += 1; inner.read() }
+      def cancel() = inner.cancel()))
+    assert(text(last).exists(_.contains("CopyPartResult")))
+    assert(reads == 2, "the document, then its end")
 
   test("ticks that nobody reads do not pile up"):
     val f = Fixture()

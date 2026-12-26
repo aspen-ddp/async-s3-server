@@ -307,6 +307,6 @@ object MultipartOperations:
       case Some(_) => Left(S3Error.InvalidRequest("Value for x-amz-checksum-type header is invalid."))
 
   /** Server-side encryption (SSE-C included) is a later phase. */
-  private def refusedPartHeader(headers: Headers): Option[S3Error] =
+  private[s3] def refusedPartHeader(headers: Headers): Option[S3Error] =
     headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT)).find(_.startsWith("x-amz-server-side-encryption"))
       .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))

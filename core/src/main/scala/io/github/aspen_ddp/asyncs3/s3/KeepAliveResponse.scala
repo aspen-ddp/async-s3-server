@@ -45,6 +45,11 @@ object KeepAliveResponse:
   private final class Body(result: Future[HttpResponse], keepAlive: KeepAlive)(using ExecutionContext)
     extends ByteStream:
 
+    // Once for all reads, as `result`'s body can be read only once; and lazily, as a timer that fires after `result` was
+    // answered in time makes a late answer too, which nobody reads.
+    private lazy val known: Future[Option[Array[Byte]]] =
+      result.flatMap(r => ByteStream.readAll(r.body, Int.MaxValue)).map(Some(_))
+
     private var declared = false
     // The rest of the document, once `result` was there for a read.
     private var document: Option[ByteStream] = None
@@ -71,9 +76,8 @@ object KeepAliveResponse:
     private def next(): Future[Option[ByteBuffer]] = document match
       case Some(rest) => rest.read()
       case None =>
-        val known = result.flatMap(r => ByteStream.readAll(r.body, Int.MaxValue)).map(Some(_))
         val tick =
-          if result.isCompleted then Future.never
+          if known.isCompleted then Future.never
           else keepAlive.timer(keepAlive.every).map(_ => None)
         Future.firstCompletedOf(Seq(known, tick)).flatMap:
           case None => Future.successful(Some(ByteBuffer.wrap(Array[Byte](' '))))

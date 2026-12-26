@@ -31,3 +31,10 @@ class RangeRequestSuite extends AnyFunSuite:
     for h <- Seq("", "bytes", "bytes=", "bytes=-", "bytes=a-b", "bytes=5-2", "bytes=0-1,3-4", "items=0-1",
         "bytes=0-99999999999999999999", "bytes=1--2", "bytes=+1-2") do
       assert(RangeRequest.parse(h).isEmpty, h)
+
+  test("a copy source's range is first-last, both given"):
+    assert(RangeRequest.parseCopySource("bytes=0-0").contains(ByteRange(0, 0)))
+    assert(RangeRequest.parseCopySource("bytes=5-100").contains(ByteRange(5, 100)))
+    for h <- Seq("", "0-2", "bytes=0", "bytes=5-", "bytes=-5", "bytes=3-2", "bytes=0-2,3-5", "bytes=0-bar",
+        "bytes=0-99999999999999999999") do
+      assert(RangeRequest.parseCopySource(h).isEmpty, h)

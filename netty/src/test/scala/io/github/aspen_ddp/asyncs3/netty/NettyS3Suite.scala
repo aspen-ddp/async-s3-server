@@ -3,16 +3,17 @@ package io.github.aspen_ddp.asyncs3.netty
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
-import io.github.aspen_ddp.asyncs3.s3.{CopyStubBackend, RequestContext, Resource, S3Config, S3Error, S3Handler,
-  S3Request}
+import io.github.aspen_ddp.asyncs3.s3.{CopyStubBackend, KeepAlive, PartCopyStubBackend, RequestContext, Resource,
+  S3Config, S3Error, S3Handler, S3Request}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, ObjectInfo}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, CreateUploadRequest, InMemoryBackend, ListPartsRequest,
+  ObjectInfo, PartInfo}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
-import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 
 class NettyS3Suite extends AnyFunSuite:
 
@@ -131,6 +132,76 @@ class NettyS3Suite extends AnyFunSuite:
         val r = c.readResponse()
         assert(r.status == 200, r.bodyString)
         assert(r.bodyString == EmptyConstraint)
+
+  /** A server whose UploadPartCopy waits for `gate`, with its answers kept alive every 50 ms, and object `/b/src` of 11
+    * bytes; the signed request head of a copy of it to a part; and the parts stored.
+    */
+  private def withHeldCopy(gate: Promise[Unit])(f: (NettyServer, String, () => Vector[PartInfo]) => Unit): Unit =
+    val inner = backend()
+    val held = PartCopyStubBackend(inner)(request => gate.future.flatMap(_ => inner.uploadPartCopy(request)))
+    val upload = Await.result(inner.createMultipartUpload(CreateUploadRequest("b", "dst", "o")), 5.seconds)
+    def parts() = Await.result(inner.listParts(ListPartsRequest("b", "dst", upload.uploadId)), 5.seconds).parts
+    withHandler(S3Handler(S3Config(), provider, held, keepAlive = KeepAlive(50.millis, 50.millis))): server =>
+      TestClient.using(server.port): c =>
+        c.send(signed("PUT", "/b/src", headers = Seq("Content-Length" -> "11")) + "hello world")
+        assert(c.readResponse().status == 200)
+      f(server, signed("PUT", "/b/dst", s"partNumber=1&uploadId=${upload.uploadId}",
+        Seq("x-amz-copy-source" -> "/b/src", "Content-Length" -> "0")), () => parts())
+
+  /** Reads the answer to a held copy, letting the copy go with `release` once two spaces have arrived. */
+  private def readKeptAlive(c: TestClient)(release: => Unit): (TestClient.Head, String) =
+    val head = c.readHead()
+    val text = StringBuilder()
+    var released = false
+    c.readBody(head): (b, off, len) =>
+      text ++= String(b, off, len, UTF_8)
+      if !released && text.endsWith("  ") then
+        released = true
+        release
+    assert(head.status == 200 && head.header("Transfer-Encoding").contains("chunked"))
+    assert(released && text.startsWith("""<?xml version="1.0" encoding="UTF-8"?>"""), text)
+    (head, text.toString)
+
+  test("a slow UploadPartCopy sends the declaration and spaces while it runs, then its result"):
+    val gate = Promise[Unit]()
+    withHeldCopy(gate): (server, request, parts) =>
+      TestClient.using(server.port): c =>
+        c.send(request)
+        val (_, text) = readKeptAlive(c):
+          assert(parts().isEmpty)
+          gate.success(())
+        assert(text.contains("<CopyPartResult") && text.contains(parts().head.etag), text)
+        c.send(signed("GET", "/b", "location"))
+        assert(c.readResponse().bodyString == EmptyConstraint)
+
+  test("a slow UploadPartCopy that fails ends in an Error with the response's request id"):
+    val gate = Promise[Unit]()
+    withHeldCopy(gate): (server, request, parts) =>
+      TestClient.using(server.port): c =>
+        c.send(request)
+        val (head, text) = readKeptAlive(c)(gate.failure(S3Error.NoSuchKey("src")))
+        assert(text.contains("<Code>NoSuchKey</Code>"), text)
+        assert(text.contains(s"<RequestId>${head.header("x-amz-request-id").get}</RequestId>"), text)
+        assert(parts().isEmpty)
+        c.send(signed("GET", "/b", "location"))
+        assert(c.readResponse().bodyString == EmptyConstraint)
+
+  test("a client that leaves a slow UploadPartCopy does not stop it, nor the server"):
+    val gate = Promise[Unit]()
+    withHeldCopy(gate): (server, request, parts) =>
+      TestClient.using(server.port): c =>
+        c.send(request)
+        assert(c.readHead().status == 200)
+      // Spaces go on being written to the closed connection for a while.
+      Thread.sleep(300)
+      TestClient.using(server.port): c =>
+        c.send(signed("GET", "/b", "location"))
+        assert(c.readResponse().bodyString == EmptyConstraint)
+      assert(parts().isEmpty)
+      gate.success(())
+      val deadline = 5.seconds.fromNow
+      while parts().isEmpty && deadline.hasTimeLeft() do Thread.sleep(10)
+      assert(parts().map(_.size) == Vector(11L))
 
   test("an unsigned request is 403 AccessDenied over HTTP"):
     withServer: server =>

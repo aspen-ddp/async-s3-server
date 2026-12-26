@@ -28,12 +28,14 @@ final case class RequestContext(
 
 /** Serves the S3 protocol over `backend`: authenticates each request (SigV4), routes it, dispatches it, and
   * renders every failure as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and `Date`.
+  * An UploadPartCopy, which may outlast its client's patience, is answered as `keepAlive` says ([[KeepAliveResponse]]).
   */
 class S3Handler(
   config: S3Config,
   credentials: CredentialProvider,
   backend: StorageBackend,
-  clock: Clock = Clock.systemUTC())(using ExecutionContext) extends HttpHandler:
+  clock: Clock = Clock.systemUTC(),
+  keepAlive: KeepAlive = KeepAlive())(using ExecutionContext) extends HttpHandler:
   import S3Handler.*
 
   private val authenticator = SigV4Authenticator(config.region, credentials, clock)
@@ -61,7 +63,16 @@ class S3Handler(
           case Left(error) => Future.failed(error)
           case Right((body, s3Request)) =>
             val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
-            dispatch(s3Request, RequestContext(requestId, auth.accessKeyId, length, body.digests))
+            val context = RequestContext(requestId, auth.accessKeyId, length, body.digests)
+            if s3Request.operation == Operation.UploadPartCopy then
+              val answer = Future.delegate(dispatch(s3Request, context))
+              KeepAliveResponse(renderingFailures(answer, request, requestId, hostId), keepAlive)
+            else dispatch(s3Request, context)
+    renderingFailures(result, request, requestId, hostId).map(addCommonHeaders(_, requestId, hostId))
+
+  /** `result`, its failure as S3's error document: one that is not an `S3Error` is logged, and is `InternalError`. */
+  private def renderingFailures(result: Future[HttpResponse], request: HttpRequest, requestId: String,
+    hostId: String): Future[HttpResponse] =
     result
       // A refused request's body is not wanted any more, whoever refused it (cancel is idempotent and harmless
       // after the end of the body).
@@ -72,7 +83,6 @@ class S3Handler(
           System.err.println(s"Request $requestId (${request.method} ${request.rawPath}) failed:")
           e.printStackTrace()
           errorResponse(S3Error.InternalError(), request, requestId, hostId)
-      .map(addCommonHeaders(_, requestId, hostId))
 
   /** Performs a routed operation. Later chunks and tests override it to plug in operations. */
   protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
@@ -97,6 +107,8 @@ class S3Handler(
       case Operation.ListParts => multipart.listParts(request, context)
       case Operation.ListMultipartUploads => multipart.listMultipartUploads(request, context)
       case Operation.AbortMultipartUpload => multipart.abortMultipartUpload(request, context)
+      case Operation.UploadPartCopy => copies.uploadPartCopy(request, context)
+      case Operation.GetObjectTagging => objects.getObjectTagging(request, context)
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")

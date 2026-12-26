@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AWS CLI smoke test against the standalone in-memory server: bucket create/list/delete, a small and a multipart
-# upload, downloads compared byte for byte, head-object.
+# upload, downloads compared byte for byte, head-object, a copy between buckets in parts (UploadPartCopy).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 
@@ -30,6 +30,16 @@ cmp "$work/small" "$work/small.back"
 cmp "$work/large" "$work/large.back"
 length=$(s3 s3api head-object --bucket smoke-aws --key dir/large --query ContentLength --output text)
 [[ "$length" == 20971520 ]] || { echo "head-object ContentLength $length" >&2; exit 1; }
+# Copied in parts: the source, sent in one PUT, has a plain ETag, which a CopyObject would keep.
+s3 s3 mb s3://smoke-aws-copies
+s3 s3api put-object --bucket smoke-aws --key whole --body "$work/large" >/dev/null
+s3 s3 cp --no-progress s3://smoke-aws/whole s3://smoke-aws-copies/dir/copy
+etag=$(s3 s3api head-object --bucket smoke-aws-copies --key dir/copy --query ETag --output text)
+[[ "$etag" == *-3\" ]] || { echo "the copy was not made in 3 parts: ETag $etag" >&2; exit 1; }
+s3 s3 cp --no-progress s3://smoke-aws-copies/dir/copy "$work/copy.back"
+cmp "$work/large" "$work/copy.back"
+s3 s3 rm --recursive s3://smoke-aws-copies/
+s3 s3 rb s3://smoke-aws-copies
 s3 s3 rm --recursive s3://smoke-aws/
 s3 s3 rb s3://smoke-aws
 

@@ -25,6 +25,10 @@ enum RangeRequest:
 object RangeRequest:
   private val Digits = "[0-9]+".r
 
+  /** Parses `x-amz-copy-source-range`: `bytes=first-last` with both given, `None` for anything else. */
+  def parseCopySource(header: String): Option[ByteRange] = parse(header).collect:
+    case FromTo(first, Some(last)) => ByteRange(first, last)
+
   /** Parses `bytes=first-[last]` or `bytes=-suffix` (unit case-insensitive, spaces around the parts allowed).
     * `None` for anything else, which RFC 9110 says to ignore: another unit, several ranges, `last < first`,
     * numbers that overflow a `Long`.

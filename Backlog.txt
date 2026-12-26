@@ -32,5 +32,5 @@ Decided, kept as they are
 - test_copy_object_dest_if_none_match fails (an ETag in `If-None-Match`, above)
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
-- UploadPartCopy (`x-amz-copy-source` with `uploadId`). Clients use it to copy objects over 5 GiB, boto3's managed
-  copy above its multipart threshold, and s3fs to rename files over 512 MiB
+- Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:
+  `KeepAliveResponse` would serve (today only UploadPartCopy's answer goes through it)

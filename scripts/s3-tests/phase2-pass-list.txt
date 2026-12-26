@@ -12,6 +12,12 @@ s3tests/functional/test_s3.py::test_delete_object_if_match_size
 s3tests/functional/test_s3.py::test_delete_objects_if_match
 s3tests/functional/test_s3.py::test_delete_objects_if_match_last_modified_time
 s3tests/functional/test_s3.py::test_delete_objects_if_match_size
+s3tests/functional/test_s3.py::test_multipart_copy_improper_range
+s3tests/functional/test_s3.py::test_multipart_copy_invalid_range
+s3tests/functional/test_s3.py::test_multipart_copy_multiple_sizes
+s3tests/functional/test_s3.py::test_multipart_copy_small
+s3tests/functional/test_s3.py::test_multipart_copy_special_names
+s3tests/functional/test_s3.py::test_multipart_copy_without_range
 s3tests/functional/test_s3.py::test_object_copy_16m
 s3tests/functional/test_s3.py::test_object_copy_diff_bucket
 s3tests/functional/test_s3.py::test_object_copy_replacing_metadata

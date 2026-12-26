@@ -210,11 +210,3 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
       headers = Headers("x-amz-copy-source" -> "/src/k", "Content-Length" -> "5"))
     assert(send(S3Handler(S3Config(), provider, backend, clock), request)._1.status == 200)
     assert(reads == 0)
-
-  test("UploadPartCopy is NotImplemented"):
-    val backend = stub()
-    val headers = Headers("x-amz-copy-source" -> "/src/k")
-    val (r, body) = send(S3Handler(S3Config(), provider, backend, clock),
-      signed("PUT", "/dst-bucket/dst", "partNumber=1&uploadId=u", headers = headers))
-    assert(r.status == 501 && code(body).contains("NotImplemented"))
-    assert(backend.requests.isEmpty)
