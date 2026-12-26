@@ -36,5 +36,5 @@ class RangeRequestSuite extends AnyFunSuite:
     assert(RangeRequest.parseCopySource("bytes=0-0").contains(ByteRange(0, 0)))
     assert(RangeRequest.parseCopySource("bytes=5-100").contains(ByteRange(5, 100)))
     for h <- Seq("", "0-2", "bytes=0", "bytes=5-", "bytes=-5", "bytes=3-2", "bytes=0-2,3-5", "bytes=0-bar",
-        "bytes=0-99999999999999999999") do
+        "bytes=0-99999999999999999999", "Bytes=0-5", "bytes = 0-5", "bytes= 0-5", "bytes=0 - 5", "bytes=0-5 ") do
       assert(RangeRequest.parseCopySource(h).isEmpty, h)

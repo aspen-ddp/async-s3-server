@@ -114,6 +114,8 @@ class RouterSuite extends AnyFunSuite:
 
   test("a GET of an object's tagging is GetObjectTagging"):
     assert(route("GET", "/b/k", "tagging").map(_.operation) == Right(Operation.GetObjectTagging))
+    for q <- Seq("tagging&acl", "retention&tagging") do
+      assert(route("GET", "/b/k", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), q)
 
   test("a PUT with x-amz-copy-source and no uploadId is CopyObject"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")

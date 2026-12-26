@@ -109,9 +109,10 @@ object Router:
 
       case _: Resource.Object =>
         // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).
-        if method == "GET" && q.contains("tagging") then Right(GetObjectTagging)
-        else unsupported(ObjectSubresources).toLeft(()).flatMap: _ =>
+        val getTagging = method == "GET" && q.contains("tagging")
+        unsupported(ObjectSubresources.filterNot(getTagging && _ == "tagging")).toLeft(()).flatMap: _ =>
           method match
+            case "GET" if getTagging => Right(GetObjectTagging)
             case "GET" if q.contains("uploadId") => Right(ListParts)
             case "GET" => Right(GetObject)
             case "HEAD" => Right(HeadObject)

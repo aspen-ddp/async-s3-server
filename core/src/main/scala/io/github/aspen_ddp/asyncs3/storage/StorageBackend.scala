@@ -6,6 +6,7 @@ import io.github.aspen_ddp.asyncs3.s3.S3Error
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import scala.concurrent.{ExecutionContext, Future}
+import scala.util.control.NonFatal
 
 /** A bucket as the backend records it. `owner` is the creator's access key id (Phase 1's only identity).
   * `created` is kept to the millisecond (all S3 shows of it), so a backend may store epoch milliseconds.
@@ -383,8 +384,14 @@ trait StorageBackend:
       // The upload's own algorithm counts as asked for: `Multipart.partChecksum` refuses a default in its place.
       body = DigestStream(data.body, None, Some(upload.checksumAlgorithm.getOrElse(ChecksumAlgorithm.CRC64NVME)), None,
         defaulted = upload.checksumAlgorithm.isEmpty)
-      part <- uploadPart(UploadPartRequest(bucket, key, uploadId, partNumber, data.range.fold(data.info.size)(_.length),
-        body, body.digests))
+      length = data.range.fold(data.info.size)(_.length)
+      // An `uploadPart` that fails cancels its body; one that throws may not have.
+      part <-
+        try uploadPart(UploadPartRequest(bucket, key, uploadId, partNumber, length, body, body.digests))
+        catch
+          case NonFatal(e) =>
+            body.cancel()
+            Future.failed(e)
     yield part
   def completeMultipartUpload(request: CompleteUploadRequest): Future[ObjectInfo]
   def abortMultipartUpload(request: AbortUploadRequest): Future[Unit]
