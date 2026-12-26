@@ -6,8 +6,9 @@ import io.github.aspen_ddp.asyncs3.s3.{Authorization, S3Action, S3Error}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.charset.StandardCharsets.UTF_8
-import scala.concurrent.Future
-import scala.util.Success
+import java.util.concurrent.atomic.AtomicBoolean
+import scala.concurrent.{Future, Promise}
+import scala.util.{Failure, Success, Try}
 
 /** A bucket's policy and its public access block: kept, replaced and deleted with their bucket, and part of the access
   * that every other call is checked on. The checks are the core's ([[Authorization.authorize]]), and the rules are
@@ -284,22 +285,43 @@ trait PublicAccessConformance extends ConformanceSupport:
       _ <- failure[S3Error.NoSuchBucket](deleteBlock(bucket))
     yield succeed
 
-  conformance("a policy put while the block is set at once is there only if its put succeeded"):
+  conformance("a policy put while the block is set at once never lands in a bucket that is blocked"):
     val blocking = PublicAccessBlock(blockPublicPolicy = true)
     def round(): Future[Unit] =
+      val (started, set) = (AtomicBoolean(), Promise[Try[Unit]]())
+      def startBlock(bucket: String): Unit =
+        if started.compareAndSet(false, true) then
+          // Scheduled, not called here: a backend may call `authorize` while it holds a lock.
+          set.completeWith(Future.delegate(putBlock(bucket, blocking)).transform(Success(_)))
       for
         bucket <- unblockedBucket()
-        // Both are started before either is waited for.
-        put = putPolicy(bucket, Public).transform(Success(_))
-        set = putBlock(bucket, blocking).transform(Success(_))
+        // The block's put starts once the policy's put has read the bucket, unblocked, and before it commits.
+        authorize = (_: BucketAccess) =>
+          startBlock(bucket)
+          Right(())
+        put = backend.putBucketPolicy(PutBucketPolicyRequest(authorize, bucket, Public)).transform: result =>
+          startBlock(bucket)
+          Success(result)
+        // Read as soon as the block is set, without waiting for the policy's put.
+        observed = set.future.flatMap(blocked => policyOf(bucket).map(blocked -> _))
+        (blocked, first) <- observed
         taken <- put
-        blocked <- set
-        policy <- policyOf(bucket)
         // Whatever the race answered, the bucket is blocked from here on.
         _ <- blocked.fold(_ => putBlock(bucket, blocking), Future.successful)
         _ <- denied(putPolicy(bucket, Other))
-        after <- policyOf(bucket)
+        _ <- settle()
+        last <- policyOf(bucket)
+        judged <- judgedOn(bucket)
       yield
-        assert(policy == taken.toOption.map(_ => Public.text), taken)
-        assert(after == policy)
+        val clue = s"block: $blocked, then the policy was $first; its put: $taken; at the end it was $last"
+        if blocked.isSuccess && first.isEmpty then assert(last.isEmpty, clue)
+        taken match
+          case Success(_) => assert(last.contains(Public.text), clue)
+          case Failure(_: S3Error.AccessDenied) => assert(last.isEmpty, clue)
+          // The put may have committed or not.
+          case Failure(_: (S3Error.ServiceUnavailable | S3Error.InternalError)) =>
+            assert(last.forall(_ == Public.text), clue)
+          case Failure(e) => fail(clue, e)
+        val rules = if last.isDefined then Public.rules else PublicRules.None
+        assert(judged == (rules, Some(blocking)), clue)
     oneAfterAnother(1 to 20)(_ => round()).map(_ => succeed)
