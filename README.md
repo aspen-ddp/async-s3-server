@@ -177,7 +177,9 @@ also tries presigned URLs, path-style and virtual-hosted (a server given as `S3_
 domain for it). `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc). The s3fs and
 mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
 delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
-these).
+these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage
+driver on the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned
+URL; it needs `uv` to make and remove its bucket.
 
 ```
 scripts/smoke/aws-cli.sh
@@ -187,6 +189,7 @@ scripts/smoke/restic.sh
 scripts/smoke/mc.sh
 scripts/smoke/s3fs.sh
 scripts/smoke/mountpoint-s3.sh
+scripts/smoke/registry.sh
 ```
 
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from

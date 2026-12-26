@@ -454,7 +454,7 @@ sbt test          # all modules
 sbt core/test     # core only
 sbt netty/test    # netty only
 sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test and staged)
-scripts/smoke/aws-cli.sh   # also boto3, rclone, restic, mc, s3fs, mountpoint-s3 .sh: real clients vs StandaloneServer (77 = tool missing)
+scripts/smoke/aws-cli.sh   # also boto3, rclone, restic, mc, s3fs, mountpoint-s3, registry .sh: clients vs StandaloneServer (77 = missing)
 scripts/s3-tests/run.sh    # ceph/s3-tests vs the pass lists in scripts/s3-tests/ (exit 1 = a listed test regressed)
 python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report and cleanup shim
 scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orphan JVM, log kept, exit hooks, cache)
@@ -471,6 +471,9 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
 - The boto3 smoke also GETs and PUTs through presigned URLs fetched with `urllib`, path-style and, on
   `bucket.localhost`, virtual-hosted: `boto3.sh` starts the server with `--base-domain localhost`, and an external
   `S3_ENDPOINT` must be configured with it too
+- The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
+  image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
+  the registry and removes its bucket `smoke-registry` on failure too
 - `scripts/lib/keys.sh` holds the access keys of the scripts (`SMOKE_*`, `S3TESTS_MAIN/ALT/TENANT_*`). With
   `S3_ENDPOINT=http://host:port` set, `standalone_start` starts nothing and sets `S3_PORT` from it, so the smoke scripts
   and `run.sh` run against another server (which must know those keys); nothing is stopped on exit.
