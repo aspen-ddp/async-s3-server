@@ -7,7 +7,7 @@ import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import scala.concurrent.Future
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 /** Permissions: a backend calls each request's check, on the bucket it uses, before it does anything else. The checks
   * are the core's ([[Authorization.authorize]]).
@@ -67,9 +67,17 @@ trait AccessConformance extends ConformanceSupport:
 
   private def state(w: World): Future[Any] = stored(w.bucket).zip(stored(w.others))
 
-  /** An operation of the stranger, and whether a read and a write grant on `World.bucket` allow it. */
-  private final case class Op(name: String, read: Boolean, write: Boolean, run: () => Future[Any]):
-    def allows(rights: Set[Permission]): Boolean = (read && rights(Read)) || (write && rights(Write))
+  /** An operation of the stranger, and whether a read and a write grant on `World.bucket` allow it: either of those
+    * marked, or with `both`, only the two together.
+    */
+  private final case class Op(name: String, read: Boolean, write: Boolean, run: () => Future[Any],
+    both: Boolean = false):
+    def allows(rights: Set[Permission]): Boolean =
+      if both then rights(Read) && rights(Write)
+      else (read && rights(Read)) || (write && rights(Write))
+
+  /** An operation that no case here allows. */
+  private def forbidden(name: String)(run: => Future[Any]): Op = Op(name, false, false, () => run)
 
   /** `deleteObjects` of one object, failing with that key's error. */
   private def deleteOne(authorize: String => Authorize, bucket: String, id: ObjectIdentifier): Future[DeleteResult] =
@@ -90,6 +98,8 @@ trait AccessConformance extends ConformanceSupport:
         backend.listMultipartUploads(ListUploadsRequest(on(A.ListBucketMultipartUploads), b))),
       Op("getObject", true, false, () =>
         backend.getObject(GetObjectRequest(on(A.GetObject, "k"), b, "k")).flatMap(bodyOf)),
+      Op("getObject of a part", true, false, () => backend.getObject(
+        GetObjectRequest(on(A.GetObject, "k"), b, "k", partNumber = Some(1))).flatMap(bodyOf)),
       Op("headObject", true, false, () => backend.headObject(HeadObjectRequest(on(A.GetObject, "k"), b, "k"))),
       Op("putObject", false, true, () =>
         backend.putObject(putRequest(on(A.PutObject, "new"), b, "new", ByteStream(data), data))),
@@ -99,6 +109,9 @@ trait AccessConformance extends ConformanceSupport:
       Op("copyObject from the bucket", true, false, () =>
         backend.copyObject(CopyObjectRequest(theirs(A.PutObject, "copy"), on(A.GetObject, "k"), w.others, "copy",
           CopySource(b, "k"), w.stranger))),
+      Op("copyObject within the bucket", true, true, () =>
+        backend.copyObject(CopyObjectRequest(on(A.PutObject, "same"), on(A.GetObject, "k"), b, "same",
+          CopySource(b, "k"), w.stranger)), both = true),
       Op("deleteObject", false, true, () =>
         backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "doomed"), b, "doomed"))),
       Op("deleteObjects", false, true, () =>
@@ -113,6 +126,9 @@ trait AccessConformance extends ConformanceSupport:
       Op("uploadPartCopy from the bucket", true, false, () =>
         backend.uploadPartCopy(UploadPartCopyRequest(theirs(A.PutObject, "up"), on(A.GetObject, "k"), w.others, "up",
           w.theirs, 1, CopySource(b, "k")))),
+      Op("uploadPartCopy within the bucket", true, true, () =>
+        backend.uploadPartCopy(UploadPartCopyRequest(on(A.PutObject, "up"), on(A.GetObject, "k"), b, "up", w.upload, 4,
+          CopySource(b, "k"))), both = true),
       Op("listParts", false, true, () =>
         backend.listParts(ListPartsRequest(on(A.ListMultipartUploadParts, "up"), b, "up", w.upload))),
       Op("completeMultipartUpload", false, true, () =>
@@ -128,8 +144,12 @@ trait AccessConformance extends ConformanceSupport:
     case Failure(_: S3Error.AccessDenied) => Success(false)
     case Failure(e) => Failure(e)
 
+  /** Whether each operation was permitted; another failure fails the test, naming the operation. */
   private def outcomes(ops: Seq[Op]): Future[Vector[(String, Boolean)]] =
-    oneAfterAnother(ops)(op => permitted(op.run()).map(op.name -> _))
+    oneAfterAnother(ops): op =>
+      permitted(Future.delegate(op.run())).transform:
+        case Success(allowed) => Success(op.name -> allowed)
+        case Failure(e) => Try(fail(s"${op.name}: $e", e))
 
   conformance("a stranger is refused every operation, and changes nothing"):
     for
@@ -208,7 +228,6 @@ trait AccessConformance extends ConformanceSupport:
       val (b, o) = (w.bucket, w.others)
       def on(action: A, key: String): Authorize = check(w.stranger, action, b, key)
       def theirs(action: A, key: String): Authorize = check(w.stranger, action, o, key)
-      def op(name: String)(run: => Future[Any]): Op = Op(name, false, false, () => run)
       val data = bytes("changed")
       val no = DeleteCondition(etag = Some("no"))
       def put(key: String, precondition: WritePrecondition) =
@@ -223,43 +242,66 @@ trait AccessConformance extends ConformanceSupport:
       def partOut(from: String) = UploadPartCopyRequest(theirs(A.PutObject, "up"), on(A.GetObject, from), o, "up",
         w.theirs, 1, CopySource(b, from))
       Seq(
-        op("getObject, no key")(backend.getObject(GetObjectRequest(on(A.GetObject, "no"), b, "no"))),
-        op("headObject, no key")(backend.headObject(HeadObjectRequest(on(A.GetObject, "no"), b, "no"))),
-        op("getObject, select")(backend.getObject(GetObjectRequest(on(A.GetObject, "k"), b, "k",
+        forbidden("getObject, no key")(backend.getObject(GetObjectRequest(on(A.GetObject, "no"), b, "no"))),
+        forbidden("headObject, no key")(backend.headObject(HeadObjectRequest(on(A.GetObject, "no"), b, "no"))),
+        forbidden("getObject, select")(backend.getObject(GetObjectRequest(on(A.GetObject, "k"), b, "k",
           info => select(info).map(_ => None)))),
-        op("putObject, If-Match of no key")(put("no", WritePrecondition.IfMatch("*"))),
-        op("putObject, If-None-Match")(put("k", WritePrecondition.IfNoneMatch)),
-        op("deleteObject, no key")(backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "no"), b, "no"))),
-        op("deleteObject, condition")(
+        forbidden("putObject, If-Match of no key")(put("no", WritePrecondition.IfMatch("*"))),
+        forbidden("putObject, If-None-Match")(put("k", WritePrecondition.IfNoneMatch)),
+        forbidden("deleteObject, no key")(backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "no"), b, "no"))),
+        forbidden("deleteObjects, no key")(deleteOne(key => on(A.DeleteObject, key), b, ObjectIdentifier("no"))),
+        forbidden("deleteObject, condition")(
           backend.deleteObject(DeleteObjectRequest(on(A.DeleteObject, "k"), b, "k", condition = Some(no)))),
-        op("deleteObjects, condition")(
+        forbidden("deleteObjects, condition")(
           deleteOne(key => on(A.DeleteObject, key), b, ObjectIdentifier("k", condition = Some(no)))),
-        op("copyObject into, no source")(backend.copyObject(copyInto("no"))),
-        op("copyObject into, If-None-Match")(
+        forbidden("copyObject into, no source")(backend.copyObject(copyInto("no"))),
+        forbidden("copyObject into, If-None-Match")(
           backend.copyObject(copyInto("k").copy(precondition = Some(WritePrecondition.IfNoneMatch)))),
-        op("copyObject from, no source")(backend.copyObject(copyOut("no"))),
-        op("copyObject from, select")(backend.copyObject(copyOut("k").copy(selectSource = select))),
-        op("uploadPart, no upload")(
+        forbidden("copyObject from, no source")(backend.copyObject(copyOut("no"))),
+        forbidden("copyObject from, select")(backend.copyObject(copyOut("k").copy(selectSource = select))),
+        forbidden("uploadPart, no upload")(
           backend.uploadPart(uploadRequest(on(A.PutObject, "up"), b, "none", 2, ByteStream(data), data))),
-        op("uploadPartCopy into, no upload")(backend.uploadPartCopy(partInto("none", "k"))),
-        op("uploadPartCopy into, no source")(backend.uploadPartCopy(partInto(w.upload, "no"))),
-        op("uploadPartCopy from, no source")(backend.uploadPartCopy(partOut("no"))),
-        op("uploadPartCopy from, select")(backend.uploadPartCopy(
+        forbidden("uploadPartCopy into, no upload")(backend.uploadPartCopy(partInto("none", "k"))),
+        forbidden("uploadPartCopy into, no source")(backend.uploadPartCopy(partInto(w.upload, "no"))),
+        forbidden("uploadPartCopy from, no source")(backend.uploadPartCopy(partOut("no"))),
+        forbidden("uploadPartCopy from, select")(backend.uploadPartCopy(
           partOut("k").copy(select = info => select(info).map(_ => None)))),
-        op("listParts, no upload")(
+        forbidden("listParts, no upload")(
           backend.listParts(ListPartsRequest(on(A.ListMultipartUploadParts, "up"), b, "up", "none"))),
-        op("completeMultipartUpload, no upload")(backend.completeMultipartUpload(
+        forbidden("completeMultipartUpload, no upload")(backend.completeMultipartUpload(
           CompleteUploadRequest(on(A.PutObject, "up"), b, "up", "none", Vector(CompletedPart(1, w.part.etag))))),
-        op("completeMultipartUpload, If-Match")(backend.completeMultipartUpload(
+        forbidden("completeMultipartUpload, If-Match")(backend.completeMultipartUpload(
           CompleteUploadRequest(on(A.PutObject, "up"), b, "up", w.upload, Vector(CompletedPart(1, w.part.etag)),
             Some(WritePrecondition.IfMatch("no"))))),
-        op("abortMultipartUpload, no upload")(backend.abortMultipartUpload(
+        forbidden("abortMultipartUpload, no upload")(backend.abortMultipartUpload(
           AbortUploadRequest(on(A.AbortMultipartUpload, "up"), b, "up", "none"))))
+    // Within one bucket, by a caller who may write there and so passes the target's check.
+    def writer(w: World): Seq[Op] =
+      val b = w.bucket
+      val target = check(w.stranger, S3Action.PutObject, b, "up")
+      def source(key: String) = check(w.stranger, S3Action.GetObject, b, key)
+      def copy(from: String) =
+        CopyObjectRequest(target, source(from), b, "same", CopySource(b, from), w.stranger)
+      def part(from: String) =
+        UploadPartCopyRequest(target, source(from), b, "up", w.aborted, 1, CopySource(b, from))
+      Seq(
+        forbidden("copyObject within, no source")(backend.copyObject(copy("no"))),
+        forbidden("copyObject within, select")(backend.copyObject(copy("k").copy(selectSource = select))),
+        forbidden("uploadPartCopy within, no source")(backend.uploadPartCopy(part("no"))),
+        forbidden("uploadPartCopy within, select")(
+          backend.uploadPartCopy(part("k").copy(select = info => select(info).map(_ => None)))))
+    def complete(w: World, account: AccountId): Future[ObjectInfo] =
+      backend.completeMultipartUpload(CompleteUploadRequest(check(account, S3Action.PutObject, w.bucket, "up"),
+        w.bucket, "up", w.upload, Vector(CompletedPart(1, w.part.etag))))
     for
       w <- world()
       got <- outcomes(refused(w))
+      _ <- complete(w, w.owner)
+      repeated <- outcomes(Seq(forbidden("completeMultipartUpload, repeated")(complete(w, w.stranger))))
+      _ <- setGrants(w.bucket, Map(w.stranger -> Set(Write)))
+      written <- outcomes(writer(w))
     yield
-      assert(got.filter(_._2).isEmpty)
+      assert((got ++ repeated ++ written).filter(_._2).isEmpty)
       assert(!selected)
 
   conformance("deleteObjects allows one key and refuses another"):
