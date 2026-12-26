@@ -5,7 +5,7 @@ import scala.collection.mutable
 
 /** A minimal streaming writer for the small XML documents S3 exchanges. Text and attribute values are escaped. */
 final class XmlWriter:
-  private val sb = new StringBuilder("""<?xml version="1.0" encoding="UTF-8"?>""" + "\n")
+  private val sb = new StringBuilder(XmlWriter.Declaration)
   private val stack = mutable.Stack.empty[String]
 
   def open(name: String, attrs: (String, String)*): XmlWriter =
@@ -46,6 +46,9 @@ final class XmlWriter:
     for (k, v) <- attrs do sb.append(' ').append(k).append("=\"").append(XmlWriter.escape(v)).append('"')
 
 object XmlWriter:
+  /** What every document starts with (ASCII). */
+  val Declaration = """<?xml version="1.0" encoding="UTF-8"?>""" + "\n"
+
   val S3Namespace = "http://s3.amazonaws.com/doc/2006-03-01/"
 
   def apply(): XmlWriter = new XmlWriter
