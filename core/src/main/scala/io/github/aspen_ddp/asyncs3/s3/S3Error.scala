@@ -148,6 +148,8 @@ object S3Error:
   final case class MalformedXML(message: String = "The XML you provided was not well-formed or did not validate against our published schema.")
       extends S3Error("MalformedXML", 400, message)
 
+  final case class MalformedPolicy(message: String) extends S3Error("MalformedPolicy", 400, message)
+
   final case class MalformedTrailerError(message: String = "The request contained trailing data that was not well-formed or did not conform to our published schema.")
       extends S3Error("MalformedTrailerError", 400, message)
 
@@ -172,6 +174,10 @@ object S3Error:
       extends S3Error("NoSuchBucket", 404, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
+  final case class NoSuchBucketPolicy(bucket: String, message: String = "The bucket policy does not exist")
+      extends S3Error("NoSuchBucketPolicy", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
+
   final case class NoSuchCORSConfiguration(bucket: String, message: String = "The CORS configuration does not exist")
       extends S3Error("NoSuchCORSConfiguration", 404, message):
     override def extraFields = Seq("BucketName" -> bucket)
@@ -179,6 +185,12 @@ object S3Error:
   final case class NoSuchKey(key: String, message: String = "The specified key does not exist.")
       extends S3Error("NoSuchKey", 404, message):
     override def extraFields = Seq("Key" -> key)
+
+  final case class NoSuchPublicAccessBlockConfiguration(
+    bucket: String,
+    message: String = "The public access block configuration was not found")
+      extends S3Error("NoSuchPublicAccessBlockConfiguration", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
 
   final case class NoSuchUpload(
     uploadId: String,
