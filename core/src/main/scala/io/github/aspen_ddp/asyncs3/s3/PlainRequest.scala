@@ -25,15 +25,18 @@ private[s3] object PlainRequest:
     yield plain
 
   /** `request` with the bucket its hostname names, if any, in front of its path, which is otherwise as sent. A bucket
-    * with a character that no hostname has is `InvalidURI`: in the path, a `/` or an escape would name another one.
+    * with a character that no hostname has is `InvalidURI`: in the path, a `/` or an escape would name another one. So
+    * is a path that does not start with `/`, unless it is empty (the bucket): `%2Fk` is signed as `/k` is, but would be
+    * another key.
     */
   private def withHostBucket(request: HttpRequest, baseDomains: Seq[String]): Either[S3Error, HttpRequest] =
     BaseDomains.bucketOf(request.headers, baseDomains) match
       case None => Right(request)
       case Some(bucket) if !bucket.forall(isHostnameChar) => Left(S3Error.InvalidURI())
+      case Some(_) if request.rawPath.nonEmpty && !request.rawPath.startsWith("/") => Left(S3Error.InvalidURI())
       case Some(bucket) =>
-        val slash = if request.rawPath.startsWith("/") then "" else "/"
-        Right(request.copy(rawPath = "/" + bucket + slash + request.rawPath))
+        val path = if request.rawPath.isEmpty then "/" else request.rawPath
+        Right(request.copy(rawPath = "/" + bucket + path))
 
   /** A presigned `request` with the `x-amz-*` parameters of its query (names in any case) as headers too; its path and
     * query stay as they are. SDKs move headers there when they presign. The checksum parameters are ignored, as on AWS:

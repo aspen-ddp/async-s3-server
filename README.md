@@ -148,8 +148,9 @@ Path-style requests (`s3.example.com/bucket/key`) always work. With `S3Config.ba
 (`StandaloneServer --base-domain s3.example.com`, repeatable), `bucket.s3.example.com/key` addresses the same object.
 None is configured by default.
 
-- DNS needs a wildcard record for `*.s3.example.com`, and TLS a wildcard certificate. A bucket name with dots does not
-  match a wildcard certificate, which covers one label: use path-style for such buckets over TLS
+- DNS needs records for both `s3.example.com` and the wildcard `*.s3.example.com`, and a TLS certificate must name both:
+  the wildcard does not cover `s3.example.com` itself, which path-style requests and SDK endpoints use. In a
+  certificate it covers one label, so use path-style over TLS for buckets with dots in their names
 - A proxy in front must pass `Host` on unchanged: it names the bucket and it is signed
 - Configure the endpoint's own name. With only `example.com` as a base domain, the host `s3.example.com` is the bucket
   `s3`; with both `example.com` and `s3.example.com`, it is the endpoint

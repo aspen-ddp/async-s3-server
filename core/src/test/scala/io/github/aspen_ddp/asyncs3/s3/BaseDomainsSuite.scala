@@ -36,3 +36,9 @@ class BaseDomainsSuite extends AnyFunSuite:
     assert(BaseDomains.validate("s3-eu.3com.example") == Right("s3-eu.3com.example"))
     for bad <- Seq("", "http://a.com", "a.com:80", "a.com/", "a..com", ".a.com", "a.com.", "-a.com", "a-.com",
       "a_b.com", "10.0.0.1", "[::1]", "*.a.com", "0.1", "a.com\n") do assert(BaseDomains.validate(bad).isLeft, bad)
+
+  test("S3Config refuses base domains that are not valid, saying why"):
+    for bad <- Seq("http://a.com", "a.com:80", "a.com.", "10.0.0.1") do
+      val refused = intercept[IllegalArgumentException](S3Config(baseDomains = Seq("s3.test", bad)))
+      assert(refused.getMessage.contains(BaseDomains.validate(bad).left.toOption.get), bad)
+    assert(S3Config(baseDomains = Seq("S3.Example.com", "localhost")).baseDomains.size == 2)

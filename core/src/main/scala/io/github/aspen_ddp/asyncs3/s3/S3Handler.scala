@@ -15,12 +15,16 @@ import scala.util.control.NonFatal
   * without it, `http://` and the request's `Host`. `baseDomains`: the domains (each as [[BaseDomains.validate]] wants
   * it) below which the hostname names the bucket: with `s3.example.com`, `photos.s3.example.com/key` is
   * `s3.example.com/photos/key`. The longest that matches counts, and a hostname that is itself one of them, or below
-  * none, leaves the bucket to the path. A proxy in front must pass `Host` on unchanged: it is signed.
+  * none, leaves the bucket to the path. A proxy in front must pass `Host` on unchanged: it is signed. A domain that is
+  * not valid, which no hostname would match, is an `IllegalArgumentException`; upper case is allowed.
   */
 final case class S3Config(
   region: String = "us-east-1",
   publicEndpoint: Option[String] = None,
-  baseDomains: Seq[String] = Nil)
+  baseDomains: Seq[String] = Nil):
+  for domain <- baseDomains do
+    val checked = BaseDomains.validate(domain)
+    require(checked.isRight, checked.merge)
 
 /** Who is asking, for an operation: the request id (`x-amz-request-id`), the authenticated access key id and its
   * account; and about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else

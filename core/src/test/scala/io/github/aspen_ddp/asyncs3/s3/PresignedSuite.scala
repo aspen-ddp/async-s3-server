@@ -1,8 +1,11 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
 import io.github.aspen_ddp.asyncs3.xml.TestXml
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
@@ -77,6 +80,26 @@ class PresignedSuite extends AnyFunSuite with HandlerTesting:
     assert(r.status == 200, text(body))
     assert(text(get(h, "/b/copy")._2) == "hello")
 
+  test("a presigned copy checks the source's expected owner and condition in its URL, and copies nothing"):
+    val h = handler()
+    put(h, "/b/k")
+    for (condition, status, expected) <- Seq(
+      (s"x-amz-source-expected-bucket-owner=${Other.account}", 403, "AccessDenied"),
+      ("x-amz-copy-source-if-match=%22no%22", 412, "PreconditionFailed")) do
+      val (r, body) = put(h, "/b/copy", s"x-amz-copy-source=b%2Fk&$condition", body = "")
+      assert(r.status == status && code(body).contains(expected), condition)
+      assert(get(h, "/b/copy")._1.status == 404, condition)
+
+  test("an ACL in the URL is refused as the header is, and nothing stored"):
+    val h = handler()
+    for (name, value) <- Seq("x-amz-acl" -> "public-read", "x-amz-grant-read" -> s"id=${Other.account}") do
+      val inHeader = signed("PUT", "/b/k", headers = Headers("Content-Length" -> "0", name -> value))
+      val inUrl = putRequest("/b/k", s"$name=${SigV4.uriEncode(value.getBytes(UTF_8), encodeSlash = true)}")
+      for request <- Seq(inHeader, inUrl) do
+        val (r, body) = send(h, request)
+        assert(r.status == 400 && code(body).contains("AccessControlListNotSupported"), name)
+      assert(get(h, "/b/k")._1.status == 404, name)
+
   test("tagging in the URL is refused as the header is"):
     val h = handler()
     val (r, body) = put(h, "/b/k", "x-amz-tagging=a%3Db")
@@ -88,6 +111,27 @@ class PresignedSuite extends AnyFunSuite with HandlerTesting:
     val (r, body) = put(h, "/b/k", "x-amz-meta-a=1%0D%0ASet-Cookie%3Aa")
     assert(r.status == 400 && code(body).contains("InvalidArgument"))
     assert(get(h, "/b/k")._1.status == 404)
+
+  test("metadata in the URL that is not UTF-8 is refused, and nothing stored"):
+    val h = handler()
+    // The query does not decode, so the URL counts as not signed at all.
+    val (r, body) = put(h, "/b/k", "x-amz-meta-a=%FF")
+    assert(r.status == 403 && code(body).contains("AccessDenied"))
+    assert(get(h, "/b/k")._1.status == 404)
+
+  test("a checksum in the URL does not count as DeleteObjects' own, and nothing is deleted"):
+    val h = handler()
+    put(h, "/b/k")
+    val xml = "<Delete><Object><Key>k</Key></Object></Delete>".getBytes(UTF_8)
+    val digest = ChecksumAlgorithm.CRC32.newDigest()
+    digest.update(ByteBuffer.wrap(xml))
+    val crc = ChecksumAlgorithm.CRC32.encode(digest.result())
+    val query = s"delete&x-amz-checksum-crc32=${SigV4.uriEncode(crc.getBytes(UTF_8), encodeSlash = true)}"
+    val request = presigned("POST", "/b", query, body = ByteStream(xml))
+    val (r, body) = send(h, withHeader(request, "Content-Length", xml.length.toString))
+    assert(r.status == 400 && code(body).contains("InvalidRequest"))
+    assert(text(body).contains("Content-MD5 OR x-amz-checksum-*"))
+    assert(text(get(h, "/b/k")._2) == "hello")
 
   test("a presigned DeleteObjects with x-amz-trailer in its URL is refused, and deletes nothing"):
     val h = handler()

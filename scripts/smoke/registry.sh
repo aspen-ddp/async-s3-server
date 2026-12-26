@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Docker registry smoke test against the standalone in-memory server: a registry with its s3 storage driver is pushed an
-# image by skopeo, redirects a blob's download to a presigned URL, and gives the image back. Exits 77 if skopeo or the
-# registry (docker-registry, or registry) is not installed.
+# image by skopeo, redirects a blob's download to a presigned URL, and gives the image back. Exits 77 if skopeo, the
+# registry (docker-registry, or registry) or uv is not installed.
 set -euo pipefail
 command -v skopeo >/dev/null || { echo "SKIP registry: skopeo not installed"; exit 77; }
 registry=$(command -v docker-registry || command -v registry) \
   || { echo "SKIP registry: docker-registry not installed"; exit 77; }
+command -v uv >/dev/null || { echo "SKIP registry: uv not installed"; exit 77; }
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 
 standalone_mktemp work

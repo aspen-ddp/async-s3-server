@@ -12,9 +12,9 @@ object QueryParams:
   val empty: QueryParams = QueryParams(Vector.empty)
 
   /** The names and values of `rawQuery`, undecoded: split on `&` (skipping empty pieces) and on each piece's first
-    * `=`.
+    * `=`. The signature is computed from these too (`SigV4.canonicalQuery`), so what is signed is what is acted on.
     */
-  private[s3] def split(rawQuery: String): Iterator[(String, String)] =
+  private[asyncs3] def split(rawQuery: String): Iterator[(String, String)] =
     rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
       val eq = piece.indexOf('=')
       if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))

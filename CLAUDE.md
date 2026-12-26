@@ -35,12 +35,14 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 
 - Addressing: path-style, and virtual-hosted below `S3Config.baseDomains` (none by default; each as
   `BaseDomains.validate` wants it: lowercased labels of letters, digits and inner hyphens, one being enough, no scheme,
-  port or path, and a last label that is not all digits). `BaseDomains.bucketOf` reads the `Host` header without its
+  port or path, and a last label that is not all digits; upper case is allowed, and `S3Config` throws
+  `IllegalArgumentException` for any other). `BaseDomains.bucketOf` reads the `Host` header without its
   port and one final dot, in lowercase: below a base domain (`<bucket>.<domain>`, the longest domain winning) the bucket
   is all that precedes it, dots included; a host that is itself a base domain (which wins over being below another), any
   other host, no `Host` or several are path-style. `PlainRequest.of` then puts `/<bucket>` in front of the raw path as
-  sent (`GET /` lists the bucket, `PUT /` creates it); a bucket with a character other than letters, digits, `.`, `-`
-  and `_` is `InvalidURI`
+  sent (`GET /` lists the bucket, `PUT /` creates it; an empty path is the bucket too); a bucket with a character other
+  than letters, digits, `.`, `-` and `_` is `InvalidURI`, and so is any other path that does not start with `/` (`%2Fk`
+  is signed as `/k` is, but would be another key)
 - `Router.route` splits the raw path at its first `/` after the leading one (bucket,
   then key) before percent-decoding each part once: `/b/a%2Fb` is key `a/b`, `/b//k` is key `/k`, `+` stays `+`.
   `rawPath`/`rawQuery` are byte strings (one char per byte), so unescaped UTF-8 decodes like its escaped form.

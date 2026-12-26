@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.auth
 
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.s3.UriCodec
+import io.github.aspen_ddp.asyncs3.s3.{QueryParams, UriCodec}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.security.MessageDigest
 import javax.crypto.Mac
@@ -40,9 +40,7 @@ object SigV4:
     */
   def canonicalQuery(rawQuery: String, without: Set[String] = Set.empty): Option[String] =
     val omitted = without.map(n => uriEncode(n.getBytes(UTF_8), encodeSlash = true))
-    val pairs = rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
-      val eq = piece.indexOf('=')
-      val (n, v) = if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))
+    val pairs = QueryParams.split(rawQuery).map: (n, v) =>
       for name <- UriCodec.decodeBytes(n, plusIsSpace = true); value <- UriCodec.decodeBytes(v, plusIsSpace = true)
       yield uriEncode(name, encodeSlash = true) -> uriEncode(value, encodeSlash = true)
     val decoded = pairs.toVector

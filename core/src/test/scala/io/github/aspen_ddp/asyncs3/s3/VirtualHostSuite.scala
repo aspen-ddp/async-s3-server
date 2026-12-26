@@ -118,6 +118,23 @@ class VirtualHostSuite extends AnyFunSuite with HandlerTesting:
       val (status, body) = call(handler(), "GET", host, "/k")
       assert(status == 400 && child(body, "Code").contains("InvalidURI"), host)
 
+  test("a path that does not start with a slash is no key"):
+    val h = handler()
+    // Both spellings are signed alike, so this must not be taken for the key `/k`.
+    for path <- Seq("%2Fk", "k") do
+      for request <- Seq(presignedTo("PUT", Bucket1, path, body = "hello"),
+        signed("PUT", path, headers = Headers("Host" -> Bucket1, "Content-Length" -> "0"))) do
+        val (r, body) = send(h, request)
+        assert(r.status == 400 && child(text(body), "Code").contains("InvalidURI"), path)
+    val (status, listing) = call(h, "GET", Endpoint, "/bkt1")
+    assert(status == 200 && !listing.contains("<Key>"))
+
+  test("an empty path is the bucket"):
+    val h = handler()
+    assert(call(h, "PUT", Bucket1, "/k", body = "hello")._1 == 200)
+    val (status, listing) = call(h, "GET", Bucket1, "")
+    assert(status == 200 && listing.contains("<Name>bkt1</Name>") && listing.contains("<Key>k</Key>"))
+
   test("without base domains, the hostname means nothing"):
     val h = new S3Handler(S3Config(), provider, InMemoryBackend(clock), clock)
     assert(call(h, "PUT", Bucket1, "/bkt1")._1 == 200)
