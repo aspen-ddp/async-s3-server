@@ -8,6 +8,30 @@ The build has three modules: `core`, which holds the server-agnostic HTTP types 
 no server dependencies; `netty`, an adapter that serves `core` over Netty; and `testkit`, the conformance suite
 every storage backend runs against itself, published so other projects can test their backends.
 
+## Accounts and permissions
+
+Every access key belongs to an account (an `AccountId`, 64 hex digits), which the `CredentialProvider` gives with the
+secret. Buckets, objects and uploads are owned by accounts, and every operation is checked. By default only a bucket's
+owner has access to it; the storage backend may hold grants of read, write or both on a bucket to other accounts.
+
+- Read allows GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket and reading a copy's source. Write
+  allows PutObject, the multipart writes and ListParts, the deletes and writing a copy's target. It does not include
+  read. Either allows ListMultipartUploads, GetBucketLocation and GetBucketVersioning
+- DeleteBucket and the ACL calls are the owner's alone. Every account may create buckets, and lists its own
+- Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for everyone.
+  `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
+- The check comes before anything about the bucket's content, and before the request's body is read, except that
+  CompleteMultipartUpload and DeleteObjects read their own XML body first: the backend call needs it
+- A conditional write or delete needs only the right for the write or delete itself
+
+There are no users within accounts, no policies, no anonymous access and no ACLs. Every bucket and object is private,
+as in an S3 bucket with ACLs disabled: GetBucketAcl and GetObjectAcl answer the owner with `FULL_CONTROL`, and
+PutBucketAcl, PutObjectAcl and the ACL headers of a write accept `private` (on an object `bucket-owner-full-control`
+too), or a body saying what GET answers. Anything that asks for more is `400 AccessControlListNotSupported`.
+
+A backend is handed the check with each request, as `authorize`, and calls it on the owner and grants of the bucket as
+it has just read them; `StorageBackend`'s scaladoc states the contract.
+
 ## Conditional writes and deletes
 
 PutObject and CompleteMultipartUpload take `If-Match` (an ETag or `*`) and `If-None-Match: *`; DeleteObject takes
@@ -57,11 +81,13 @@ fail to on any server when the copy has more than one part (s3fs-fuse issue 2989
 
 `testkit`'s `StorageBackendConformance` is a ScalaTest `AsyncFunSuite` trait holding the behaviour every
 `StorageBackend` must have. Mix it into a suite and supply `backend`. The tests use fresh bucket names and accounts,
-so one backend can serve all of them:
+so one backend can serve all of them. Supply also `setGrants`, which the permission tests use to give an account rights
+on a bucket, and override `newAccount()` if an owner must be an account the backend knows:
 
 ```scala
 class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
   protected val backend = MyBackend()
+  protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = backend.grant(bucket, grants)
 ```
 
 `backend` is read only inside tests, so a suite can instead build one per test in `withFixture`, and override
@@ -71,6 +97,7 @@ class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConform
 class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
   private var current: StorageBackend = null
   protected def backend: StorageBackend = current
+  protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = current.grant(bucket, grants)
 
   override def withFixture(test: NoArgAsyncTest): FutureOutcome =
     current = MyBackend()
@@ -81,7 +108,8 @@ class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConform
 
 A backend built in stages can mix the area traits one at a time, in order. Each uses only its own operations and
 those of the areas before it: `BucketConformance`, `ObjectConformance`, `ListingConformance`,
-`MultipartConformance`, then `CopyConformance` (for a backend with `copyObject`).
+`MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`, then
+`AccessConformance`.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -98,7 +126,8 @@ sbt "netty/runMain io.github.aspen_ddp.asyncs3.netty.StandaloneServer --port 900
 ```
 
 It prints `listening on 127.0.0.1:9000` once ready. `--key ACCESS:SECRET` may be repeated; `--host` and `--region`
-(default `us-east-1`) are optional. Requests are path-style and signed with SigV4.
+(default `us-east-1`) are optional. Each key has an account of its own, whose id is the SHA-256 of the access key id in
+hex. Requests are path-style and signed with SigV4.
 
 Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing
 operations, and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its
@@ -120,10 +149,10 @@ scripts/smoke/mountpoint-s3.sh
 
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from
 [ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
-(or `S3TESTS_DIR`). It writes `target/s3-tests/junit.xml` and compares it with
-`scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes, CopyObject), as one
-list: it fails only if a listed test did not pass, and names the tests that pass but are not listed yet. To add them to
-the Phase 2 list, run
+(or `S3TESTS_DIR`). It asks the server for the account id of each of its keys, then writes
+`target/s3-tests/junit.xml` and compares it with `scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt`
+(conditional writes and deletes, CopyObject and what followed them), as one list: it fails only if a listed test did
+not pass, and names the tests that pass but are not listed yet. To add them to the Phase 2 list, run
 
 ```
 python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml \
@@ -136,9 +165,8 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-25, 281 of 998
-tests pass (28.2%). Most failures are features outside Phase 1 (versioning, ACLs and policies, Object Lock,
-encryption, POST uploads, SigV2, presigned URLs); the remaining Phase 1 failures, each kept
-for a recorded reason, are in `Backlog.txt`.
+As of 2026-12-26, 283 of 998 tests pass (28.4%). Most failures are features outside Phase 1 (versioning, public and
+per-user ACLs, policies, Object Lock, encryption, POST uploads, SigV2, presigned URLs); the remaining Phase 1
+failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.

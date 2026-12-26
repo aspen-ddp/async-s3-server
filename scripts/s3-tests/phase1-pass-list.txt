@@ -1,3 +1,4 @@
+# Not listed: the test_object_raw_* and POST tests that set public ACLs, which are now refused.
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_empty
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_negative
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_none
@@ -204,12 +205,6 @@ s3tests/functional/test_s3.py::test_object_copy_key_not_found
 s3tests/functional/test_s3.py::test_object_head_zero_bytes
 s3tests/functional/test_s3.py::test_object_metadata_replaced_on_put
 s3tests/functional/test_s3.py::test_object_put_authenticated
-s3tests/functional/test_s3.py::test_object_raw_authenticated
-s3tests/functional/test_s3.py::test_object_raw_authenticated_bucket_acl
-s3tests/functional/test_s3.py::test_object_raw_authenticated_bucket_gone
-s3tests/functional/test_s3.py::test_object_raw_authenticated_object_acl
-s3tests/functional/test_s3.py::test_object_raw_authenticated_object_gone
-s3tests/functional/test_s3.py::test_object_raw_get_object_acl
 s3tests/functional/test_s3.py::test_object_raw_response_headers
 s3tests/functional/test_s3.py::test_object_read_not_exist
 s3tests/functional/test_s3.py::test_object_requestid_matches_header_on_error
@@ -222,7 +217,6 @@ s3tests/functional/test_s3.py::test_object_write_expires
 s3tests/functional/test_s3.py::test_object_write_file
 s3tests/functional/test_s3.py::test_object_write_read_update_read_delete
 s3tests/functional/test_s3.py::test_object_write_to_nonexist_bucket
-s3tests/functional/test_s3.py::test_post_object_authenticated_request_bad_access_key
 s3tests/functional/test_s3.py::test_post_object_expired_policy
 s3tests/functional/test_s3.py::test_post_object_invalid_access_key
 s3tests/functional/test_s3.py::test_post_object_invalid_request_field_value

@@ -12,12 +12,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
-| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders` |
+| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `AccountId`, `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types), `Listing`, `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -39,7 +39,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - Methods other than `GET HEAD PUT POST DELETE`, or anything but `GET` on `/` → `MethodNotAllowed` (with `Method`
-  and `ResourceType`). Known subresources outside Phase 1 (`?acl`, `?versioning`, `?tagging`, ...),
+  and `ResourceType`). Known subresources outside Phase 1 (`?versioning`, `?tagging`, `?policy`, ...; `?acl` with a
+  method other than `GET` or `PUT`),
   POST uploads → `NotImplemented` (501), except `GET` of an object's `?tagging`: `GetObjectTagging`, an empty `TagSet`
   for an object that exists (AWS CLI 2 asks before a copy in parts; no object can have tags). `PUT` with `uploadId` is
   always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an
@@ -60,8 +61,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `AuthorizationHeaderMalformed`; no valid `x-amz-date`/`Date` → `AccessDenied`; more than 15 min off →
   `RequestTimeTooSkewed`; `x-amz-content-sha256` missing → `InvalidRequest`, not a hash, `UNSIGNED-PAYLOAD` or a
   `STREAMING-*` value → `InvalidArgument`; the aws-chunked headers (below); `host` or an `x-amz-*` header (but `x-amz-content-sha256`) unsigned →
-  `AccessDenied` with `HeadersNotSigned`; then the key lookup (`InvalidAccessKeyId`) and the constant-time
-  signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). Every check before the key lookup runs
+  `AccessDenied` with `HeadersNotSigned`; then the key lookup (`InvalidAccessKeyId`; it also gives the key's account)
+  and the
+  constant-time signature check (`SignatureDoesNotMatch` with AWS's diagnostic fields). Every check before the key
+  lookup runs
   without asking the `CredentialProvider`; only the lookup, the signature check and the choice of body decoder
   (below) come after it
 - Canonical request: the path and each query name/value are decoded once and re-encoded (as rgw: `~`/`%7E`,
@@ -98,14 +101,53 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
 - `S3Handler.handle`: authenticate, route, `RequestBody.prepare`, then `dispatch(request, RequestContext(requestId,
-  accessKeyId, contentLength, digests))` (overridable; a synchronous throw counts as a failure). `contentLength` is
+  accessKeyId, account, contentLength, digests))` (overridable; a synchronous throw counts as a failure).
+  `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
   failures are rendered as themselves, and any failed request's body is cancelled (whoever refused it); any other failure is logged to `System.err` and becomes `InternalError`
   without leaking its message. Every response carries `x-amz-request-id` (16 hex chars), `x-amz-id-2` and `Date`
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
+- Identity: an `AccountId` (32 bytes, as text 64 lowercase hex digits, S3's canonical user id form) owns every
+  bucket, object and upload; its text is what answers show as `ID` and as `DisplayName`. `CredentialProvider.lookup`
+  answers `Credentials(accessKeyId, secretAccessKey, account)`, and `RequestContext` carries the account beside the key.
+  There are no users inside accounts, no policies and no anonymous access
+- Permissions (`Authorization`): a bucket's `BucketAccess` is its owner and its grants, each an account with `Read`,
+  `Write` or both (`Write` does not include `Read`). How grants are made is the backend's business; S3 has no call for
+  it here. The owner may do everything; a grant allows, for the whole bucket (an object's writer gets no rights by it):
+  - `Read`: GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket; a copy's source
+  - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
+    DeleteObject, each key of DeleteObjects; a copy's target
+  - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning
+  - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl
+  - every account: CreateBucket, ListBuckets (which lists its own buckets only)
+  A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
+  for everyone. `x-amz-expected-bucket-owner`, and `x-amz-source-expected-bucket-owner` for a copy's source, must be
+  the id of the bucket's owner, else `AccessDenied` for everyone (CreateBucket and ListBuckets have no bucket to check).
+  The check comes before anything about the bucket's content: a refused caller learns neither whether a key or upload
+  exists nor whether a condition holds, and none of its body is read. Checks of the request alone (malformed or refused
+  arguments and headers) may come first. CompleteMultipartUpload and DeleteObjects read their own XML body before the
+  check, since the backend call needs what it says. A condition on a write or delete needs no right but the operation's
+  own, so a write-only account can learn by `If-Match` whether an object has an ETag
+- ACLs: there are none, as on an S3 bucket with ACLs disabled. GetBucketAcl and GetObjectAcl answer an
+  `AccessControlPolicy` with the owner (an object's is the account that wrote it) and one `FULL_CONTROL` grant to it.
+  PutBucketAcl and PutObjectAcl change nothing and succeed only for `x-amz-acl: private` (an object also takes
+  `bucket-owner-full-control`), or a body of at most 64 KiB saying what GET answers; both → `InvalidRequest`, neither,
+  or a body that is no ACL (an element where no ACL has one included) → `MalformedACLError`. CreateBucket, PutObject,
+  CopyObject and CreateMultipartUpload accept the same `x-amz-acl` values. Any other canned ACL, any
+  `x-amz-grant-*` header, or a body naming other grants or grantees (a `URI` or `EmailAddress` too) →
+  `AccessControlListNotSupported`; an unknown `x-amz-acl` value → `InvalidArgument`. Refused headers are refused
+  before any body is read
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
-  add defaulted fields without breaking backends; Phase 1 backends refuse a later-phase field that is set
+  add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
+  apart) must carry, with no default: a backend calls it on the access (owner and grants) of the bucket incarnation
+  acted on, as just read, before anything else is read, revealed or changed, and before the body is read; its `Left`
+  fails the call, cancelling the body. A write never lands in a bucket it was not checked against (a retry or commit
+  that finds another incarnation checks that one, or fails `NoSuchBucket`), a call that cannot tell whether an earlier
+  attempt of its own committed never fails `AccessDenied`, and an access change that completed before a call began is
+  seen by it. A copy has `authorizeSource` too, both called before the source is read; DeleteObjects' is per key.
+  Phase 1
+  backends refuse a later-phase field that is set
   (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so
   backends need not implement it. A copy has the source's content, ETag, checksum, parts count and part boundaries,
   and `selectSource` sees the info of exactly what is copied. Conditional writes and deletes are part of the contract:
@@ -128,11 +170,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   every backend shares: `complete` (part checks, ETag, checksum), `partChecksum`, `etag`; `GetObjectRequest.partNumber`
   serves one part (`InvalidPart` past the count). CompleteMultipartUpload is
   idempotent: a retry after the upload is gone returns the object those parts produced (rgw)
-- Buckets (`BucketOperations`; owner = the requester's access key id, Phase 1's only identity):
+- Buckets (`BucketOperations`; owner = the requester's account):
   - CreateBucket checks the name (`BucketName`: 3-63 of `a-z0-9.-`, letter/digit at both ends, no `..` `.-` `-.`,
     not an IPv4 form, AWS's reserved prefixes `xn--` `sthree-` `amzn-s3-demo-` and suffixes `-s3alias` `--ol-s3`
     `.mrap` `--x-s3` `--table-s3` → `InvalidBucketName`); `x-amz-bucket-object-lock-enabled: true` →
-    `NotImplemented`; ACL headers are ignored. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
+    `NotImplemented`; ACL headers as above. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
     read and verified before the backend is called (a `Content-Length` over the limit is refused unread): empty, or `CreateBucketConfiguration` (namespace optional)
     whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
     roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
@@ -140,9 +182,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
     with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`); GetBucketVersioning (`GET ?versioning`, routed before the NotImplemented subresources) needs the bucket and answers an empty `VersioningConfiguration` (PutBucketVersioning stays NotImplemented)
-  - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the access key id, `CreationDate`
+  - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the account id, `CreationDate`
     `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; `prefix` (echoed) and `bucket-region` filter; `max-buckets` (1..10000, else `InvalidArgument`) pages with a `ContinuationToken` (the listing token format) while more remain; without it, all buckets
-- Objects (`ObjectOperations`; owner = the requester's access key id):
+- Objects (`ObjectOperations`; owner = the requester's account):
   - PutObject: no `Content-Length` (and not aws-chunked) → `411 MissingContentLength`; over 5 GiB → `EntityTooLarge`
     (both refused unread, body cancelled). Stored as received (byte strings): `Content-Type`, `Content-Encoding`
     (every `aws-chunked` coding removed, the rest joined with `, `; none left → not stored), `Content-Disposition`, `Content-Language`,
@@ -153,7 +195,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `x-amz-server-side-encryption*`, `x-amz-tagging`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
     `If-None-Match` other than `*`, `If-Unmodified-Since`. `If-Match` (an ETag or `*`) or `If-None-Match: *` goes to
     the backend as a `precondition` (false → `412`, `If-Match` over no object → `404`); both → `InvalidRequest`.
-    Ignored: `If-Modified-Since`, ACL headers, `x-amz-storage-class`. Answer `200` with `ETag`,
+    ACL headers as above. Ignored: `If-Modified-Since`, `x-amz-storage-class`. Answer `200` with `ETag`,
     `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`: the checksum the body carried, or S3's default, a
     CRC64NVME the server computes (`S3Handler.defaultChecksum`, also for UploadPart; `BodyDigests.checksumDefaulted`
     marks it), stored like a sent one and so shown by checksum mode and listings
@@ -221,7 +263,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     or V2's `StartAfter`; tokens are already URL-safe.
     Without it, characters below U+0020 are `&#xH;` (as S3; not XML 1.0, which is why SDKs ask for `url`)
 - DeleteObjects (`DeleteObjectsOperation`, `POST /<bucket>?delete`):
-  - The bucket is checked first (`headBucket`, as rgw): a missing one is `NoSuchBucket` whatever the body. Then
+  - The bucket is checked first (`headBucket`, as rgw, with the expected owner alone; rights are judged per key): a
+    missing one is `NoSuchBucket` whatever the body. Then
     `Content-MD5`, an `x-amz-checksum-*` header or an `x-amz-trailer` is required, as on AWS (rgw does not):
     `InvalidRequest` "Missing required header for this request: Content-MD5 OR x-amz-checksum-*"
   - Body at most 8 MiB (`MaxDeleteBytes`; a larger `Content-Length` is refused unread, a longer stream too:
@@ -240,7 +283,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `200` `DeleteResult`, one entry per `Object` in request order: `Deleted` (`Key`, `VersionId` when sent,
     `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
     (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,
-    `x-amz-bypass-governance-retention`, `x-amz-expected-bucket-owner`, `x-amz-request-payer`, and the condition
+    `x-amz-bypass-governance-retention`, `x-amz-request-payer`, and the condition
     headers (`If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`, `x-amz-if-match-*`): its
     conditions are in the XML
 - Multipart (`MultipartOperations`; limits in `storage.Multipart`: parts 1-10000, at most 5 GiB, all but the
@@ -345,10 +388,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   it is the thread that would deliver the timeout, so blocking hangs the run (a bounded `Await` fails only by its
   own limit). `NoBlockingSuite` fails if testkit's main sources call `Await.`, `Thread.sleep`, `CountDownLatch`,
   `.wait(` or `blocking(`
-- Fresh bucket names and owners in every test, so one backend may be shared by all of them
+- Fresh bucket names and accounts in every test, so one backend may be shared by all of them. A suite gives
+  `setGrants(bucket, grants)` (replacing the bucket's grants; no default) and may override `newAccount()` (default: a
+  random id), for a backend whose owners must exist
 - Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
   (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
-  `partNumber` reads); copy (`copyObject`, over all of them)
+  `partNumber` reads); copy (`copyObject`, over all of them); part copy (`uploadPartCopy`); access (each operation's
+  check, over all of them)
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -379,6 +425,7 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3_ENDPOINT`) and owns the EXIT trap that stops it and removes `standalone_mktemp` directories (the server log is kept, and its path
   printed, when the script fails): scripts that source it must not set their own EXIT trap, and register their own
   cleanup (an unmount) with `standalone_on_exit`, run first, last registered first
+- `StandaloneServer` gives each `--key` an account of its own, whose id is the SHA-256 of the access key id in hex
 - `scripts/lib/keys.sh` holds the access keys of the scripts (`SMOKE_*`, `S3TESTS_MAIN/ALT/TENANT_*`). With
   `S3_ENDPOINT=http://host:port` set, `standalone_start` starts nothing and sets `S3_PORT` from it, so the smoke scripts
   and `run.sh` run against another server (which must know those keys); nothing is stopped on exit.
@@ -391,10 +438,12 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
   pytest plugin, swaps in a ListObjectsV2 listing for cleanup only
-- The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its access key, because owner identity
-  here is the access key id; `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
+- The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its account's id, which `run.sh` asks
+  the server for (`ListBuckets`' `Owner`), so it works against any server;
+  `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
 - There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes,
-  CopyObject), checked as one (`report.py --pass-list`, repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
+  CopyObject, and what later work made pass), checked as one (`report.py --pass-list`, repeated; `--update` adds new
+  passes to the last); `S3TESTS_PASS_LIST`
   replaces both
 - A pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

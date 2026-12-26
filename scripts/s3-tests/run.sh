@@ -47,7 +47,24 @@ standalone_start --key "$S3TESTS_MAIN_KEY:$S3TESTS_MAIN_SECRET" --key "$S3TESTS_
 host=${S3_ENDPOINT#*://}
 host=${host%:*}
 
-# Owner identity in this server is the access key id, so each user's user_id and display_name is its access key.
+# A user's user_id and display_name are its account's id, which is the server's to choose, so the server is asked:
+# ListBuckets answers the caller's own.
+account_id() { # access key, secret
+  AWS_ACCESS_KEY_ID=$1 AWS_SECRET_ACCESS_KEY=$2 AWS_SESSION_TOKEN= AWS_CONFIG_FILE=/dev/null \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null "$venv/bin/python" -I - "$S3_ENDPOINT" <<'PY' || {
+import sys
+import boto3
+from botocore.config import Config
+config = Config(connect_timeout=10, read_timeout=30, retries={"total_max_attempts": 3}, s3={"addressing_style": "path"})
+client = boto3.client("s3", endpoint_url=sys.argv[1], region_name="us-east-1", config=config)
+print(client.list_buckets()["Owner"]["ID"])
+PY
+    echo "run.sh: $S3_ENDPOINT did not answer ListBuckets with the account id of access key $1" >&2; return 1; }
+}
+main_id=$(account_id "$S3TESTS_MAIN_KEY" "$S3TESTS_MAIN_SECRET") || exit 2
+alt_id=$(account_id "$S3TESTS_ALT_KEY" "$S3TESTS_ALT_SECRET") || exit 2
+tenant_id=$(account_id "$S3TESTS_TENANT_KEY" "$S3TESTS_TENANT_SECRET") || exit 2
+
 cat > "$out/s3tests.conf" <<CONF
 [DEFAULT]
 host = $host
@@ -61,23 +78,23 @@ iam name prefix = s3-tests-
 iam path prefix = /s3-tests/
 
 [s3 main]
-display_name = $S3TESTS_MAIN_KEY
-user_id = $S3TESTS_MAIN_KEY
+display_name = $main_id
+user_id = $main_id
 email = tester@ceph.com
 api_name = us-east-1
 access_key = $S3TESTS_MAIN_KEY
 secret_key = $S3TESTS_MAIN_SECRET
 
 [s3 alt]
-display_name = $S3TESTS_ALT_KEY
-user_id = $S3TESTS_ALT_KEY
+display_name = $alt_id
+user_id = $alt_id
 email = john.doe@example.com
 access_key = $S3TESTS_ALT_KEY
 secret_key = $S3TESTS_ALT_SECRET
 
 [s3 tenant]
-display_name = $S3TESTS_TENANT_KEY
-user_id = $S3TESTS_TENANT_KEY
+display_name = $tenant_id
+user_id = $tenant_id
 email = tenanteduser@example.com
 tenant = testx
 access_key = $S3TESTS_TENANT_KEY
