@@ -7,6 +7,11 @@ Open
   result, so metadata such as `=?UTF-8?B?DQo=?=` is stored as CR LF; answering it fails with a 500 in the Netty adapter
   (header validation), so the object cannot be read. A `response-*` override holding CR LF fails the same way. Possible
   fix: refuse control characters where metadata is parsed and where overrides are applied
+- `CorsOperations.readBody` and `AclOperations.readBody` are near-copies: extract a reader of small XML bodies when a
+  third user comes (lifecycle rules)
+- A failed lookup of CORS rules, a read timeout's `ServiceUnavailable` included, prints a line for every request with an
+  `Origin` header, which needs no key, so anyone can fill the log while storage fails. Possible fix: limit the rate, or
+  do not log `ServiceUnavailable`
 
 Decided, kept as they are
 - The early-response test relies on Linux returning queued data before reporting a reset (lingering close sends FIN

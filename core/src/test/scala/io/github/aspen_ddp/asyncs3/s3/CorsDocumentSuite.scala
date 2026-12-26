@@ -124,6 +124,10 @@ class CorsDocumentSuite extends AnyFunSuite:
     assert(withElements(s"<ID>${"\ud83d\ude00" * 255}</ID>").isRight)
     assertCode(withElements(s"<ID>${"a" * 256}</ID>"), "InvalidRequest", "256")
 
+  test("an ID that XML 1.0 cannot say, as an XML 1.1 document can, is InvalidRequest"):
+    val rule = s"<CORSRule><ID>a&#x1;b</ID>$Get$AnyOrigin</CORSRule>"
+    assertCode(parse(s"""<?xml version="1.1"?><CORSConfiguration>$rule</CORSConfiguration>"""), "InvalidRequest", "#x1")
+
   test("a method other than the five is InvalidRequest, naming it"):
     for value <- Seq("get", "OPTIONS", "*") do assertNamed(method(value), value)
     assertCode(method(""), "InvalidRequest", "empty")

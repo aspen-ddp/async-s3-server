@@ -74,6 +74,9 @@ private[s3] object CorsDocument:
     def refused(message: String) = Left(S3Error.InvalidRequest(message))
     if rule.id.exists(id => id.codePointCount(0, id.length) > MaxIdCharacters) then
       refused(s"The ID of a CORS rule has at most $MaxIdCharacters characters")
+    // An XML 1.1 document can say what GetBucketCors, in XML 1.0, cannot.
+    else if rule.id.exists(!XmlWriter.isXmlSafe(_)) then
+      refused("The ID of a CORS rule has a character that XML 1.0 does not allow")
     else
       for
         _ <- each(rule.allowedMethods): method =>

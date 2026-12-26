@@ -125,27 +125,28 @@ object Router:
 
       case _: Resource.Bucket =>
         // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
-        if method == "GET" && q.contains("versioning") then Right(GetBucketVersioning)
-        else
-          // One subresource is served at a time: any other in the query is refused.
-          val served = Option.when(acl)("acl").orElse(Option.when(cors)("cors"))
-          unsupported(BucketSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
-            method match
-              case "GET" if acl => Right(GetBucketAcl)
-              case "PUT" if acl => Right(PutBucketAcl)
-              // Before the other PUTs and DELETEs: a CORS request must never create or delete the bucket.
-              case "GET" if cors => Right(GetBucketCors)
-              case "PUT" if cors => Right(PutBucketCors)
-              case "DELETE" if cors => Right(DeleteBucketCors)
-              case "GET" if q.contains("location") => Right(GetBucketLocation)
-              case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
-              case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
-              case "GET" => Right(ListObjects)
-              case "HEAD" => Right(HeadBucket)
-              case "PUT" => Right(CreateBucket)
-              case "DELETE" => Right(DeleteBucket)
-              case _ if q.contains("delete") => Right(DeleteObjects)
-              case _ => Left(NotImplemented("POST object uploads are not implemented"))
+        val versioning = method == "GET" && q.contains("versioning")
+        // One subresource is served at a time: any other in the query is refused.
+        val served = Option.when(acl)("acl").orElse(Option.when(cors)("cors"))
+          .orElse(Option.when(versioning)("versioning"))
+        unsupported(BucketSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
+          method match
+            case "GET" if acl => Right(GetBucketAcl)
+            case "PUT" if acl => Right(PutBucketAcl)
+            // Before the other PUTs and DELETEs: a CORS request must never create or delete the bucket.
+            case "GET" if cors => Right(GetBucketCors)
+            case "PUT" if cors => Right(PutBucketCors)
+            case "DELETE" if cors => Right(DeleteBucketCors)
+            case "GET" if versioning => Right(GetBucketVersioning)
+            case "GET" if q.contains("location") => Right(GetBucketLocation)
+            case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
+            case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
+            case "GET" => Right(ListObjects)
+            case "HEAD" => Right(HeadBucket)
+            case "PUT" => Right(CreateBucket)
+            case "DELETE" => Right(DeleteBucket)
+            case _ if q.contains("delete") => Right(DeleteObjects)
+            case _ => Left(NotImplemented("POST object uploads are not implemented"))
 
       case _: Resource.Object =>
         // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).

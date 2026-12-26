@@ -189,13 +189,18 @@ it, and `ETag` exposed, for the page to read each part's.
 - PutBucketCors, GetBucketCors and DeleteBucketCors are the bucket owner's alone; no grant allows them. A bucket has at
   most 100 rules, in at most 64 KiB. The first rule that allows the origin, the method and every requested header
   answers
-- A rule lets a browser show a page the answer. It gives no right to anything: the request is still signed and checked
+- A rule lets a browser show a page the answer, and decides whether the browser sends a preflighted request at all. It
+  gives no right to anything: the request is still signed and checked
 - A preflight (`OPTIONS`) is not signed, so anyone can send one, and it reads the bucket's rules from storage, as does
   every request with an `Origin` to a bucket, signed or not
+- A bucket that is missing and one without rules are answered alike, but where a backend reads more for a bucket that
+  exists they are not answered in the same time, so timing can tell them apart without a key
 - A change of the rules applies to every request that begins after it. A browser may hold on to a preflight's answer for
   the rule's `MaxAgeSeconds`
-- Errors, refused signatures included, carry the CORS headers too, so the page can read them
-- `Vary` names `Origin` on every response to a request with one, if the bucket has rules. A response to a request
+- Errors, refused signatures included, carry the CORS headers too when a rule allows the request, so the page can read
+  them
+- `Vary` names `Origin` on every response to a request with one, if the bucket has rules; it is absent on a preflight's
+  400s and when the lookup of the rules fails. A response to a request
   without an `Origin` has neither `Vary` nor CORS headers, so a URL loaded both ways (by an `<img>` and by `fetch`,
   say) can be cached without CORS headers and then be refused by the browser. Load it one way only
 - A backend keeps the rules with `getBucketCors`, `putBucketCors` and `deleteBucketCors`. Without them a bucket has

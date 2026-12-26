@@ -127,6 +127,12 @@ class RouterSuite extends AnyFunSuite:
         "DELETE" -> "cors&lifecycle") do
       assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
 
+  test("versioning is served beside no other subresource"):
+    for q <- Seq("versioning&cors", "cors&versioning", "versioning&acl", "acl&versioning", "versioning&policy") do
+      assert(route("GET", "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), q)
+    for q <- Seq("versioning=", "versioning&list-type=2", "versioning&location") do
+      assert(route("GET", "/b", q).map(_.operation) == Right(Operation.GetBucketVersioning), q)
+
   test("a PUT ?acl is the ACL call, whatever else it carries, so it never writes the object"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")
     for q <- Seq("acl", "acl&partNumber=1&uploadId=u") do
