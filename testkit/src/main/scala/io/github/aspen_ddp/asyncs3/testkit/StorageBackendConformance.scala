@@ -6,14 +6,14 @@ package io.github.aspen_ddp.asyncs3.testkit
   * shared by every test (the tests use fresh bucket names and accounts, so they stay apart):
   * {{{
   * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
-  *   protected val backend = MyBackend()
+  *   protected val backend: MyBackend = MyBackend()
   *   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = backend.grant(bucket, grants)
   * }}}
   * With a backend per test, built in `withFixture`, and `settle()` for whatever must finish after each test:
   * {{{
   * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
-  *   private var current: StorageBackend = null
-  *   protected def backend = current
+  *   private var current: MyBackend = null
+  *   protected def backend: MyBackend = current
   *   override def withFixture(test: NoArgAsyncTest) =
   *     current = MyBackend()
   *     complete(super.withFixture(test)) lastly { current = null }

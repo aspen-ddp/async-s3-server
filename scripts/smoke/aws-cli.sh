@@ -11,6 +11,8 @@ standalone_start --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"
 
 : > "$work/config"
 : > "$work/credentials"
+# A profile named in the environment would be looked for in the empty files, and fail the client
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
 export AWS_CONFIG_FILE="$work/config" AWS_SHARED_CREDENTIALS_FILE="$work/credentials"
 export AWS_ACCESS_KEY_ID="$SMOKE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SMOKE_SECRET_KEY" AWS_DEFAULT_REGION=us-east-1
 s3() { "${aws_cmd[@]}" --endpoint-url "$S3_ENDPOINT" "$@"; }

@@ -358,10 +358,10 @@ final case class ListUploadsResult(
   * `authorize`. A backend calls it on the access (owner and grants) of the bucket incarnation acted on, before anything
   * else is read, revealed or changed, and before the body is read; its `Left` fails the call, cancelling the body. A
   * missing bucket is `NoSuchBucket`, whoever asks. An access change that completed before a call began is seen by it;
-  * a call that has passed its check finishes. The function is pure and may be called repeatedly. A write never lands
-  * in a bucket it was not checked against: a retry or a commit that finds another incarnation of the bucket than the
-  * one checked calls `authorize` on that one, or fails `NoSuchBucket`. A call that cannot tell whether an earlier
-  * attempt of its own committed never fails `AccessDenied`.
+  * a call that has passed its check finishes (but see `uploadPartCopy`'s default). The function is pure and may be
+  * called repeatedly. A write never lands in a bucket it was not checked against: a retry or a commit that finds
+  * another incarnation of the bucket than the one checked calls `authorize` on that one, or fails `NoSuchBucket`. A
+  * call that cannot tell whether an earlier attempt of its own committed never fails `AccessDenied`.
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
@@ -404,7 +404,9 @@ trait StorageBackend:
   def uploadPart(request: UploadPartRequest): Future[PartInfo]
   /** See `UploadPartCopyRequest`. The default streams the source from `getObject` into `uploadPart`, computing its
     * digests on the way, so a part copied is stored as a part uploaded. A source that fails under the copy fails the
-    * part. A backend may override it.
+    * part. It checks the target twice, in `listParts` before the source is read and again in `uploadPart`, so a grant
+    * revoked in between refuses the copy, with nothing written: the one call that may fail after passing its check.
+    * A backend may override it.
     */
   def uploadPartCopy(request: UploadPartCopyRequest)(using ExecutionContext): Future[PartInfo] =
     import request.{authorize, authorizeSource, bucket, key, uploadId, partNumber, source}

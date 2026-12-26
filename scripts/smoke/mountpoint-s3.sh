@@ -14,6 +14,8 @@ standalone_mktemp work
 standalone_start --key "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY"
 
 export AWS_ACCESS_KEY_ID="$SMOKE_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$SMOKE_SECRET_KEY" AWS_DEFAULT_REGION=us-east-1
+# A profile named in the environment would be looked for in the empty files, and fail the client
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
 if command -v aws >/dev/null; then aws_cmd=(aws); else aws_cmd=(uvx --quiet --from awscli aws); fi
 s3() { "${aws_cmd[@]}" --endpoint-url "$S3_ENDPOINT" "$@"; }

@@ -174,6 +174,18 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
       val body = policy(owner, grant(owner).replace("</ID>", s"</ID>$other"))
       assertError(world.putAcl(path, body = body), 400, "AccessControlListNotSupported", s"$path $other")
 
+  test("PUT ?acl refuses the owner's id in a grantee of another type than CanonicalUser, not one of no type"):
+    val world = World()
+    val typed = """xsi:type="CanonicalUser""""
+    for path <- Targets do
+      for other <- Seq("Group", "AmazonCustomerByEmail", "canonicaluser", "") do
+        val body = policy(owner, grant(owner).replace(typed, s"""xsi:type="$other""""))
+        assertError(world.putAcl(path, body = body), 400, "AccessControlListNotSupported", s"$path '$other'")
+      assertOk(world.putAcl(path, body = policy(owner, grant(owner).replace(typed, ""))), path)
+      // The value is a qualified name, whose namespace is ignored as those of elements are
+      val prefixed = grant(owner).replace(typed, s"""xmlns:s3="${XmlWriter.S3Namespace}" xsi:type="s3:CanonicalUser"""")
+      assertOk(world.putAcl(path, body = policy(owner, prefixed)), path)
+
   test("an element where no ACL has one is MalformedACLError"):
     val world = World()
     val public = grant(stranger, "READ")

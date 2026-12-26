@@ -47,6 +47,9 @@ standalone_start --key "$S3TESTS_MAIN_KEY:$S3TESTS_MAIN_SECRET" --key "$S3TESTS_
 host=${S3_ENDPOINT#*://}
 host=${host%:*}
 
+# A profile named in the environment would be looked for in the empty files, and fail the client
+unset AWS_PROFILE AWS_DEFAULT_PROFILE
+
 # A user's user_id and display_name are its account's id, which is the server's to choose, so the server is asked:
 # ListBuckets answers the caller's own.
 account_id() { # access key, secret

@@ -94,7 +94,7 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
     w.open("AccessControlPolicy", "xmlns" -> XmlWriter.S3Namespace)
     w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
     w.open("AccessControlList").open("Grant")
-    w.open("Grantee", "xmlns:xsi" -> XsiNamespace, "xsi:type" -> "CanonicalUser")
+    w.open("Grantee", "xmlns:xsi" -> XmlReader.XsiNamespace, "xsi:type" -> CanonicalUser)
     w.leaf("ID", id).leaf("DisplayName", id).close()
     w.leaf("Permission", FullControl)
     w.close().close().close()
@@ -104,7 +104,7 @@ object AclOperations:
   /** The most PutBucketAcl or PutObjectAcl body read. */
   val MaxAclBytes: Long = 64L << 10
 
-  private val XsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
+  private val CanonicalUser = "CanonicalUser"
   private val FullControl = "FULL_CONTROL"
 
   /** Whether a PUT asks for what the resource of `owner` has: by `x-amz-acl` (`header`, already checked) with no
@@ -117,8 +117,9 @@ object AclOperations:
       XmlReader.parse(body).left.map(_ => S3Error.MalformedACLError()).flatMap(judgeDocument(_, owner.toString))
 
   /** A document must say what GetAcl answers: one grant, of `FULL_CONTROL` to `owner`, and no other `Owner`. An
-    * element where no ACL has one is malformed; a grantee that also names a `URI` or an `EmailAddress` is another
-    * grantee. Otherwise only the ids and the permission are compared.
+    * element where no ACL has one is malformed; a grantee that also names a `URI` or an `EmailAddress`, or whose
+    * `xsi:type` is not `CanonicalUser` (whatever its prefix), is another grantee. Otherwise only the ids and the
+    * permission are compared.
     */
   private def judgeDocument(root: XmlElement, owner: String): Either[S3Error, Unit] =
     def texts(of: Vector[XmlElement], name: String) = of.flatMap(_.childrenNamed(name)).map(_.text.trim)
@@ -137,5 +138,6 @@ object AclOperations:
         grants.size == 1 &&
         texts(grants, "Permission") == Vector(FullControl) &&
         grantees.size == 1 && texts(grantees, "ID") == Vector(owner) &&
-        grantees.forall(g => g.child("URI").isEmpty && g.child("EmailAddress").isEmpty)
+        grantees.forall(g => g.child("URI").isEmpty && g.child("EmailAddress").isEmpty) &&
+        grantees.flatMap(_.xsiType).forall(_.trim.split(":", 2).last == CanonicalUser)
       Either.cond(same, (), S3Error.AccessControlListNotSupported())

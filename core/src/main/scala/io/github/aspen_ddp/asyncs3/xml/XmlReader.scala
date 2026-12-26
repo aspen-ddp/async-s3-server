@@ -7,9 +7,10 @@ import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /** An element of a parsed request document. `name` is the local name (any namespace is ignored); `text` is the
-  * element's own character data (text and CDATA directly inside it, concatenated, untrimmed).
+  * element's own character data (text and CDATA directly inside it, concatenated, untrimmed). `xsiType` is its
+  * `xsi:type` attribute, as given; other attributes are dropped.
   */
-final case class XmlElement(name: String, children: Vector[XmlElement], text: String):
+final case class XmlElement(name: String, children: Vector[XmlElement], text: String, xsiType: Option[String] = None):
   def child(name: String): Option[XmlElement] = children.find(_.name == name)
   def childrenNamed(name: String): Vector[XmlElement] = children.filter(_.name == name)
 
@@ -24,6 +25,9 @@ final case class XmlElement(name: String, children: Vector[XmlElement], text: St
   * ever resolved. The tree is built without recursion, so deep nesting cannot overflow the stack.
   */
 object XmlReader:
+  /** The namespace of `xsi:type` */
+  val XsiNamespace: String = "http://www.w3.org/2001/XMLSchema-instance"
+
   private val factory =
     val f = XMLInputFactory.newFactory()
     f.setProperty(XMLInputFactory.SUPPORT_DTD, false)
@@ -32,7 +36,7 @@ object XmlReader:
     f.setProperty(XMLInputFactory.IS_COALESCING, true)
     f
 
-  private final class Building(val name: String):
+  private final class Building(val name: String, val xsiType: Option[String]):
     val children = Vector.newBuilder[XmlElement]
     val text = new StringBuilder
 
@@ -59,10 +63,10 @@ object XmlReader:
           if root.isDefined then throw IllegalStateException("content after the root element")
           elements += 1
           if elements > maxElements then throw IllegalStateException("too many elements")
-          stack.push(Building(reader.getLocalName))
+          stack.push(Building(reader.getLocalName, Option(reader.getAttributeValue(XsiNamespace, "type"))))
         case XMLStreamConstants.END_ELEMENT =>
           val b = stack.pop()
-          val e = XmlElement(b.name, b.children.result(), b.text.toString)
+          val e = XmlElement(b.name, b.children.result(), b.text.toString, b.xsiType)
           if stack.isEmpty then root = Some(e) else stack.top.children += e
         case XMLStreamConstants.CHARACTERS | XMLStreamConstants.CDATA | XMLStreamConstants.SPACE =>
           if stack.nonEmpty then stack.top.text.append(reader.getText)

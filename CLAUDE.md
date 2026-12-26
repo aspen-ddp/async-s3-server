@@ -135,7 +135,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `bucket-owner-full-control`), or a body of at most 64 KiB saying what GET answers; both → `InvalidRequest`, neither,
   or a body that is no ACL (an element where no ACL has one included) → `MalformedACLError`. CreateBucket, PutObject,
   CopyObject and CreateMultipartUpload accept the same `x-amz-acl` values. Any other canned ACL, any
-  `x-amz-grant-*` header, or a body naming other grants or grantees (a `URI` or `EmailAddress` too) →
+  `x-amz-grant-*` header, or a body naming other grants or grantees (a `URI` or `EmailAddress` too,
+  and an `xsi:type` other than `CanonicalUser`; a grantee without one is judged by its `ID`) →
   `AccessControlListNotSupported`; an unknown `x-amz-acl` value → `InvalidArgument`. Refused headers are refused
   before any body is read
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
@@ -239,7 +240,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - The upload is judged before the source. The request's `select` judges the source: `x-amz-copy-source-if-*` (every
     failure a `412`), then a range not wholly inside it → `InvalidRange`, then over 5 GiB to copy → `InvalidRequest`
   - `StorageBackend.uploadPartCopy`'s default streams `getObject` into `uploadPart` through a `DigestStream` (checksum:
-    the upload's algorithm, or CRC64NVME as a default), after `listParts` with `maxParts` 0 (the upload alone)
+    the upload's algorithm, or CRC64NVME as a default), after `listParts` with `maxParts` 0 (the upload alone). Both
+    `listParts` and `uploadPart` check the target, so a grant revoked in between refuses the copy
   - Answer: `CopyPartResult` with `LastModified`, `ETag` and the part's checksum. It goes through `KeepAliveResponse`
     (`S3Handler`'s `keepAlive`): after 10 s a chunked `200` with the XML declaration, a space every 10 s, then the
     document, an `Error` if it failed. A client that disconnects does not stop the copy

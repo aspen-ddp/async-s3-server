@@ -86,7 +86,7 @@ on a bucket, and override `newAccount()` if an owner must be an account the back
 
 ```scala
 class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
-  protected val backend = MyBackend()
+  protected val backend: MyBackend = MyBackend()
   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = backend.grant(bucket, grants)
 ```
 
@@ -95,8 +95,8 @@ class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConform
 
 ```scala
 class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
-  private var current: StorageBackend = null
-  protected def backend: StorageBackend = current
+  private var current: MyBackend = null
+  protected def backend: MyBackend = current
   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = current.grant(bucket, grants)
 
   override def withFixture(test: NoArgAsyncTest): FutureOutcome =
