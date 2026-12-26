@@ -160,6 +160,10 @@ object S3Error:
       extends S3Error("NoSuchBucket", 404, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
+  final case class NoSuchCORSConfiguration(bucket: String, message: String = "The CORS configuration does not exist")
+      extends S3Error("NoSuchCORSConfiguration", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
+
   final case class NoSuchKey(key: String, message: String = "The specified key does not exist.")
       extends S3Error("NoSuchKey", 404, message):
     override def extraFields = Seq("Key" -> key)

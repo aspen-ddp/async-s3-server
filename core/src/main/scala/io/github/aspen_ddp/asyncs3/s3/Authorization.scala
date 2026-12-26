@@ -20,6 +20,9 @@ enum S3Action(val name: String):
   case PutBucketAcl extends S3Action("s3:PutBucketAcl")
   case GetObjectAcl extends S3Action("s3:GetObjectAcl")
   case PutObjectAcl extends S3Action("s3:PutObjectAcl")
+  case GetBucketCORS extends S3Action("s3:GetBucketCORS")
+  // Deleting the rules asks for this too, as on AWS
+  case PutBucketCORS extends S3Action("s3:PutBucketCORS")
   // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
   // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
@@ -47,7 +50,7 @@ object Authorization:
       case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning =>
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
-          S3Action.PutObjectAcl => OwnerOnly
+          S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS => OwnerOnly
       case S3Action.CreateBucket | S3Action.ListAllMyBuckets => Everyone
 
   /** Whether `account` may perform `action` on the bucket whose access is `access`, or on an object of it. */

@@ -23,6 +23,13 @@ final case class HeadBucketRequest(authorize: Authorize, name: String)
 /** All of `owner`'s buckets (pagination is a later addition). */
 final case class ListBucketsRequest(owner: AccountId)
 
+final case class GetBucketCorsRequest(authorize: Authorize, bucket: String)
+
+/** The rules replace all the bucket had. */
+final case class PutBucketCorsRequest(authorize: Authorize, bucket: String, configuration: CorsConfiguration)
+
+final case class DeleteBucketCorsRequest(authorize: Authorize, bucket: String)
+
 /** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
   * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
   */
@@ -389,6 +396,19 @@ trait StorageBackend:
   def headBucket(request: HeadBucketRequest): Future[BucketInfo]
   /** The owner's buckets, ordered by name. */
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]]
+
+  /** The bucket's CORS rules, `None` if it has none. A [[putBucketCors]] or [[deleteBucketCors]] that completed is seen
+    * by every call that begins later, and the rules go with their bucket. The default, for a backend that keeps none,
+    * checks the bucket through `headBucket` and answers `None`.
+    */
+  def getBucketCors(request: GetBucketCorsRequest)(using ExecutionContext): Future[Option[CorsConfiguration]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Replaces the bucket's CORS rules. The default refuses it, so backends need not implement it. */
+  def putBucketCors(request: PutBucketCorsRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketCors is not implemented"))
+  /** Removes the bucket's CORS rules; it succeeds if there are none. The default refuses it. */
+  def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("DeleteBucketCors is not implemented"))
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
   /** See `CopyObjectRequest`. The default refuses it, so backends need not implement it. */

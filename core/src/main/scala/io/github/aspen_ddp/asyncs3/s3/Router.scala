@@ -38,7 +38,7 @@ enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
-    GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl
+    GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors
 
 /** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
   * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
@@ -102,6 +102,8 @@ object Router:
       names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
     // An ACL can be read and written; every other method on it is unimplemented.
     val acl = (method == "GET" || method == "PUT") && q.contains("acl")
+    // A bucket's CORS rules can also be deleted.
+    val cors = (method == "GET" || method == "PUT" || method == "DELETE") && q.contains("cors")
 
     if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType))
     else resource match
@@ -111,19 +113,26 @@ object Router:
       case _: Resource.Bucket =>
         // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
         if method == "GET" && q.contains("versioning") then Right(GetBucketVersioning)
-        else unsupported(BucketSubresources.filterNot(acl && _ == "acl")).toLeft(()).flatMap: _ =>
-          method match
-            case "GET" if acl => Right(GetBucketAcl)
-            case "PUT" if acl => Right(PutBucketAcl)
-            case "GET" if q.contains("location") => Right(GetBucketLocation)
-            case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
-            case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
-            case "GET" => Right(ListObjects)
-            case "HEAD" => Right(HeadBucket)
-            case "PUT" => Right(CreateBucket)
-            case "DELETE" => Right(DeleteBucket)
-            case _ if q.contains("delete") => Right(DeleteObjects)
-            case _ => Left(NotImplemented("POST object uploads are not implemented"))
+        else
+          // One subresource is served at a time: any other in the query is refused.
+          val served = Option.when(acl)("acl").orElse(Option.when(cors)("cors"))
+          unsupported(BucketSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
+            method match
+              case "GET" if acl => Right(GetBucketAcl)
+              case "PUT" if acl => Right(PutBucketAcl)
+              // Before the other PUTs and DELETEs: a CORS request must never create or delete the bucket.
+              case "GET" if cors => Right(GetBucketCors)
+              case "PUT" if cors => Right(PutBucketCors)
+              case "DELETE" if cors => Right(DeleteBucketCors)
+              case "GET" if q.contains("location") => Right(GetBucketLocation)
+              case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
+              case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
+              case "GET" => Right(ListObjects)
+              case "HEAD" => Right(HeadBucket)
+              case "PUT" => Right(CreateBucket)
+              case "DELETE" => Right(DeleteBucket)
+              case _ if q.contains("delete") => Right(DeleteObjects)
+              case _ => Left(NotImplemented("POST object uploads are not implemented"))
 
       case _: Resource.Object =>
         // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).

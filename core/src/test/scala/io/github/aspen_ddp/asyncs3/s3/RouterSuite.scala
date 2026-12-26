@@ -36,6 +36,11 @@ class RouterSuite extends AnyFunSuite:
       ("PUT", "/b", "acl") -> (Operation.PutBucketAcl, Resource.Bucket("b")),
       ("GET", "/b/k", "acl") -> (Operation.GetObjectAcl, Resource.Object("b", "k")),
       ("PUT", "/b/k", "acl") -> (Operation.PutObjectAcl, Resource.Object("b", "k")),
+      ("GET", "/b", "cors") -> (Operation.GetBucketCors, Resource.Bucket("b")),
+      ("GET", "/b", "list-type=2&cors") -> (Operation.GetBucketCors, Resource.Bucket("b")),
+      ("PUT", "/b", "cors") -> (Operation.PutBucketCors, Resource.Bucket("b")),
+      ("DELETE", "/b", "cors") -> (Operation.DeleteBucketCors, Resource.Bucket("b")),
+      ("GET", "/b/k", "cors") -> (Operation.GetObject, Resource.Object("b", "k")),
     )
     for ((m, p, q), (op, res)) <- cases do
       route(m, p, q) match
@@ -100,7 +105,7 @@ class RouterSuite extends AnyFunSuite:
 
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
-      route("PUT", "/b", "versioning"), route("PUT", "/b", "policy"), route("GET", "/b", "list-type=2&cors"),
+      route("PUT", "/b", "versioning"), route("PUT", "/b", "policy"),
       route("DELETE", "/b", "lifecycle"), route("PUT", "/b/k", "tagging"), route("DELETE", "/b/k", "tagging"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
@@ -114,6 +119,13 @@ class RouterSuite extends AnyFunSuite:
       assert(route(m, p, "acl").left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m $p")
     for (m, p, q) <- Seq(("PUT", "/b", "acl&policy"), ("PUT", "/b/k", "acl&retention")) do
       assert(route(m, p, q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m $p?$q")
+
+  test("cors is served for GET, PUT and DELETE only, and beside no other subresource"):
+    for m <- Seq("HEAD", "POST") do
+      assert(route(m, "/b", "cors").left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), m)
+    for (m, q) <- Seq("GET" -> "cors&acl", "GET" -> "acl&cors", "PUT" -> "cors&policy", "PUT" -> "acl&cors",
+        "DELETE" -> "cors&lifecycle") do
+      assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
 
   test("a PUT ?acl is the ACL call, whatever else it carries, so it never writes the object"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")

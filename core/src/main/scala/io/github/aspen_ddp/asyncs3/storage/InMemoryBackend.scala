@@ -30,6 +30,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val objects = mutable.TreeMap.empty[String, StoredObject](using Listing.Utf8Order)
     val uploads = mutable.HashMap.empty[String, Upload]
     var grants = Map.empty[AccountId, Set[Permission]]
+    var cors = Option.empty[CorsConfiguration]
     def access: BucketAccess = BucketAccess(info.owner, grants)
 
   private var uploadCount = 0L
@@ -80,6 +81,15 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def listBuckets(request: ListBucketsRequest): Future[Vector[BucketInfo]] = locked:
     buckets.valuesIterator.map(_.info).filter(_.owner == request.owner).toVector
+
+  override def getBucketCors(request: GetBucketCorsRequest)(using ExecutionContext): Future[Option[CorsConfiguration]] =
+    locked(authorized(request.bucket, request.authorize).cors)
+
+  override def putBucketCors(request: PutBucketCorsRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).cors = Some(request.configuration)
+
+  override def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).cors = None
 
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")

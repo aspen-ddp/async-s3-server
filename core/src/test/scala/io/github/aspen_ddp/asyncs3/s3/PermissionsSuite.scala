@@ -45,6 +45,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
       assert(request(owner, "PUT", s"/$name/up", s"partNumber=1&uploadId=$id", body = "part")._1.status == 200)
       name -> id
     .toMap
+    private val rules = CorsConfiguration(Vector(CorsRule(Vector("GET"), Vector("*"))))
+    await(backend.putBucketCors(PutBucketCorsRequest(Authorize.Always, "bucket", rules)))
 
     def request(creds: Credentials, method: String, path: String, query: String = "",
       headers: Seq[(String, String)] = Nil, body: String = ""): (HttpResponse, Array[Byte]) =
@@ -70,7 +72,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         parts = listed.uploads.map: u =>
           await(backend.listParts(ListPartsRequest(Authorize.Always, bucket.name, u.key, u.uploadId)))
         objects = await(backend.listObjects(ListObjectsRequest(Authorize.Always, bucket.name)))
-      yield (bucket, objects, parts)
+        cors = await(backend.getBucketCors(GetBucketCorsRequest(Authorize.Always, bucket.name)))
+      yield (bucket, objects, parts, cors)
 
     /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
       * and an upload that do not exist in it.
@@ -84,6 +87,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         s"<ETag>$etag</ETag></Part></CompleteMultipartUpload>"
       val fromOthers = Seq("x-amz-copy-source" -> "/others/k")
       val fromBucket = Seq("x-amz-copy-source" -> s"/$bucket/$k")
+      val cors = "<CORSConfiguration><CORSRule><AllowedMethod>PUT</AllowedMethod>" +
+        "<AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>"
       Seq(
         Op("HeadBucket", true, false, "HEAD", s"/$bucket"),
         Op("GetBucketLocation", true, true, "GET", s"/$bucket", "location"),
@@ -94,6 +99,9 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("PutBucketAcl", false, false, "PUT", s"/$bucket", "acl", Seq("x-amz-acl" -> "private")),
         Op("GetObjectAcl", false, false, "GET", s"/$bucket/$k", "acl"),
         Op("PutObjectAcl", false, false, "PUT", s"/$bucket/$k", "acl", Seq("x-amz-acl" -> "private")),
+        Op("GetBucketCors", false, false, "GET", s"/$bucket", "cors"),
+        Op("PutBucketCors", false, false, "PUT", s"/$bucket", "cors", body = cors),
+        Op("DeleteBucketCors", false, false, "DELETE", s"/$bucket", "cors", allowed = 204),
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),
