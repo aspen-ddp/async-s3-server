@@ -13,6 +13,9 @@ private[s3] object PolicyDocument:
   /** The largest document accepted, as on AWS. */
   val MaxBytes: Long = 20480
 
+  /** The answer to a larger one. */
+  def tooLarge: S3Error = S3Error.MalformedPolicy(s"A bucket policy is at most $MaxBytes bytes")
+
   private val Versions = Set("2012-10-17", "2008-10-17")
   private val DocumentElements = Set("Version", "Id", "Statement")
   private val StatementElements = Set(
@@ -45,7 +48,7 @@ private[s3] object PolicyDocument:
     */
   def parse(body: Array[Byte], bucket: String): Either[S3Error, BucketPolicy] =
     for
-      _ <- check(body.length <= MaxBytes, s"A bucket policy is at most $MaxBytes bytes")
+      _ <- Either.cond(body.length <= MaxBytes, (), tooLarge)
       json <- JsonReader.parse(body).left.map(S3Error.MalformedPolicy(_))
       document <- fields(json, "The policy", DocumentElements)
       _ <- optionalString(document, "Id")

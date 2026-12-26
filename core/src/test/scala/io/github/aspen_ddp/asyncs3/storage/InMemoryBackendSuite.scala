@@ -114,16 +114,17 @@ class InMemoryBackendSuite extends AnyFunSuite:
   test("setGrants replaces a bucket's grants; a missing bucket is NoSuchBucket, and a new one has none"):
     val backend = InMemoryBackend()
     val (a, b) = (AccountId.hashOf("a"), AccountId.hashOf("b"))
+    val Blocked = Some(PublicAccessBlock.All) // as every new bucket is
     def access(): BucketAccess =
       var seen = Option.empty[BucketAccess]
       await(backend.headBucket(HeadBucketRequest(access => { seen = Some(access); Right(()) }, "b1")))
       seen.get
     assert(Try(await(backend.setGrants("b1", Map.empty))) == Failure(S3Error.NoSuchBucket("b1")))
     await(backend.createBucket(CreateBucketRequest("b1", Owner)))
-    assert(access() == BucketAccess(Owner))
+    assert(access() == BucketAccess(Owner, block = Blocked))
     await(backend.setGrants("b1", Map(a -> Set(Permission.Read))))
     await(backend.setGrants("b1", Map(b -> Set(Permission.Write))))
-    assert(access() == BucketAccess(Owner, Map(b -> Set(Permission.Write))))
+    assert(access() == BucketAccess(Owner, Map(b -> Set(Permission.Write)), block = Blocked))
     await(backend.deleteBucket(DeleteBucketRequest(Always, "b1")))
     await(backend.createBucket(CreateBucketRequest("b1", Owner)))
-    assert(access() == BucketAccess(Owner))
+    assert(access() == BucketAccess(Owner, block = Blocked))

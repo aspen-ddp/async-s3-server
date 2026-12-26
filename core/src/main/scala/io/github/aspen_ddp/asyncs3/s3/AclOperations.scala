@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
-import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{HeadBucketRequest, HeadObjectRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
 import java.util.Locale
@@ -76,17 +76,9 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
       case Right(()) =>
         for
           id <- owner
-          body <- readBody(request, context)
+          body <- SmallBody.read(request, context, MaxAclBytes, S3Error.MalformedACLError())
           _ <- judge(headers.contains("x-amz-acl"), body, id).fold(Future.failed, Future.successful)
         yield HttpResponse(200)
-
-  private def readBody(request: S3Request, context: RequestContext): Future[Array[Byte]] =
-    // A body declared too long is refused before any of it is read.
-    if context.contentLength.exists(_ > MaxAclBytes) then Future.failed(S3Error.MalformedACLError())
-    else
-      ByteStream.readAll(request.http.body, MaxAclBytes)
-        .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedACLError()) }
-        .flatMap(body => context.digests.map(_ => body))
 
   private def describe(owner: AccountId): HttpResponse =
     val id = owner.toString

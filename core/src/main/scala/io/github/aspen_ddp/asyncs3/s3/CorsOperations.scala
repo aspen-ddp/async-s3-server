@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, HttpResponse}
+import io.github.aspen_ddp.asyncs3.http.HttpResponse
 import io.github.aspen_ddp.asyncs3.storage.{DeleteBucketCorsRequest, GetBucketCorsRequest, HeadBucketRequest,
   PutBucketCorsRequest, StorageBackend}
 import scala.concurrent.{ExecutionContext, Future}
@@ -21,7 +21,7 @@ final class CorsOperations(backend: StorageBackend)(using ExecutionContext):
     val authorize = Authorization.ofRequest(request, context, S3Action.PutBucketCORS)
     for
       _ <- backend.headBucket(HeadBucketRequest(authorize, name))
-      body <- readBody(request, context)
+      body <- SmallBody.read(request, context, CorsDocument.MaxBytes, S3Error.MalformedXML())
       rules <- CorsDocument.parse(body).fold(Future.failed, Future.successful)
       _ <- backend.putBucketCors(PutBucketCorsRequest(authorize, name, rules))
     yield HttpResponse(200)
@@ -33,12 +33,3 @@ final class CorsOperations(backend: StorageBackend)(using ExecutionContext):
   private def bucketOf(request: S3Request): String = request.resource match
     case Resource.Bucket(name) => name
     case other => throw IllegalArgumentException(s"not a bucket: $other")
-
-  /** The whole document, its digests verified. */
-  private def readBody(request: S3Request, context: RequestContext): Future[Array[Byte]] =
-    // A body declared too long is refused before any of it is read.
-    if context.contentLength.exists(_ > CorsDocument.MaxBytes) then Future.failed(S3Error.MalformedXML())
-    else
-      ByteStream.readAll(request.http.body, CorsDocument.MaxBytes)
-        .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
-        .flatMap(body => context.digests.map(_ => body))

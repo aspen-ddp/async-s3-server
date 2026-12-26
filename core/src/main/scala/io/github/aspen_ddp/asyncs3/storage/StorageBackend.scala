@@ -30,6 +30,20 @@ final case class PutBucketCorsRequest(authorize: Authorize, bucket: String, conf
 
 final case class DeleteBucketCorsRequest(authorize: Authorize, bucket: String)
 
+final case class GetBucketPolicyRequest(authorize: Authorize, bucket: String)
+
+/** The policy, text and rules, replaces the one the bucket had. */
+final case class PutBucketPolicyRequest(authorize: Authorize, bucket: String, policy: BucketPolicy)
+
+final case class DeleteBucketPolicyRequest(authorize: Authorize, bucket: String)
+
+final case class GetPublicAccessBlockRequest(authorize: Authorize, bucket: String)
+
+/** All four settings of `block` replace those the bucket had. */
+final case class PutPublicAccessBlockRequest(authorize: Authorize, bucket: String, block: PublicAccessBlock)
+
+final case class DeletePublicAccessBlockRequest(authorize: Authorize, bucket: String)
+
 /** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
   * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
   */
@@ -391,7 +405,8 @@ final case class ListUploadsResult(
 trait StorageBackend:
   /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. A backend
     * that knows its accounts may refuse an `owner` it does not know with `AccessDenied`, or with `ServiceUnavailable`
-    * once an attempt of the call may have created the bucket.
+    * once an attempt of the call may have created the bucket. The new bucket has no policy, and a backend that keeps
+    * public access blocks gives it `PublicAccessBlock.All`.
     */
   def createBucket(request: CreateBucketRequest): Future[BucketInfo]
   /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
@@ -412,6 +427,40 @@ trait StorageBackend:
   /** Removes the bucket's CORS rules; it succeeds if there are none. The default refuses it. */
   def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("DeleteBucketCors is not implemented"))
+
+  /** The text of the bucket's policy, exactly as it was put, `None` if it has none. A [[putBucketPolicy]] or
+    * [[deleteBucketPolicy]] that completed is seen by every call that begins later, in the access it is checked on too,
+    * and the policy goes with its bucket. The default, for a backend that keeps none, checks the bucket through
+    * `headBucket` and answers `None`.
+    */
+  def getBucketPolicy(request: GetBucketPolicyRequest)(using ExecutionContext): Future[Option[String]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Replaces the bucket's policy: its text, and with it, at once, the `publicRules` of the bucket's access. A backend
+    * calls `Authorization.takesPolicy` on the access that the write replaces, and fails with its `Left`: at every
+    * attempt, also where `authorize` need not be called again, so that no policy lands in a bucket whose block refuses
+    * it by then. The default refuses the call, so backends need not implement it.
+    */
+  def putBucketPolicy(request: PutBucketPolicyRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketPolicy is not implemented"))
+  /** Removes the bucket's policy; it succeeds if there is none, and whatever the block says. The default refuses it. */
+  def deleteBucketPolicy(request: DeleteBucketPolicyRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("DeleteBucketPolicy is not implemented"))
+
+  /** The bucket's public access block, `None` if it has none. A [[putPublicAccessBlock]] or [[deletePublicAccessBlock]]
+    * that completed is seen by every call that begins later, in the access it is checked on too. The default, for a
+    * backend that keeps none, checks the bucket through `headBucket` and answers `None`.
+    */
+  def getPublicAccessBlock(request: GetPublicAccessBlockRequest)(
+    using ExecutionContext): Future[Option[PublicAccessBlock]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Replaces the bucket's public access block. A policy the bucket has stays. The default refuses it. */
+  def putPublicAccessBlock(request: PutPublicAccessBlockRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutPublicAccessBlock is not implemented"))
+  /** Removes the bucket's public access block, so that nothing is blocked; it succeeds if there is none. The default
+    * refuses it.
+    */
+  def deletePublicAccessBlock(request: DeletePublicAccessBlockRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("DeletePublicAccessBlock is not implemented"))
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
   /** See `CopyObjectRequest`. The default refuses it, so backends need not implement it. */

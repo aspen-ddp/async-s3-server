@@ -4,7 +4,6 @@ import io.github.aspen_ddp.asyncs3.auth.Credentials
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.Base64
@@ -49,15 +48,6 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
       request("PUT", path, "acl", headers, body)
 
     def exists(path: String): Boolean = request("HEAD", path)._1.status == 200
-
-  /** A body of which nothing may be read. */
-  private class UnreadBody extends ByteStream:
-    @volatile var reads = 0
-    @volatile var cancelled = false
-    def read(): Future[Option[ByteBuffer]] =
-      reads += 1
-      Future.successful(None)
-    def cancel(): Unit = cancelled = true
 
   private val Targets = Seq("/bucket", "/bucket/k")
 

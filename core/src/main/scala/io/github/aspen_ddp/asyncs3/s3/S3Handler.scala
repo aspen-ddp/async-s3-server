@@ -62,6 +62,8 @@ class S3Handler(
   private val copies = CopyOperation(backend)
   private val acls = AclOperations(backend)
   private val cors = CorsOperations(backend)
+  private val policies = PolicyOperations(backend)
+  private val blocks = PublicAccessBlockOperations(backend)
   private val corsResponses = CorsResponses(backend, config.baseDomains)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
@@ -142,6 +144,13 @@ class S3Handler(
       case Operation.GetBucketCors => cors.getBucketCors(request, context)
       case Operation.PutBucketCors => cors.putBucketCors(request, context)
       case Operation.DeleteBucketCors => cors.deleteBucketCors(request, context)
+      case Operation.GetBucketPolicy => policies.getBucketPolicy(request, context)
+      case Operation.PutBucketPolicy => policies.putBucketPolicy(request, context)
+      case Operation.DeleteBucketPolicy => policies.deleteBucketPolicy(request, context)
+      case Operation.GetBucketPolicyStatus => policies.getBucketPolicyStatus(request, context)
+      case Operation.GetPublicAccessBlock => blocks.getPublicAccessBlock(request, context)
+      case Operation.PutPublicAccessBlock => blocks.putPublicAccessBlock(request, context)
+      case Operation.DeletePublicAccessBlock => blocks.deletePublicAccessBlock(request, context)
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")

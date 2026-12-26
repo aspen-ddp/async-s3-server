@@ -2,9 +2,10 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
+import java.nio.ByteBuffer
 import java.time.{Clock, Instant, ZoneOffset}
 import scala.concurrent.duration.*
-import scala.concurrent.{Await, ExecutionContext}
+import scala.concurrent.{Await, ExecutionContext, Future}
 
 /** Signing and sending helpers shared by the handler suites. */
 trait HandlerTesting:
@@ -19,6 +20,15 @@ trait HandlerTesting:
   /** A key with an account of its own. */
   private def credentialsOf(accessKeyId: String, secret: String): Credentials =
     Credentials(accessKeyId, secret, AccountId.hashOf(accessKeyId))
+
+  /** A body of which nothing may be read. */
+  protected class UnreadBody extends ByteStream:
+    @volatile var reads = 0
+    @volatile var cancelled = false
+    def read(): Future[Option[ByteBuffer]] =
+      reads += 1
+      Future.successful(None)
+    def cancel(): Unit = cancelled = true
 
   /** A request signed with `creds`. A path that cannot be decoded is signed as `/` and then put back. */
   protected def signed(method: String, path: String, query: String = "", region: String = "us-east-1",

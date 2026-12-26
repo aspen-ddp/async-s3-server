@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.storage
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.BodyDigests
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
-import io.github.aspen_ddp.asyncs3.s3.S3Error
+import io.github.aspen_ddp.asyncs3.s3.{Authorization, S3Error}
 import java.nio.ByteBuffer
 import java.time.Clock
 import java.time.temporal.ChronoUnit
@@ -31,7 +31,9 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val uploads = mutable.HashMap.empty[String, Upload]
     var grants = Map.empty[AccountId, Set[Permission]]
     var cors = Option.empty[CorsConfiguration]
-    def access: BucketAccess = BucketAccess(info.owner, grants)
+    var policy = Option.empty[BucketPolicy]
+    var block = Option(PublicAccessBlock.All)
+    def access: BucketAccess = BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block)
 
   private var uploadCount = 0L
 
@@ -90,6 +92,27 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   override def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] = locked:
     authorized(request.bucket, request.authorize).cors = None
+
+  override def getBucketPolicy(request: GetBucketPolicyRequest)(using ExecutionContext): Future[Option[String]] =
+    locked(authorized(request.bucket, request.authorize).policy.map(_.text))
+
+  override def putBucketPolicy(request: PutBucketPolicyRequest): Future[Unit] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    orThrow(Authorization.takesPolicy(b.access))
+    b.policy = Some(request.policy)
+
+  override def deleteBucketPolicy(request: DeleteBucketPolicyRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).policy = None
+
+  override def getPublicAccessBlock(request: GetPublicAccessBlockRequest)(
+    using ExecutionContext): Future[Option[PublicAccessBlock]] =
+    locked(authorized(request.bucket, request.authorize).block)
+
+  override def putPublicAccessBlock(request: PutPublicAccessBlockRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).block = Some(request.block)
+
+  override def deletePublicAccessBlock(request: DeletePublicAccessBlockRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).block = None
 
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")

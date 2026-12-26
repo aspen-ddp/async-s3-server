@@ -4,7 +4,6 @@ import io.github.aspen_ddp.asyncs3.auth.Credentials
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.TestXml
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.Base64
@@ -47,6 +46,10 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
     .toMap
     private val rules = CorsConfiguration(Vector(CorsRule(Vector("GET"), Vector("*"))))
     await(backend.putBucketCors(PutBucketCorsRequest(Authorize.Always, "bucket", rules)))
+    // A policy that allows none of the operations below, in a bucket that would take another.
+    private val policy = BucketPolicy("{}", PublicRules(read = Vector(KeyPattern("elsewhere/", prefix = true))))
+    await(backend.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, "bucket", PublicAccessBlock())))
+    await(backend.putBucketPolicy(PutBucketPolicyRequest(Authorize.Always, "bucket", policy)))
 
     def request(creds: Credentials, method: String, path: String, query: String = "",
       headers: Seq[(String, String)] = Nil, body: String = ""): (HttpResponse, Array[Byte]) =
@@ -73,7 +76,9 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
           await(backend.listParts(ListPartsRequest(Authorize.Always, bucket.name, u.key, u.uploadId)))
         objects = await(backend.listObjects(ListObjectsRequest(Authorize.Always, bucket.name)))
         cors = await(backend.getBucketCors(GetBucketCorsRequest(Authorize.Always, bucket.name)))
-      yield (bucket, objects, parts, cors)
+        policy = await(backend.getBucketPolicy(GetBucketPolicyRequest(Authorize.Always, bucket.name)))
+        block = await(backend.getPublicAccessBlock(GetPublicAccessBlockRequest(Authorize.Always, bucket.name)))
+      yield (bucket, objects, parts, cors, policy, block)
 
     /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
       * and an upload that do not exist in it.
@@ -89,6 +94,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
       val fromBucket = Seq("x-amz-copy-source" -> s"/$bucket/$k")
       val cors = "<CORSConfiguration><CORSRule><AllowedMethod>PUT</AllowedMethod>" +
         "<AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>"
+      val policy = """{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:ListBucket",""" +
+        s""""Resource":"arn:aws:s3:::$bucket"}}"""
       Seq(
         Op("HeadBucket", true, false, "HEAD", s"/$bucket"),
         Op("GetBucketLocation", true, true, "GET", s"/$bucket", "location"),
@@ -102,6 +109,14 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("GetBucketCors", false, false, "GET", s"/$bucket", "cors"),
         Op("PutBucketCors", false, false, "PUT", s"/$bucket", "cors", body = cors),
         Op("DeleteBucketCors", false, false, "DELETE", s"/$bucket", "cors", allowed = 204),
+        Op("GetBucketPolicy", false, false, "GET", s"/$bucket", "policy"),
+        Op("PutBucketPolicy", false, false, "PUT", s"/$bucket", "policy", body = policy, allowed = 204),
+        Op("DeleteBucketPolicy", false, false, "DELETE", s"/$bucket", "policy", allowed = 204),
+        Op("GetBucketPolicyStatus", false, false, "GET", s"/$bucket", "policyStatus"),
+        Op("GetPublicAccessBlock", false, false, "GET", s"/$bucket", "publicAccessBlock"),
+        Op("PutPublicAccessBlock", false, false, "PUT", s"/$bucket", "publicAccessBlock",
+          body = "<PublicAccessBlockConfiguration/>"),
+        Op("DeletePublicAccessBlock", false, false, "DELETE", s"/$bucket", "publicAccessBlock", allowed = 204),
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),
@@ -260,15 +275,6 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
     assert(world.request(Other, "PUT", "/bucket/theirs", body = "x")._1.status == 200)
     assert(world.request(Other, "GET", "/bucket/theirs")._1.status == 403)
     assert(world.request(Creds, "GET", "/bucket/theirs")._1.status == 200)
-
-  /** A body of which nothing may be read. */
-  private class UnreadBody extends ByteStream:
-    @volatile var reads = 0
-    @volatile var cancelled = false
-    def read(): Future[Option[ByteBuffer]] =
-      reads += 1
-      Future.successful(None)
-    def cancel(): Unit = cancelled = true
 
   test("a refused PutObject and UploadPart cancel the body, unread"):
     everyOperation(): (world, op) =>

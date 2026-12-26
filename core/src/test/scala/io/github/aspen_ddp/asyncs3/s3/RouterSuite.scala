@@ -41,6 +41,15 @@ class RouterSuite extends AnyFunSuite:
       ("PUT", "/b", "cors") -> (Operation.PutBucketCors, Resource.Bucket("b")),
       ("DELETE", "/b", "cors") -> (Operation.DeleteBucketCors, Resource.Bucket("b")),
       ("GET", "/b/k", "cors") -> (Operation.GetObject, Resource.Object("b", "k")),
+      ("GET", "/b", "policy") -> (Operation.GetBucketPolicy, Resource.Bucket("b")),
+      ("GET", "/b", "list-type=2&policy=") -> (Operation.GetBucketPolicy, Resource.Bucket("b")),
+      ("PUT", "/b", "policy") -> (Operation.PutBucketPolicy, Resource.Bucket("b")),
+      ("DELETE", "/b", "policy") -> (Operation.DeleteBucketPolicy, Resource.Bucket("b")),
+      ("GET", "/b", "policyStatus") -> (Operation.GetBucketPolicyStatus, Resource.Bucket("b")),
+      ("GET", "/b", "publicAccessBlock") -> (Operation.GetPublicAccessBlock, Resource.Bucket("b")),
+      ("PUT", "/b", "publicAccessBlock") -> (Operation.PutPublicAccessBlock, Resource.Bucket("b")),
+      ("DELETE", "/b", "publicAccessBlock") -> (Operation.DeletePublicAccessBlock, Resource.Bucket("b")),
+      ("GET", "/b/k", "policy") -> (Operation.GetObject, Resource.Object("b", "k")),
     )
     for ((m, p, q), (op, res)) <- cases do
       route(m, p, q) match
@@ -105,7 +114,7 @@ class RouterSuite extends AnyFunSuite:
 
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
-      route("PUT", "/b", "versioning"), route("PUT", "/b", "policy"),
+      route("PUT", "/b", "versioning"), route("PUT", "/b", "website"),
       route("DELETE", "/b", "lifecycle"), route("PUT", "/b/k", "tagging"), route("DELETE", "/b/k", "tagging"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
@@ -126,6 +135,19 @@ class RouterSuite extends AnyFunSuite:
     for (m, q) <- Seq("GET" -> "cors&acl", "GET" -> "acl&cors", "PUT" -> "cors&policy", "PUT" -> "acl&cors",
         "DELETE" -> "cors&lifecycle") do
       assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
+
+  test("policy, policyStatus and publicAccessBlock are served beside no other subresource, for their methods only"):
+    val names = Seq("policy", "policyStatus", "publicAccessBlock")
+    val methods = Seq("GET", "HEAD", "PUT", "POST", "DELETE")
+    val served = names.map(n => n -> (if n == "policyStatus" then Set("GET") else Set("GET", "PUT", "DELETE"))).toMap
+    def refused(method: String, query: String) =
+      assert(route(method, "/b", query).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]),
+        s"$method ?$query")
+    for name <- names; method <- methods do
+      if !served(name)(method) then refused(method, name)
+      for other <- Seq("acl", "cors", "versioning", "website") ++ names.filter(_ != name) do
+        refused(method, s"$name&$other")
+        refused(method, s"$other&$name")
 
   test("versioning is served beside no other subresource"):
     for q <- Seq("versioning&cors", "cors&versioning", "versioning&acl", "acl&versioning", "versioning&policy") do

@@ -38,7 +38,9 @@ enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
-    GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors
+    GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors,
+    GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
+    PutPublicAccessBlock, DeletePublicAccessBlock
 
 /** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
   * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
@@ -63,6 +65,19 @@ object Router:
     "acl", "policy", "policyStatus", "versioning", "versions", "tagging", "cors", "lifecycle", "website", "logging",
     "notification", "replication", "encryption", "object-lock", "ownershipControls", "publicAccessBlock",
     "accelerate", "requestPayment", "analytics", "metrics", "inventory", "intelligent-tiering")
+
+  /** The subresources of a bucket that are served, each with its operation by method. */
+  private val ServedBucketSubresources: Seq[(String, Map[String, Operation])] = Seq(
+    "acl" -> Map("GET" -> Operation.GetBucketAcl, "PUT" -> Operation.PutBucketAcl),
+    "cors" -> Map("GET" -> Operation.GetBucketCors, "PUT" -> Operation.PutBucketCors,
+      "DELETE" -> Operation.DeleteBucketCors),
+    "policy" -> Map("GET" -> Operation.GetBucketPolicy, "PUT" -> Operation.PutBucketPolicy,
+      "DELETE" -> Operation.DeleteBucketPolicy),
+    "policyStatus" -> Map("GET" -> Operation.GetBucketPolicyStatus),
+    "publicAccessBlock" -> Map("GET" -> Operation.GetPublicAccessBlock, "PUT" -> Operation.PutPublicAccessBlock,
+      "DELETE" -> Operation.DeletePublicAccessBlock),
+    // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
+    "versioning" -> Map("GET" -> Operation.GetBucketVersioning))
 
   private val ObjectSubresources = Seq("acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore",
     "select")
@@ -113,10 +128,6 @@ object Router:
     val method = req.method
     def unsupported(names: Seq[String]): Option[S3Error] =
       names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
-    // An ACL can be read and written; every other method on it is unimplemented.
-    val acl = (method == "GET" || method == "PUT") && q.contains("acl")
-    // A bucket's CORS rules can also be deleted.
-    val cors = (method == "GET" || method == "PUT" || method == "DELETE") && q.contains("cors")
 
     if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType(resource)))
     else resource match
@@ -124,31 +135,26 @@ object Router:
         if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType(resource)))
 
       case _: Resource.Bucket =>
-        // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
-        val versioning = method == "GET" && q.contains("versioning")
         // One subresource is served at a time: any other in the query is refused.
-        val served = Option.when(acl)("acl").orElse(Option.when(cors)("cors"))
-          .orElse(Option.when(versioning)("versioning"))
-        unsupported(BucketSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
-          method match
-            case "GET" if acl => Right(GetBucketAcl)
-            case "PUT" if acl => Right(PutBucketAcl)
-            // Before the other PUTs and DELETEs: a CORS request must never create or delete the bucket.
-            case "GET" if cors => Right(GetBucketCors)
-            case "PUT" if cors => Right(PutBucketCors)
-            case "DELETE" if cors => Right(DeleteBucketCors)
-            case "GET" if versioning => Right(GetBucketVersioning)
-            case "GET" if q.contains("location") => Right(GetBucketLocation)
-            case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
-            case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
-            case "GET" => Right(ListObjects)
-            case "HEAD" => Right(HeadBucket)
-            case "PUT" => Right(CreateBucket)
-            case "DELETE" => Right(DeleteBucket)
+        val served = ServedBucketSubresources.collectFirst:
+          case (name, operations) if q.contains(name) && operations.contains(method) => name -> operations(method)
+        unsupported(BucketSubresources.filterNot(served.map(_._1).contains)).toLeft(()).flatMap: _ =>
+          (served, method) match
+            // Before the other PUTs and DELETEs: a subresource's request must never create or delete the bucket.
+            case (Some((_, operation)), _) => Right(operation)
+            case (_, "GET") if q.contains("location") => Right(GetBucketLocation)
+            case (_, "GET") if q.contains("uploads") => Right(ListMultipartUploads)
+            case (_, "GET") if q.get("list-type").contains("2") => Right(ListObjectsV2)
+            case (_, "GET") => Right(ListObjects)
+            case (_, "HEAD") => Right(HeadBucket)
+            case (_, "PUT") => Right(CreateBucket)
+            case (_, "DELETE") => Right(DeleteBucket)
             case _ if q.contains("delete") => Right(DeleteObjects)
             case _ => Left(NotImplemented("POST object uploads are not implemented"))
 
       case _: Resource.Object =>
+        // An ACL can be read and written; every other method on it is unimplemented.
+        val acl = (method == "GET" || method == "PUT") && q.contains("acl")
         // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).
         val getTagging = method == "GET" && q.contains("tagging")
         val served = Seq("tagging" -> getTagging, "acl" -> acl).collect { case (name, true) => name }

@@ -4,7 +4,6 @@ import io.github.aspen_ddp.asyncs3.auth.Credentials
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.TestXml
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.util.Base64
@@ -39,15 +38,6 @@ class CorsOperationsSuite extends AnyFunSuite with HandlerTesting:
 
     def rules: Option[CorsConfiguration] =
       await(backend.getBucketCors(GetBucketCorsRequest(Authorize.Always, "bucket")))
-
-  /** A body of which nothing may be read. */
-  private class UnreadBody extends ByteStream:
-    @volatile var reads = 0
-    @volatile var cancelled = false
-    def read(): Future[Option[ByteBuffer]] =
-      reads += 1
-      Future.successful(None)
-    def cancel(): Unit = cancelled = true
 
   private val First = CorsConfiguration(Vector(
     CorsRule(Vector("PUT", "GET"), Vector("https://a.example", "https://b.example"), Vector("x-amz-*", "Content-Type"),
