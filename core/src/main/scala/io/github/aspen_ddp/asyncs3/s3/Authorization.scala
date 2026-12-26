@@ -57,19 +57,19 @@ object Authorization:
         permissions.exists(granted)
       case Allowed.OwnerOnly => false)
 
-  /** The check that `account` may perform `action` on `bucket`, or on `key` of it, else `AccessDenied`. An
-    * `expectedOwner` that is not the id of the bucket's owner is `AccessDenied` for everyone. No rule depends on
+  /** The check that `account` may perform `action` on `bucket`, or on `key` of it, else `AccessDenied`. One of
+    * `expectedOwners` that is not the id of the bucket's owner is `AccessDenied` for everyone. No rule depends on
     * `bucket` or `key` yet: grants hold for whole buckets.
     */
   def authorize(account: AccountId, action: S3Action, bucket: String, key: Option[String],
-    expectedOwner: Option[String] = None): Authorize =
+    expectedOwners: Seq[String] = Nil): Authorize =
     access =>
-      ownedBy(expectedOwner)(access).flatMap: _ =>
+      ownedBy(expectedOwners)(access).flatMap: _ =>
         Either.cond(allows(account, action, access), (), S3Error.AccessDenied())
 
-  /** The check of the bucket's owner alone: that it is `expectedOwner`, if any. */
-  private def ownedBy(expectedOwner: Option[String]): Authorize =
-    access => Either.cond(expectedOwner.forall(_ == access.owner.toString), (), S3Error.AccessDenied())
+  /** The check of the bucket's owner alone: that each of `expectedOwners` is its id. */
+  private def ownedBy(expectedOwners: Seq[String]): Authorize =
+    access => Either.cond(expectedOwners.forall(_ == access.owner.toString), (), S3Error.AccessDenied())
 
   /** The check that the requester may perform `action` on the request's bucket or object, whose owner must be the one
     * `x-amz-expected-bucket-owner` names, if sent.
@@ -79,11 +79,11 @@ object Authorization:
       case Resource.Bucket(name) => (name, None)
       case Resource.Object(name, key) => (name, Some(key))
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
-    authorize(context.account, action, bucket, key, expectedOwner(request))
+    authorize(context.account, action, bucket, key, expectedOwners(request))
 
   /** `x-amz-expected-bucket-owner`'s check alone, where the requester's rights are checked later. */
-  private[s3] def ofExpectedOwner(request: S3Request): Authorize = ownedBy(expectedOwner(request))
+  private[s3] def ofExpectedOwner(request: S3Request): Authorize = ownedBy(expectedOwners(request))
 
-  /** `x-amz-expected-bucket-owner`, as sent. */
-  private[s3] def expectedOwner(request: S3Request): Option[String] =
-    request.http.headers.get(ExpectedOwnerHeader).map(_.trim)
+  /** `x-amz-expected-bucket-owner`, as sent: every value of it. */
+  private[s3] def expectedOwners(request: S3Request): Seq[String] =
+    request.http.headers.getAll(ExpectedOwnerHeader).map(_.trim)

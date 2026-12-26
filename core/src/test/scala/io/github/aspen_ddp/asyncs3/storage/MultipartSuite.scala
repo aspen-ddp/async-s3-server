@@ -3,13 +3,13 @@ package io.github.aspen_ddp.asyncs3.storage
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.s3.S3Error
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 import org.scalatest.funsuite.AnyFunSuite
-import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 
 class MultipartSuite extends AnyFunSuite:
   import ChecksumAlgorithm.*

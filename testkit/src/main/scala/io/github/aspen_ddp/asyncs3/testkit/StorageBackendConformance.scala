@@ -1,12 +1,13 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
-/** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all five areas.
+/** The behaviour every [[io.github.aspen_ddp.asyncs3.storage.StorageBackend]] must have: all its areas.
   *
-  * A backend's own suite mixes it into an `AsyncFunSuite` and supplies `backend`. With one backend shared by
-  * every test (the tests use fresh bucket names and accounts, so they stay apart):
+  * A backend's own suite mixes it into an `AsyncFunSuite` and supplies `backend` and `setGrants`. With one backend
+  * shared by every test (the tests use fresh bucket names and accounts, so they stay apart):
   * {{{
   * class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
   *   protected val backend = MyBackend()
+  *   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = backend.grant(bucket, grants)
   * }}}
   * With a backend per test, built in `withFixture`, and `settle()` for whatever must finish after each test:
   * {{{
@@ -16,12 +17,14 @@ package io.github.aspen_ddp.asyncs3.testkit
   *   override def withFixture(test: NoArgAsyncTest) =
   *     current = MyBackend()
   *     complete(super.withFixture(test)) lastly { current = null }
+  *   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) = current.grant(bucket, grants)
   *   override protected def settle() = waitForBackgroundWork()
   * }}}
   *
   * A backend built area by area mixes the area traits instead, in this order, each needing only the operations
   * of those before it: [[BucketConformance]], [[ObjectConformance]], [[ListingConformance]],
-  * [[MultipartConformance]], [[CopyConformance]].
+  * [[MultipartConformance]], [[CopyConformance]], [[PartCopyConformance]], [[AccessConformance]] (which needs all of
+  * them).
   *
   * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
   * `TestNetwork`). A test whose body or `settle()` never completes fails after `conformanceTimeout` (30 seconds
@@ -29,4 +32,4 @@ package io.github.aspen_ddp.asyncs3.testkit
   */
 trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
-  with CopyConformance with PartCopyConformance
+  with CopyConformance with PartCopyConformance with AccessConformance

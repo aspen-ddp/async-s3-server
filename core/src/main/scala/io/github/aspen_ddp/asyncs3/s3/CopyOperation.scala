@@ -58,7 +58,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     */
   private def authorizeSource(headers: Headers, context: RequestContext, source: CopySource): Authorize =
     Authorization.authorize(context.account, S3Action.GetObject, source.bucket, Some(source.key),
-      headers.get(ExpectedOwnerHeader).map(_.trim))
+      headers.getAll(ExpectedOwnerHeader).map(_.trim))
 
   private def partResult(part: PartInfo): HttpResponse =
     val w = XmlWriter()

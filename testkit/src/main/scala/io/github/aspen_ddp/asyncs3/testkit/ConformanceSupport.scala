@@ -69,7 +69,9 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** The owner of the objects and uploads the helpers write, where a test names none. */
   protected val ObjectOwner: AccountId = AccountId.hashOf("OWNER")
 
-  /** A fresh account the backend accepts as an owner; a backend that only takes accounts it knows overrides this. */
+  /** A fresh account the backend accepts as the owner of a bucket; a backend that only takes accounts it knows
+    * overrides this. The owners recorded on objects and uploads need not be known accounts.
+    */
   protected def newAccount(): Future[AccountId] = Future.successful(AccountId.random())
 
   /** The `E` that `f` fails with; the test fails if `f` succeeds or fails otherwise. */

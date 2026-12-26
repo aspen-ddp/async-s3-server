@@ -19,7 +19,7 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
       case Resource.Bucket(name) => name
       case other => throw IllegalArgumentException(s"not a bucket: $other")
     def authorize(key: String): Authorize = Authorization.authorize(context.account, S3Action.DeleteObject, bucket,
-      Some(key), Authorization.expectedOwner(request))
+      Some(key), Authorization.expectedOwners(request))
     for
       // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
       // The requester's rights are judged by key, with the deletion.

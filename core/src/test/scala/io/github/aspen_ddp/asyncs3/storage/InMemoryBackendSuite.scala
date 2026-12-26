@@ -4,12 +4,12 @@ import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.time.{Clock, Instant, ZoneOffset}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 import scala.util.{Failure, Try}
-import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 
 class InMemoryBackendSuite extends AnyFunSuite:
 

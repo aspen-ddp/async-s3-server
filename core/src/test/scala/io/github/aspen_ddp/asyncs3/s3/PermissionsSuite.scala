@@ -226,8 +226,18 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
       world.grant("others", Creds, Set(Read, Write))
       val before = world.state
       for wrong <- WrongIds do assertDenied(op, world.run(op, Creds, op.expected -> wrong))
+      // Every value of a repeated header counts.
+      val repeated = Seq(op.expected -> Creds.account.toString, op.expected -> Other.account.toString)
+      assertDenied(op, world.run(op, Creds, repeated*))
       assert(world.state == before, op.name)
       assert(world.run(op, Creds, op.expected -> Creds.account.toString)._1.status == op.allowed, op.name)
+
+  test("a repeated expected owner that is the owner each time is accepted"):
+    val world = World()
+    world.grant("others", Creds, Set(Read, Write))
+    val id = Creds.account.toString
+    for op <- world.operations().filter(o => Set("GetObject", "CopyObject from the bucket")(o.name)) do
+      assert(world.run(op, Creds, op.expected -> id, op.expected -> id)._1.status == op.allowed, op.name)
 
   private def deleteObjects(world: World, creds: Credentials, bucket: String, keys: Seq[String],
     headers: (String, String)*): (HttpResponse, Array[Byte]) =

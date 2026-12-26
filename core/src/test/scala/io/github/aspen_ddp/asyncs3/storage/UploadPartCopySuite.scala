@@ -4,11 +4,11 @@ import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.BodyDigests
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
+import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future}
-import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 
 /** What `uploadPartCopy`'s default does that the conformance suite cannot see from outside a backend. */
 class UploadPartCopySuite extends AnyFunSuite:

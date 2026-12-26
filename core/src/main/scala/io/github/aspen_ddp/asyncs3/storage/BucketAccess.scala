@@ -16,5 +16,5 @@ final case class BucketAccess(owner: AccountId, grants: Map[AccountId, Set[Permi
 type Authorize = BucketAccess => Either[S3Error, Unit]
 
 object Authorize:
-  /** Refuses nothing: for tests, and where only the bucket's existence is asked. */
+  /** Refuses nothing: for tests only. */
   val Always: Authorize = _ => Right(())

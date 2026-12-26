@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
-import io.github.aspen_ddp.asyncs3.storage.{InMemoryBackend, StorageBackend}
+import io.github.aspen_ddp.asyncs3.auth.AccountId
+import io.github.aspen_ddp.asyncs3.storage.{InMemoryBackend, Permission}
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.Future
@@ -10,13 +11,16 @@ import scala.concurrent.Future
   * suite with `IntegrationTestSuite`'s members, and `settle()` waiting as Aspen's would.
   */
 class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBackendConformance:
-  private var current: StorageBackend = scala.compiletime.uninitialized
+  private var current: InMemoryBackend = scala.compiletime.uninitialized
   /** The tests that called `settle()`, by their number in `ran`: a test may call it more than once. */
   private val settled = ConcurrentHashMap.newKeySet[Int]()
   private val ran = AtomicInteger()
 
-  protected def backend: StorageBackend =
+  protected def backend: InMemoryBackend =
     if current == null then throw IllegalStateException("backend read outside a test") else current
+
+  protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]): Future[Unit] =
+    backend.setGrants(bucket, grants)
 
   override def subFixtureSetup(): Unit =
     current = InMemoryBackend()(using executionContext)

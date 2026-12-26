@@ -62,8 +62,8 @@ class AuthorizationSuite extends AnyFunSuite:
       assert(Authorization.allows(Writer, action, Access) == write, action)
       assert(Authorization.allows(Both, action, Access) == both, action)
 
-  private def authorize(account: AccountId, expectedOwner: Option[String] = None): Either[S3Error, Unit] =
-    Authorization.authorize(account, GetObject, "bucket", Some("key"), expectedOwner)(Access)
+  private def authorize(account: AccountId, expectedOwners: Seq[String] = Nil): Either[S3Error, Unit] =
+    Authorization.authorize(account, GetObject, "bucket", Some("key"), expectedOwners)(Access)
 
   test("authorize refuses with AccessDenied what is not allowed"):
     assert(authorize(Owner) == Right(()) && authorize(Reader) == Right(()))
@@ -72,7 +72,7 @@ class AuthorizationSuite extends AnyFunSuite:
 
   test("an expected owner other than the bucket's refuses even the owner; the right one gives no rights"):
     val id = Owner.toString
-    assert(authorize(Owner, Some(id)) == Right(()) && authorize(Reader, Some(id)) == Right(()))
-    assert(authorize(Stranger, Some(id)) == Left(S3Error.AccessDenied()))
+    assert(authorize(Owner, Seq(id)) == Right(()) && authorize(Reader, Seq(id)) == Right(()))
+    assert(authorize(Stranger, Seq(id)) == Left(S3Error.AccessDenied()))
     for wrong <- Seq(Stranger.toString, "", "123456789012", id.toUpperCase, id.dropRight(1), id + "0") do
-      assert(authorize(Owner, Some(wrong)) == Left(S3Error.AccessDenied()), wrong)
+      assert(authorize(Owner, Seq(wrong)) == Left(S3Error.AccessDenied()), wrong)
