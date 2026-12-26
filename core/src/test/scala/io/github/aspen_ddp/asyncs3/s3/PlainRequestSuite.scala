@@ -48,6 +48,11 @@ class PlainRequestSuite extends AnyFunSuite:
       "x-amz-meta-%00") do
       assertCode(added(s"$name=1"), "InvalidArgument", name)
 
+  test("x-amz-trailer is refused, as the header is"):
+    val refused = Left(S3Error.InvalidRequest("x-amz-trailer is not supported with presigned URLs"))
+    for query <- Seq("x-amz-trailer=x-amz-checksum-crc32", "X-Amz-Trailer=x-amz-checksum-crc32", "x-amz-trailer") do
+      assert(added(query) == refused, query)
+
   test("values that differ are InvalidRequest, equal ones are added once"):
     assertCode(added("x-amz-meta-a=1&X-Amz-Meta-A=2"), "InvalidRequest", "twice in the query")
     assertCode(translated("x-amz-meta-a=2", Headers("x-amz-meta-a" -> "1")), "InvalidRequest", "header and query")

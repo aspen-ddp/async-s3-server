@@ -109,13 +109,13 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
       _ <- expiry(signedAt, parameters("X-Amz-Expires"))
       signed = parameters("X-Amz-SignedHeaders").split(";", -1).toSeq
       payloadHash <- presignedPayload(request.headers, query, signed)
-      streaming <- streamingHeaders(request.headers, payloadHash)
+      _ <- if request.headers.contains("x-amz-trailer") then Left(PresignedTrailer) else Right(())
       _ <- if signed.exists(_.isEmpty) then Left(AuthorizationQueryParametersError(EmptySignedHeader)) else Right(())
       _ <- unsigned(request, signed)
       uri <- SigV4.canonicalUri(request.rawPath).toRight(InvalidURI())
       canonicalQuery <- SigV4.canonicalQuery(request.rawQuery, without = Set("X-Amz-Signature")).toRight(InvalidURI())
-    yield Checked(akid, date, amzDate, signed, parameters("X-Amz-Signature"), payloadHash, streaming, uri,
-      canonicalQuery, presigned = true)
+    yield Checked(akid, date, amzDate, signed, parameters("X-Amz-Signature"), payloadHash, streaming = None,
+      uri, canonicalQuery, presigned = true)
 
   /** The query-string authentication the request carries, if any: presigned SigV4, or SigV2. */
   private def queryMechanism(request: HttpRequest): Option[QueryAuth] =
@@ -275,6 +275,10 @@ object SigV4Authenticator:
   /** The query parameters that presign a request, matched exactly as spelled. */
   val PresignParameters: Set[String] = Set("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires",
     "X-Amz-SignedHeaders", "X-Amz-Signature")
+
+  /** The refusal of `x-amz-trailer` with a presigned URL, whose body is never aws-chunked: only such a body has one. */
+  private[asyncs3] def PresignedTrailer: S3Error =
+    InvalidRequest("x-amz-trailer is not supported with presigned URLs")
 
   /** The longest a presigned URL may be made to work, as in S3. */
   private val MaxExpires: Duration = Duration.ofDays(7)

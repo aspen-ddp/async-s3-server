@@ -89,6 +89,17 @@ class PresignedSuite extends AnyFunSuite with HandlerTesting:
     assert(r.status == 400 && code(body).contains("InvalidArgument"))
     assert(get(h, "/b/k")._1.status == 404)
 
+  test("a presigned DeleteObjects with x-amz-trailer in its URL is refused, and deletes nothing"):
+    val h = handler()
+    put(h, "/b/k")
+    val xml = "<Delete><Object><Key>k</Key></Object></Delete>".getBytes(UTF_8)
+    for name <- Seq("x-amz-trailer", "X-Amz-Trailer") do
+      val request = presigned("POST", "/b", s"delete&$name=x-amz-checksum-crc32", body = ByteStream(xml))
+      val (r, body) = send(h, withHeader(request, "Content-Length", xml.length.toString))
+      assert(r.status == 400 && code(body).contains("InvalidRequest"), name)
+      assert(text(body).contains("x-amz-trailer is not supported with presigned URLs"), name)
+    assert(text(get(h, "/b/k")._2) == "hello")
+
   test("x-amz-* parameters of a header-signed request are not headers"):
     val h = handler()
     val request = signed("PUT", "/b/k2", "x-amz-meta-a=1", headers = Headers("Content-Length" -> "0"))

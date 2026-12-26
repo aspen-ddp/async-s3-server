@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4Authenticator.PresignParameters
+import io.github.aspen_ddp.asyncs3.auth.SigV4Authenticator.{PresignParameters, PresignedTrailer}
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpRequest}
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.util.Locale
@@ -22,6 +22,7 @@ private[s3] object PlainRequest:
     *
     * A name or value that no header could have is `InvalidArgument`: metadata is sent back in response headers. A name
     * given different values, in the query or as a header, is `InvalidRequest`, so none of them is silently ignored.
+    * `x-amz-trailer` is refused as the header is: it would pass for a checksum of the body, and verify nothing.
     */
   def withQueryHeaders(request: HttpRequest): Either[S3Error, HttpRequest] =
     for
@@ -45,6 +46,7 @@ private[s3] object PlainRequest:
     for
       _ <- Either.cond(name.forall(isTokenChar), (),
         S3Error.InvalidArgument("The name of an x-amz-* query parameter is not a valid header name"))
+      _ <- Either.cond(!name.equalsIgnoreCase("x-amz-trailer"), (), PresignedTrailer)
       value <- decode(rawValue).toRight(S3Error.InvalidURI())
       // Before trimming, which would take a control character off either end.
       _ <- Either.cond(!value.exists(isForbiddenControl), (),

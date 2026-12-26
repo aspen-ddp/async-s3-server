@@ -355,6 +355,13 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
       assert(ok(r).presigned)
       assert(err(r.copy(headers = r.headers.add("x-amz-content-sha256", hash))) == refused)
 
+  test("an x-amz-trailer header is refused with a presigned URL, signed or not"):
+    val refused = S3Error.InvalidRequest("x-amz-trailer is not supported with presigned URLs")
+    val trailer = "x-amz-trailer" -> "x-amz-checksum-crc32"
+    assert(err(presigned(req("PUT", "/b/k", headers = Headers(trailer)))) == refused)
+    val r = presigned(req("PUT", "/b/k"))
+    assert(err(r.copy(headers = r.headers.add(trailer._1, trailer._2))) == refused)
+
   test("a SigV2 query says what to change"):
     val e = err(req(query = "AWSAccessKeyId=a&Signature=b"))
     assert(e.isInstanceOf[S3Error.InvalidRequest])
