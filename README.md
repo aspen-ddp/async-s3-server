@@ -124,6 +124,7 @@ signed, until it expires (at most 7 days). Only Signature Version 4 is accepted.
 unless told otherwise, so configure it:
 
 ```python
+import boto3
 from botocore.config import Config
 s3 = boto3.client("s3", endpoint_url=url, config=Config(signature_version="s3v4"))
 s3.generate_presigned_url("get_object", Params={"Bucket": "b", "Key": "k"}, ExpiresIn=3600)
@@ -137,9 +138,9 @@ s3.generate_presigned_url("get_object", Params={"Bucket": "b", "Key": "k"}, Expi
   there as headers. A value given twice must be the same both times
 - Checksum parameters in the URL (`x-amz-checksum-*` and `x-amz-sdk-checksum-algorithm`) are all ignored, as AWS is
   reported to: the JavaScript SDK signs an empty body's CRC32 into every PUT URL, so honouring it would fail those
-  uploads. The cost: a GET that asks for the checksum in its URL gets none, an upload or copy keeps the default
-  CRC64NVME, CompleteMultipartUpload does not check the object's checksum, and DeleteObjects needs a `Content-MD5` or
-  `x-amz-checksum-*` header. Checksums sent as signed headers work as ever
+  uploads. The cost: a GET that asks for the checksum in its URL gets none, an upload gets the default CRC64NVME and a
+  CopyObject keeps its source's checksum, CompleteMultipartUpload does not check the object's checksum, and
+  DeleteObjects needs a `Content-MD5` or `x-amz-checksum-*` header. Checksums sent as signed headers work as ever
 
 ## Virtual-hosted addressing
 

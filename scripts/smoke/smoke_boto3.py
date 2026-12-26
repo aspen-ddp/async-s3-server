@@ -79,8 +79,9 @@ def presigned(s3, endpoint):
     check(get.startswith(endpoint), f"presigned URL {get} is not at {endpoint}")
     status, body = fetch(get)
     check((status, body) == (200, b"presigned bytes"), f"presigned GET: {status} {body!r}")
-    status, body = fetch(put)
-    check(status == 403, f"a PUT's URL used for GET: {status} {body!r}")
+    # With the PUT's signed headers, so that only the method differs.
+    status, body = fetch(put, headers=headers)
+    check(status == 403 and b"SignatureDoesNotMatch" in body, f"a PUT's URL used for GET: {status} {body!r}")
     status, body = fetch(altered(get))
     check(status == 403, f"altered signature: {status} {body!r}")
 

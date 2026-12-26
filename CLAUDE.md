@@ -88,10 +88,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   most 604800 → `AuthorizationQueryParametersError`; signed over 15 min ahead → `AccessDenied` "Request is not valid
   yet"; expired (`now >= date + expires`, or expires zero or less; no skew allowed) → `AccessDenied` "Request has
   expired" with `X-Amz-Expires`, `Expires`, `ServerTime`; the payload hash; an `x-amz-trailer` header →
-  `InvalidRequest`; `host` and `x-amz-*` headers signed (as above); then key and signature. The canonical query is the
+  `InvalidRequest`; an empty name in `X-Amz-SignedHeaders` → `AuthorizationQueryParametersError`; `host` and
+  `x-amz-*` headers signed (as above, else `HeadersNotSigned`); then key and signature. The canonical query is the
   whole query but `X-Amz-Signature`. Expiry is checked once, on arrival. The payload hash is the query's
   `x-amz-content-sha256` (name in any case), else the header if signed, else `UNSIGNED-PAYLOAD`; a `STREAMING-*` value
-  in the query or the header, signed or not → `InvalidRequest`; any other unsigned header is ignored
+  in the query or the header, signed or not → `InvalidRequest`; any other value that is neither a hash nor
+  `UNSIGNED-PAYLOAD` → `InvalidArgument`, except that an unsigned header's is ignored
 - A presigned request's `x-amz-*` query parameters (names in any case) become headers once the signature has verified
   (`PlainRequest.withQueryHeaders`), decoded once to byte strings (`+` a space). Not the six, `x-amz-content-sha256`,
   `x-amz-security-token`, `x-amz-checksum-*` or `x-amz-sdk-checksum-algorithm`, which are ignored (AWS ignores them
