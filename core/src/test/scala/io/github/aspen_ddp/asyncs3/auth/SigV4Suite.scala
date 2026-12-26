@@ -131,6 +131,11 @@ class SigV4Suite extends AnyFunSuite:
     assert(canonicalQuery("k=a/b").contains("k=a%2Fb"))
     assert(canonicalQuery("k=%zz").isEmpty)
 
+  test("canonicalQuery leaves out the names given, however they are escaped, and only as spelled"):
+    assert(canonicalQuery("b=2&X-S=1&a=1&X%2DS=2", Set("X-S")).contains("a=1&b=2"))
+    assert(canonicalQuery("x-s=1&X-S2=2", Set("X-S")).contains("X-S2=2&x-s=1"))
+    assert(canonicalQuery("a=1&X-S=%zz", Set("X-S")).isEmpty)
+
   test("canonicalHeaderValue trims, collapses whitespace and joins"):
     assert(canonicalHeaderValue(Seq(" a\t\tb ", "c")) == "a b,c")
 

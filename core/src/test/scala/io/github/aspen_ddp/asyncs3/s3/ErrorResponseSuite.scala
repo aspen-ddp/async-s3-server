@@ -114,6 +114,7 @@ class ErrorResponseSuite extends AnyFunSuite:
       S3Error.NotImplemented("m"), S3Error.PreconditionFailed("If-Match"), S3Error.RequestTimeTooSkewed("t", "s"),
       S3Error.SignatureDoesNotMatch("a", "s", "p", "c"), S3Error.XAmzContentSHA256Mismatch("c", "s"),
       S3Error.AuthorizationHeaderMalformed("m"), S3Error.MalformedTrailerError(),
+      S3Error.AuthorizationQueryParametersError("m"),
       S3Error.IllegalLocationConstraintException("eu-west-3"), S3Error.MetadataTooLarge(2049, 2048))
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
@@ -148,6 +149,19 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(TestXml.child(TestXml.parse(body(ErrorResponse(e, "/", "X", "H", headRequest = false))), "Region")
       .contains("us-east-1"))
     assert(S3Error.AuthorizationHeaderMalformed("m").extraFields.isEmpty)
+
+  test("AuthorizationQueryParametersError carries Region only when set"):
+    val e = S3Error.AuthorizationQueryParametersError("m", Some("us-east-1"))
+    assert(e.code == "AuthorizationQueryParametersError" && e.status == 400)
+    assert(fields(e).slice(0, 3) ==
+      Vector("Code" -> "AuthorizationQueryParametersError", "Message" -> "m", "Region" -> "us-east-1"))
+    assert(S3Error.AuthorizationQueryParametersError("m").extraFields.isEmpty)
+
+  test("RequestExpired is an AccessDenied with the expiry and the server's time"):
+    val e = S3Error.RequestExpired("60", "2013-05-24T00:01:00Z", "2013-05-24T00:02:00Z")
+    assert(e.code == "AccessDenied" && e.status == 403)
+    assert(fields(e).slice(0, 5) == Vector("Code" -> "AccessDenied", "Message" -> "Request has expired",
+      "X-Amz-Expires" -> "60", "Expires" -> "2013-05-24T00:01:00Z", "ServerTime" -> "2013-05-24T00:02:00Z"))
 
   test("SignatureDoesNotMatch carries AWS's six diagnostic fields in order"):
     val c = fields(S3Error.SignatureDoesNotMatch("AKID", "AWS4\nx", "abc", "GET\n/"))

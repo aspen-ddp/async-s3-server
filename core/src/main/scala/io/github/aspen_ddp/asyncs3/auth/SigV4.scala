@@ -35,8 +35,11 @@ object SigV4:
       val encoded = uriEncode(bytes, encodeSlash = false)
       if encoded.isEmpty then "/" else encoded
 
-  /** Query parameters decoded (`+` as space) and re-encoded, sorted by name then value, as `n=v` joined by `&`. */
-  def canonicalQuery(rawQuery: String): Option[String] =
+  /** Query parameters decoded (`+` as space) and re-encoded, sorted by name then value, as `n=v` joined by `&`.
+    * Every parameter whose decoded name is in `without` is left out: a presigned URL's signature is not signed.
+    */
+  def canonicalQuery(rawQuery: String, without: Set[String] = Set.empty): Option[String] =
+    val omitted = without.map(n => uriEncode(n.getBytes(UTF_8), encodeSlash = true))
     val pairs = rawQuery.split('&').iterator.filter(_.nonEmpty).map: piece =>
       val eq = piece.indexOf('=')
       val (n, v) = if eq < 0 then (piece, "") else (piece.substring(0, eq), piece.substring(eq + 1))
@@ -44,7 +47,7 @@ object SigV4:
       yield uriEncode(name, encodeSlash = true) -> uriEncode(value, encodeSlash = true)
     val decoded = pairs.toVector
     if decoded.forall(_.isDefined) then
-      Some(decoded.flatten.sorted.map((n, v) => s"$n=$v").mkString("&"))
+      Some(decoded.flatten.filterNot((n, _) => omitted.contains(n)).sorted.map((n, v) => s"$n=$v").mkString("&"))
     else None
 
   /** Each value trimmed, with runs of spaces and tabs inside collapsed to one space; values joined by `,`. */

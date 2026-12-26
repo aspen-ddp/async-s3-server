@@ -113,9 +113,8 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
 
   test("1: no Authorization header"):
     assert(err(req()).isInstanceOf[S3Error.AccessDenied])
-    assert(err(req(query = "X-Amz-Signature=abc")).isInstanceOf[S3Error.NotImplemented])
-    assert(err(req(query = "X-Amz-Algorithm=AWS4-HMAC-SHA256")).isInstanceOf[S3Error.NotImplemented])
-    assert(err(req(query = "AWSAccessKeyId=a&Signature=b")).isInstanceOf[S3Error.InvalidRequest])
+    for q <- Seq("X-Amz-Signature=abc", "X-Amz-Algorithm=AWS4-HMAC-SHA256", "X-Amz-Credential=a") do
+      assert(err(req(query = q)).isInstanceOf[S3Error.AuthorizationQueryParametersError], q)
 
   test("2: other authorization mechanisms are not supported"):
     val e = err(req(headers = Headers("Authorization" -> "AWS AKID:c2lnbmF0dXJl")))
@@ -222,6 +221,145 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
       assert(e.extraFields == Seq("ArgumentName" -> "Authorization",
         "ArgumentValue" -> r.headers.get("Authorization").get), q)
     assert(ok(signed(req(query = "Signature=b"))).accessKeyId == Akid)
+
+  // Presigned URLs
+
+  private def presigned(r: HttpRequest = req(), at: Instant = Now, expires: String = "3600",
+    hash: String = SigV4.UnsignedPayload): HttpRequest = TestSigner.presign(r, Creds, "us-east-1", at, expires, hash)
+
+  /** `r` with the query parameter `name` given once for each of `values` (raw), so not at all for none. */
+  private def withParameter(r: HttpRequest, name: String, values: String*): HttpRequest =
+    val others = r.rawQuery.split('&').toSeq.filterNot(_.startsWith(s"$name="))
+    assert(others.size == r.rawQuery.split('&').length - 1, name)
+    r.copy(rawQuery = (others ++ values.map(v => s"$name=$v")).mkString("&"))
+
+  private def parameter(r: HttpRequest, name: String): String =
+    r.rawQuery.split('&').find(_.startsWith(s"$name=")).get.substring(name.length + 1)
+
+  test("AWS's presigned example authenticates"):
+    val query = "X-Amz-Algorithm=AWS4-HMAC-SHA256" +
+      "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z" +
+      "&X-Amz-Expires=86400&X-Amz-SignedHeaders=host" +
+      "&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    val a = ok(req(path = "/test.txt", query = query, headers = Headers("Host" -> ExampleHost)))
+    assert(a.accessKeyId == Akid && a.presigned)
+    assert(!ok(signed()).presigned)
+
+  test("a presigned URL works until its expiry, and not from it on"):
+    assert(ok(presigned(at = Now.minusSeconds(3599))).presigned)
+    val e = err(presigned(at = Now.minusSeconds(3600)))
+    assert(e.code == "AccessDenied" && e.status == 403 && e.getMessage == "Request has expired")
+    assert(e.extraFields == Seq("X-Amz-Expires" -> "3600", "Expires" -> "2013-05-24T00:00:00Z",
+      "ServerTime" -> "2013-05-24T00:00:00Z"))
+
+  test("the limits of X-Amz-Expires"):
+    assert(ok(presigned(expires = "604800")).presigned)
+    for bad <- Seq("604801", "99999999999999999999", "1h", "+5", "1.5") do
+      assert(err(presigned(expires = bad)).code == "AuthorizationQueryParametersError", bad)
+    for past <- Seq("0", "-1", "-99999999999999999999") do
+      assert(err(presigned(expires = past)).getMessage == "Request has expired", past)
+      // Not even when it was signed by a clock ahead of the server's.
+      assert(err(presigned(at = Now.plusSeconds(900), expires = past)).getMessage == "Request has expired", past)
+
+  test("a presigned URL from the future is refused beyond 15 minutes"):
+    assert(ok(presigned(at = Now.plusSeconds(900))).presigned)
+    val e = err(presigned(at = Now.plusSeconds(901)))
+    assert(e.code == "AccessDenied" && e.getMessage == "Request is not valid yet")
+
+  test("each presign parameter missing, empty or repeated"):
+    assert(SigV4Authenticator.PresignParameters == Set("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
+      "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature"))
+    val r = presigned()
+    for name <- SigV4Authenticator.PresignParameters do
+      val value = parameter(r, name)
+      assert(ok(withParameter(r, name, value)).presigned, name)
+      for values <- Seq(Nil, Seq(""), Seq(value, value)) do
+        val e = err(withParameter(r, name, values*))
+        assert(e.code == "AuthorizationQueryParametersError", s"$name $values")
+        assert(e.getMessage == "Query-string authentication version 4 requires the X-Amz-Algorithm, " +
+          "X-Amz-Credential, X-Amz-Signature, X-Amz-Date, X-Amz-SignedHeaders, and X-Amz-Expires parameters.")
+
+  test("the algorithm, credential and date are checked"):
+    val r = presigned()
+    val credential = parameter(r, "X-Amz-Credential")
+    for (name, value) <- Seq(
+        "X-Amz-Algorithm" -> "AWS4-ECDSA-P256-SHA256",
+        "X-Amz-Credential" -> credential.replace(s"$Akid%2F", ""),
+        "X-Amz-Credential" -> credential.replace("%2Fs3%2F", "%2Fec2%2F"),
+        "X-Amz-Credential" -> credential.replace("aws4_request", "aws5_request"),
+        "X-Amz-Credential" -> credential.replace("20130524", "20130523"),
+        "X-Amz-Date" -> "20130524",
+        "X-Amz-SignedHeaders" -> "host%3B") do
+      val e = err(withParameter(r, name, value))
+      assert(e.code == "AuthorizationQueryParametersError" && e.status == 400, s"$name=$value")
+      assert(e.extraFields.isEmpty, s"$name=$value")
+    val region = err(TestSigner.presign(req(), Creds, "eu-west-1", Now))
+    assert(region.code == "AuthorizationQueryParametersError")
+    assert(region.extraFields == Seq("Region" -> "us-east-1"))
+
+  test("changing anything signed is SignatureDoesNotMatch"):
+    val r = presigned(req(query = "prefix=a", headers = Headers("x-amz-meta-a" -> "1")))
+    assert(ok(r).presigned)
+    val last = parameter(r, "X-Amz-Signature").last
+    for (what, changed) <- Seq(
+        "method" -> r.copy(method = "PUT"),
+        "path" -> r.copy(rawPath = "/c"),
+        "added parameter" -> r.copy(rawQuery = r.rawQuery + "&versionId=null"),
+        "changed parameter" -> withParameter(r, "prefix", "b"),
+        "expiry" -> withParameter(r, "X-Amz-Expires", "3601"),
+        "host" -> r.copy(headers = r.headers.set("Host", "other")),
+        "header" -> r.copy(headers = r.headers.set("x-amz-meta-a", "2")),
+        "header left out" -> r.copy(headers = Headers(r.headers.entries.filterNot(_._1 == "x-amz-meta-a"))),
+        "signature" -> r.copy(rawQuery = r.rawQuery.dropRight(1) + (if last == '0' then "1" else "0"))) do
+      assert(err(changed, beforeLookup = false).code == "SignatureDoesNotMatch", what)
+    assert(ok(r.copy(headers = r.headers.add("Range", "bytes=0-1"))).presigned)
+
+  test("a presigned URL of an unknown access key"):
+    val nobody = Credentials("AKIDNOPE", Secret, Creds.account)
+    assert(err(TestSigner.presign(req(), nobody, "us-east-1", Now), beforeLookup = false).code == "InvalidAccessKeyId")
+    assert(err(TestSigner.presign(req(), nobody, "us-east-1", Now.minusSeconds(3600))).getMessage ==
+      "Request has expired")
+
+  test("an unsigned x-amz-* header is refused"):
+    val r = presigned()
+    assert(err(r.copy(headers = r.headers.add("x-amz-meta-a", "1"))) == S3Error.HeadersNotSigned(Seq("x-amz-meta-a")))
+    assert(err(withParameter(r, "X-Amz-SignedHeaders", "range")) == S3Error.HeadersNotSigned(Seq("host")))
+
+  test("the payload hash of a presigned PUT"):
+    def put(body: String, query: String = "", headers: Headers = Headers.empty) =
+      req("PUT", "/b/k", query, headers, ByteStream(body.getBytes(UTF_8)))
+    def read(r: HttpRequest): Future[String] = ByteStream.readAll(ok(r).body, 1024).map(String(_, UTF_8))
+    val inQuery = put(_, query = s"X-Amz-Content-Sha256=$PutHash")
+    val inHeader = put(_, headers = Headers("x-amz-content-sha256" -> PutHash))
+    for r <- Seq(inQuery, inHeader) do
+      assert(await(read(presigned(r("Welcome to Amazon S3."), hash = PutHash))) == "Welcome to Amazon S3.")
+      val e = await(read(presigned(r("Welcome to Amazon S4."), hash = PutHash)).failed)
+      assert(e.asInstanceOf[S3Error].code == "XAmzContentSHA256Mismatch")
+      // The hash the request says is the one that must have been signed.
+      assert(err(presigned(r("Welcome to Amazon S3.")), beforeLookup = false).code == "SignatureDoesNotMatch")
+    for unsigned <- Seq(PutHash, "junk") do
+      val r = presigned(put("anything"))
+      assert(await(read(r.copy(headers = r.headers.add("x-amz-content-sha256", unsigned)))) == "anything", unsigned)
+    for r <- Seq(put("a", query = "x-amz-content-sha256=junk"),
+        put("a", headers = Headers("x-amz-content-sha256" -> "junk"))) do
+      assert(err(presigned(r, hash = "junk")).code == "InvalidArgument")
+
+  test("aws-chunked is refused with a presigned URL"):
+    val refused = S3Error.InvalidRequest("aws-chunked bodies are not supported with presigned URLs")
+    val hash = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
+    val header = Headers("x-amz-content-sha256" -> hash)
+    assert(err(presigned(req("PUT", "/b/k", s"x-amz-content-sha256=$hash"), hash = hash)) == refused)
+    assert(err(presigned(req("PUT", "/b/k", headers = header), hash = hash)) == refused)
+    for query <- Seq("", s"X-Amz-Content-Sha256=${SigV4.UnsignedPayload}") do
+      val r = presigned(req("PUT", "/b/k", query))
+      assert(ok(r).presigned)
+      assert(err(r.copy(headers = r.headers.add("x-amz-content-sha256", hash))) == refused)
+
+  test("a SigV2 query says what to change"):
+    val e = err(req(query = "AWSAccessKeyId=a&Signature=b"))
+    assert(e.isInstanceOf[S3Error.InvalidRequest])
+    assert(e.getMessage.contains("Signature Version 4"))
+    assert(e.getMessage.contains("Config(signature_version='s3v4')"))
 
   // aws-chunked
 

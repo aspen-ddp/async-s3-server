@@ -21,6 +21,11 @@ object S3Error:
       extends S3Error("AuthorizationHeaderMalformed", 400, message):
     override def extraFields = region.map("Region" -> _).toSeq
 
+  /** What `AuthorizationHeaderMalformed` is for the `Authorization` header, for a presigned URL's parameters. */
+  final case class AuthorizationQueryParametersError(message: String, region: Option[String] = None)
+      extends S3Error("AuthorizationQueryParametersError", 400, message):
+    override def extraFields = region.map("Region" -> _).toSeq
+
   /** S3's `AccessDenied` for `x-amz-*` headers (or `host`) left out of the signature. */
   final case class HeadersNotSigned(headers: Seq[String])
       extends S3Error("AccessDenied", 403, "There were headers present in the request which were not signed"):
@@ -180,6 +185,12 @@ object S3Error:
     message: String = "At least one of the pre-conditions you specified did not hold")
       extends S3Error("PreconditionFailed", 412, message):
     override def extraFields = Seq("Condition" -> condition)
+
+  /** S3's `AccessDenied` for a presigned URL past its expiry: its `X-Amz-Expires` as sent, and when that was. */
+  final case class RequestExpired(expiresSeconds: String, expires: String, serverTime: String)
+      extends S3Error("AccessDenied", 403, "Request has expired"):
+    override def extraFields =
+      Seq("X-Amz-Expires" -> expiresSeconds, "Expires" -> expires, "ServerTime" -> serverTime)
 
   final case class RequestTimeTooSkewed(
     requestTime: String,
