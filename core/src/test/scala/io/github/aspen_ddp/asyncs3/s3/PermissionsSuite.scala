@@ -90,6 +90,10 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("GetBucketVersioning", true, true, "GET", s"/$bucket", "versioning"),
         // Its owner is past the check: the bucket is not empty.
         Op("DeleteBucket", false, false, "DELETE", s"/$bucket", allowed = 409),
+        Op("GetBucketAcl", false, false, "GET", s"/$bucket", "acl"),
+        Op("PutBucketAcl", false, false, "PUT", s"/$bucket", "acl", Seq("x-amz-acl" -> "private")),
+        Op("GetObjectAcl", false, false, "GET", s"/$bucket/$k", "acl"),
+        Op("PutObjectAcl", false, false, "PUT", s"/$bucket/$k", "acl", Seq("x-amz-acl" -> "private")),
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),

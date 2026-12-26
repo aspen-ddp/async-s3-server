@@ -22,6 +22,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         length <- context.contentLength.toRight(S3Error.MissingContentLength())
         _ <- Either.cond(length <= MaxPutBytes, (), S3Error.EntityTooLarge(length, MaxPutBytes))
         _ <- ObjectHeaders.refused(headers).toLeft(())
+        _ <- AclHeaders.check(headers, onObject = true)
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- ObjectHeaders.metadata(headers)
       yield (length, precondition, metadata)
@@ -144,7 +145,7 @@ object ObjectOperations:
   val MaxPutBytes: Long = 5L << 30
 
   /** `versionId=null` names the current object of an unversioned bucket; any other version is invalid. */
-  private def versionCheck(query: QueryParams): Either[S3Error, Unit] =
+  private[s3] def versionCheck(query: QueryParams): Either[S3Error, Unit] =
     query.get("versionId") match
       case Some(v) if v != "null" =>
         Left(S3Error.InvalidArgument("Invalid version id specified", Some("versionId" -> v)))

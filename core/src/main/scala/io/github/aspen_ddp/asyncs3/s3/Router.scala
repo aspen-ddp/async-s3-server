@@ -33,7 +33,8 @@ enum Resource:
 enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
-    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging
+    UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
+    GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl
 
 final case class S3Request(operation: Operation, resource: Resource, query: QueryParams, http: HttpRequest)
 
@@ -86,6 +87,8 @@ object Router:
       case _: Resource.Object => "OBJECT"
     def unsupported(names: Seq[String]): Option[S3Error] =
       names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
+    // An ACL can be read and written; every other method on it is unimplemented.
+    val acl = (method == "GET" || method == "PUT") && q.contains("acl")
 
     if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType))
     else resource match
@@ -95,8 +98,10 @@ object Router:
       case _: Resource.Bucket =>
         // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
         if method == "GET" && q.contains("versioning") then Right(GetBucketVersioning)
-        else unsupported(BucketSubresources).toLeft(()).flatMap: _ =>
+        else unsupported(BucketSubresources.filterNot(acl && _ == "acl")).toLeft(()).flatMap: _ =>
           method match
+            case "GET" if acl => Right(GetBucketAcl)
+            case "PUT" if acl => Right(PutBucketAcl)
             case "GET" if q.contains("location") => Right(GetBucketLocation)
             case "GET" if q.contains("uploads") => Right(ListMultipartUploads)
             case "GET" if q.get("list-type").contains("2") => Right(ListObjectsV2)
@@ -110,8 +115,12 @@ object Router:
       case _: Resource.Object =>
         // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).
         val getTagging = method == "GET" && q.contains("tagging")
-        unsupported(ObjectSubresources.filterNot(getTagging && _ == "tagging")).toLeft(()).flatMap: _ =>
+        val served = Seq("tagging" -> getTagging, "acl" -> acl).collect { case (name, true) => name }
+        unsupported(ObjectSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
           method match
+            // Before the other PUTs: an ACL's request must never write the object.
+            case "GET" if acl => Right(GetObjectAcl)
+            case "PUT" if acl => Right(PutObjectAcl)
             case "GET" if getTagging => Right(GetObjectTagging)
             case "GET" if q.contains("uploadId") => Right(ListParts)
             case "GET" => Right(GetObject)

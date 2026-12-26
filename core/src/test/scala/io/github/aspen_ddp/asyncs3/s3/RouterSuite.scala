@@ -32,6 +32,10 @@ class RouterSuite extends AnyFunSuite:
       ("DELETE", "/b/k", "") -> (Operation.DeleteObject, Resource.Object("b", "k")),
       ("POST", "/b/k", "uploads") -> (Operation.CreateMultipartUpload, Resource.Object("b", "k")),
       ("POST", "/b/k", "uploadId=u") -> (Operation.CompleteMultipartUpload, Resource.Object("b", "k")),
+      ("GET", "/b", "acl") -> (Operation.GetBucketAcl, Resource.Bucket("b")),
+      ("PUT", "/b", "acl") -> (Operation.PutBucketAcl, Resource.Bucket("b")),
+      ("GET", "/b/k", "acl") -> (Operation.GetObjectAcl, Resource.Object("b", "k")),
+      ("PUT", "/b/k", "acl") -> (Operation.PutObjectAcl, Resource.Object("b", "k")),
     )
     for ((m, p, q), (op, res)) <- cases do
       route(m, p, q) match
@@ -95,13 +99,25 @@ class RouterSuite extends AnyFunSuite:
 
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
-      route("PUT", "/b", "versioning"), route("PUT", "/b", "acl"), route("GET", "/b", "list-type=2&cors"),
+      route("PUT", "/b", "versioning"), route("PUT", "/b", "policy"), route("GET", "/b", "list-type=2&cors"),
       route("DELETE", "/b", "lifecycle"), route("PUT", "/b/k", "tagging"), route("DELETE", "/b/k", "tagging"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
     assert(route("PUT", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
     assert(route("GET", "/b", "versioning").map(_.operation) == Right(Operation.GetBucketVersioning))
+
+  test("acl is served for GET and PUT only, and beside no other subresource"):
+    for (m, p) <- Seq("HEAD" -> "/b", "DELETE" -> "/b", "POST" -> "/b", "HEAD" -> "/b/k", "DELETE" -> "/b/k",
+        "POST" -> "/b/k") do
+      assert(route(m, p, "acl").left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m $p")
+    for (m, p, q) <- Seq(("PUT", "/b", "acl&policy"), ("PUT", "/b/k", "acl&retention")) do
+      assert(route(m, p, q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m $p?$q")
+
+  test("a PUT ?acl is the ACL call, whatever else it carries, so it never writes the object"):
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    for q <- Seq("acl", "acl&partNumber=1&uploadId=u") do
+      assert(route("PUT", "/b/k", q, copy).map(_.operation) == Right(Operation.PutObjectAcl), q)
 
   test("a PUT with uploadId is UploadPart even without partNumber, so it never overwrites the object"):
     assert(route("PUT", "/b/k", "uploadId=u").map(_.operation) == Right(Operation.UploadPart))
@@ -114,7 +130,7 @@ class RouterSuite extends AnyFunSuite:
 
   test("a GET of an object's tagging is GetObjectTagging"):
     assert(route("GET", "/b/k", "tagging").map(_.operation) == Right(Operation.GetObjectTagging))
-    for q <- Seq("tagging&acl", "retention&tagging") do
+    for q <- Seq("tagging&retention", "retention&tagging") do
       assert(route("GET", "/b/k", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), q)
 
   test("a PUT with x-amz-copy-source and no uploadId is CopyObject"):

@@ -28,6 +28,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     val checked =
       for
         _ <- ObjectHeaders.refused(headers).toLeft(())
+        _ <- AclHeaders.check(headers, onObject = true)
         metadata <- ObjectHeaders.metadata(headers)
         checksum <- checksumConfig(headers)
       yield (metadata, checksum)

@@ -60,11 +60,11 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     assert(TestXml.child(TestXml.parse(body), "HostId") == r.headers.get("x-amz-id-2"))
 
   test("operations outside Phase 1 are 501 NotImplemented"):
-    val (r, body) = run(default, "GET", "/b", "acl")
+    val (r, body) = run(default, "GET", "/b", "policy")
     assert(r.status == 501)
     val doc = TestXml.parse(body)
     assert(TestXml.child(doc, "Code").contains("NotImplemented"))
-    assert(TestXml.child(doc, "Message").exists(_.contains("acl")))
+    assert(TestXml.child(doc, "Message").exists(_.contains("policy")))
     assert(TestXml.child(doc, "Resource").contains("/b"))
     assert(TestXml.child(doc, "RequestId") == r.headers.get("x-amz-request-id"))
 
@@ -227,5 +227,5 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
     val badKey = Recording()
     assert(send(default, signed("PUT", "/b/" + "k" * 1025, body = badKey))._1.status == 400)
     val unimplemented = Recording()
-    assert(send(default, signed("PUT", "/b/k", "acl", body = unimplemented))._1.status == 501)
+    assert(send(default, signed("PUT", "/b/k", "retention", body = unimplemented))._1.status == 501)
     assert(Seq(unsigned, badDigest, badKey, unimplemented).forall(_.cancelled))

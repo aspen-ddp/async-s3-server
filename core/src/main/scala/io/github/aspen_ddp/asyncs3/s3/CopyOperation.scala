@@ -23,6 +23,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     val checked =
       for
         _ <- ObjectHeaders.refused(headers).orElse(refused(headers)).toLeft(())
+        _ <- AclHeaders.check(headers, onObject = true)
         _ <- checkTaggingDirective(headers)
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)

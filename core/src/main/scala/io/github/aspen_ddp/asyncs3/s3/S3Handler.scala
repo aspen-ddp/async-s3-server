@@ -47,6 +47,7 @@ class S3Handler(
   private val batchDeletes = DeleteObjectsOperation(backend)
   private val multipart = MultipartOperations(backend, config.publicEndpoint)
   private val copies = CopyOperation(backend)
+  private val acls = AclOperations(backend)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
     val requestId = newRequestId()
@@ -111,6 +112,10 @@ class S3Handler(
       case Operation.AbortMultipartUpload => multipart.abortMultipartUpload(request, context)
       case Operation.UploadPartCopy => copies.uploadPartCopy(request, context)
       case Operation.GetObjectTagging => objects.getObjectTagging(request, context)
+      case Operation.GetBucketAcl => acls.getBucketAcl(request, context)
+      case Operation.PutBucketAcl => acls.putBucketAcl(request, context)
+      case Operation.GetObjectAcl => acls.getObjectAcl(request, context)
+      case Operation.PutObjectAcl => acls.putObjectAcl(request, context)
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")

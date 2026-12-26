@@ -14,6 +14,9 @@ sealed abstract class S3Error(val code: String, val status: Int, message: String
 object S3Error:
   final case class AccessDenied(message: String = "Access Denied") extends S3Error("AccessDenied", 403, message)
 
+  final case class AccessControlListNotSupported(message: String = "The bucket does not allow ACLs")
+      extends S3Error("AccessControlListNotSupported", 400, message)
+
   final case class AuthorizationHeaderMalformed(message: String, region: Option[String] = None)
       extends S3Error("AuthorizationHeaderMalformed", 400, message):
     override def extraFields = region.map("Region" -> _).toSeq
@@ -120,6 +123,10 @@ object S3Error:
   final case class KeyTooLongError(size: Long, maxSizeAllowed: Long = 1024, message: String = "Your key is too long")
       extends S3Error("KeyTooLongError", 400, message):
     override def extraFields = Seq("Size" -> size.toString, "MaxSizeAllowed" -> maxSizeAllowed.toString)
+
+  final case class MalformedACLError(
+    message: String = "The XML you provided was not well-formed or did not validate against our published schema")
+      extends S3Error("MalformedACLError", 400, message)
 
   final case class MalformedXML(message: String = "The XML you provided was not well-formed or did not validate against our published schema.")
       extends S3Error("MalformedXML", 400, message)
