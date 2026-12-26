@@ -30,13 +30,22 @@ private[s3] object PlainRequest:
     * another key.
     */
   private def withHostBucket(request: HttpRequest, baseDomains: Seq[String]): Either[S3Error, HttpRequest] =
-    BaseDomains.bucketOf(request.headers, baseDomains) match
+    hostBucket(request, baseDomains).flatMap:
       case None => Right(request)
-      case Some(bucket) if !bucket.forall(isHostnameChar) => Left(S3Error.InvalidURI())
       case Some(_) if request.rawPath.nonEmpty && !request.rawPath.startsWith("/") => Left(S3Error.InvalidURI())
       case Some(bucket) =>
         val path = if request.rawPath.isEmpty then "/" else request.rawPath
         Right(request.copy(rawPath = "/" + bucket + path))
+
+  /** The bucket that the hostname of `request` names, if any. */
+  private def hostBucket(request: HttpRequest, baseDomains: Seq[String]): Either[S3Error, Option[String]] =
+    val bucket = BaseDomains.bucketOf(request.headers, baseDomains)
+    Either.cond(bucket.forall(_.forall(isHostnameChar)), bucket, S3Error.InvalidURI())
+
+  /** The bucket that the hostname or the path of `request` names, if any, whatever is wrong with the rest. */
+  def bucketOf(request: HttpRequest, baseDomains: Seq[String]): Option[String] =
+    hostBucket(request, baseDomains).toOption.flatMap: named =>
+      named.orElse(Router.splitPath(request.rawPath).toOption.flatten.map((bucket, _) => bucket))
 
   /** A presigned `request` with the `x-amz-*` parameters of its query (names in any case) as headers too; its path and
     * query stay as they are. SDKs move headers there when they presign. The checksum parameters are ignored, as on AWS:

@@ -70,27 +70,37 @@ object Router:
   def route(request: HttpRequest): Either[S3Error, S3Request] =
     for
       resource <- parseResource(request.rawPath)
+      _ <- checkKeyLength(resource)
       query <- QueryParams.parse(request.rawQuery).toRight(InvalidURI())
       operation <- operation(request, resource, query)
     yield S3Request(operation, resource, query, request, request)
 
-  /** What `rawPath`, a path-style one, names. */
-  private[s3] def parseResource(rawPath: String): Either[S3Error, Resource] =
+  /** The bucket that `rawPath`, a path-style one, names, decoded, and its key as sent (`""`: the bucket itself). `None`
+    * for the service. Only the bucket is judged, not the key.
+    */
+  private[s3] def splitPath(rawPath: String): Either[S3Error, Option[(String, String)]] =
     val path = rawPath.stripPrefix("/")
-    if path.isEmpty then Right(Resource.Service)
+    if path.isEmpty then Right(None)
     else
       val slash = path.indexOf('/')
       val (rawBucket, rawKey) =
         if slash < 0 then (path, "") else (path.substring(0, slash), path.substring(slash + 1))
-      for
-        bucket <- UriCodec.decode(rawBucket, plusIsSpace = false).filter(_.nonEmpty).toRight(InvalidURI())
-        key <- UriCodec.decode(rawKey, plusIsSpace = false).toRight(InvalidURI())
-        keyBytes = key.getBytes(UTF_8).length
-        resource <-
-          if key.isEmpty then Right(Resource.Bucket(bucket))
-          else if keyBytes > MaxKeyBytes then Left(KeyTooLongError(keyBytes, MaxKeyBytes))
-          else Right(Resource.Object(bucket, key))
-      yield resource
+      UriCodec.decode(rawBucket, plusIsSpace = false).filter(_.nonEmpty).toRight(InvalidURI())
+        .map(bucket => Some((bucket, rawKey)))
+
+  /** What `rawPath`, a path-style one, names, whatever the length of its key. */
+  private[s3] def parseResource(rawPath: String): Either[S3Error, Resource] =
+    splitPath(rawPath).flatMap:
+      case None => Right(Resource.Service)
+      case Some((bucket, rawKey)) =>
+        UriCodec.decode(rawKey, plusIsSpace = false).toRight(InvalidURI()).map: key =>
+          if key.isEmpty then Resource.Bucket(bucket) else Resource.Object(bucket, key)
+
+  private def checkKeyLength(resource: Resource): Either[S3Error, Unit] = resource match
+    case Resource.Object(_, key) =>
+      val keyBytes = key.getBytes(UTF_8).length
+      Either.cond(keyBytes <= MaxKeyBytes, (), KeyTooLongError(keyBytes, MaxKeyBytes))
+    case _ => Right(())
 
   /** S3's name for the kind of `resource`, in errors. */
   private[s3] def resourceType(resource: Resource): String = resource match

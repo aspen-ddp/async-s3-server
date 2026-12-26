@@ -116,6 +116,14 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
     val (r, _) = w.ask(preflight("/bucket", B, "GET"))
     assert(r.status == 200 && corsHeaders(r) == HeadersForAll)
 
+  test("a preflight for a key that is too long is answered by the rules"):
+    val w = World()
+    val path = "/bucket/" + "k" * 1025
+    val (r, body) = w.ask(preflight(path))
+    assert(r.status == 200 && body.isEmpty && corsHeaders(r) == HeadersForA)
+    val (refused, document) = w.ask(preflight(path, method = "DELETE"))
+    assert(refused.status == 403 && child(document, "ResourceType").contains("OBJECT"))
+
   test("a preflight's signature is not looked at"):
     val w = World()
     val expired = presigned("PUT", "/bucket/k", at = clock.instant().minusSeconds(7200), expires = "60").rawQuery
@@ -151,6 +159,7 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
         (preflight("/bucket/k", method = "OPTIONS"), "BadRequest", badMethod + "OPTIONS"),
         (preflight("/bucket/k", method = "get"), "BadRequest", badMethod + "get"),
         (preflight("/%zz"), "InvalidURI", ""),
+        (preflight("/bucket/%zz"), "InvalidURI", ""),
         // The URI is judged first, then the Origin.
         (HttpRequest("OPTIONS", "/%zz", "", Headers.empty, ByteStream.empty), "InvalidURI", ""),
         (HttpRequest("OPTIONS", "/bucket", "", Headers.empty, ByteStream.empty), "BadRequest", noOrigin)) do
@@ -233,6 +242,20 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
     assert(corsHeaders(r) == HeadersForA - ("Access-Control-Allow-Methods" -> "GET, PUT") +
       ("Access-Control-Allow-Methods" -> "HEAD"))
 
+  test("a request whose key is refused has the headers, as its bucket is known"):
+    val w = World()
+    val hosted = Headers("Host" -> "bucket.s3.example.com")
+    for (path, headers, error) <- Seq(
+        ("/bucket/" + "k" * 1025, Headers.empty, "KeyTooLongError"),
+        ("/bucket/%zz", Headers.empty, "InvalidURI"),
+        ("/" + "k" * 1025, hosted, "KeyTooLongError"),
+        ("/%zz", hosted, "InvalidURI"),
+        // By hostname, a path must start with a slash.
+        ("%2Fk", hosted, "InvalidURI")) do
+      val (r, body) = w.ask(from(signed("GET", path, headers = headers), A))
+      assert(r.status == 400 && code(body).contains(error), path)
+      assert(corsHeaders(r) == HeadersForA, path)
+
   test("an origin that no rule allows gets Vary alone"):
     val w = World()
     for
@@ -296,6 +319,19 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
       assert(printed.linesIterator.count(_.contains(id)) == 1, printed)
     val (id, printed) = failing(() => Future.failed(S3Error.NoSuchBucket("bucket")))
     assert(!printed.contains(id))
+
+  test("a refused signature whose lookup fails keeps its 403 and body"):
+    val w = World()
+    w.stub.answers = Map("getBucketCors" -> (() => Future.failed(S3Error.ServiceUnavailable())))
+    val request = from(tampered(signed("GET", "/bucket/k")), A)
+    val ((r, body), printed) = CapturedErr(w.ask(request))
+    val (plain, plainBody) = w.ask(request.copy(headers =
+      Headers(request.headers.entries.filterNot(_._1 == "Origin"))))
+    assert(r.status == 403 && plain.status == 403 && corsHeaders(r).isEmpty)
+    def fields(document: Array[Byte]) =
+      TestXml.children(TestXml.parse(document)).filterNot((name, _) => Set("RequestId", "HostId").contains(name))
+    assert(code(body).contains("SignatureDoesNotMatch") && fields(body) == fields(plainBody))
+    assert(printed.contains(r.headers.get("x-amz-request-id").get))
 
   test("the lookup starts before the operation, and the answer waits for it"):
     // Everything runs on this thread, so what can be done is done when `handle` returns.

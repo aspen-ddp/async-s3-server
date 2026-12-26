@@ -14,8 +14,8 @@ private[s3] final class CorsResponses(backend: StorageBackend, baseDomains: Seq[
   import CorsResponses.*
 
   /** The answer to `request`, an `OPTIONS`, which is not authenticated: no signature is looked at, nor the rest of the
-    * query, nor whether the key exists. The body is cancelled unread. A bucket that is missing and one without rules
-    * are refused alike, so that names cannot be probed.
+    * query, nor whether the key exists or is too long. The body is cancelled unread. A bucket that is missing and one
+    * without rules are refused alike, so that names cannot be probed.
     */
   def preflight(request: HttpRequest): Future[HttpResponse] =
     request.body.cancel()
@@ -45,11 +45,11 @@ private[s3] final class CorsResponses(backend: StorageBackend, baseDomains: Seq[
 
   /** `answer`, the response to `request`, which is not a preflight, with the headers that the rules of its bucket give
     * it. The lookup of the rules starts before `answer` is evaluated, and changes nothing but the headers: if it fails,
-    * there are none. Without an `Origin`, or a bucket, there is no lookup.
+    * there are none. Without an `Origin`, or a bucket, there is no lookup; a key that is refused does not matter.
     */
   def decorate(request: HttpRequest, requestId: String)(answer: => Future[HttpResponse]): Future[HttpResponse] =
     val bucket =
-      if request.headers.contains(Origin) then resourceOf(request).toOption.flatMap(bucketOf)
+      if request.headers.contains(Origin) then PlainRequest.bucketOf(request, baseDomains)
       else None
     bucket match
       case None => answer
