@@ -138,7 +138,8 @@ for those who may read the object and its attributes. Parts are listed for any m
 places in it: an upload of parts 1, 3 and 7 shows 1, 2 and 3.
 
 A backend keeps tags from what each write carries, changes them with `putObjectTags` and lists parts with
-`listObjectParts`. Without the last two, those requests are `NotImplemented`.
+`listObjectParts`. Without the former, PutObjectTagging and DeleteObjectTagging are `NotImplemented`; without the
+latter, so is a GetObjectAttributes that asks for `ObjectParts`, and only that.
 
 ## Conditional writes and deletes
 

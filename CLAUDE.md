@@ -198,9 +198,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (PutObjectTagging and DeleteObjectTagging tell a writer `NoSuchKey`): `NoSuchKey` only to a requester who may
   list the bucket with that key as the prefix, else `AccessDenied`, as on AWS. An owner and a `Read` grant may; someone
   who reads by the policy may if the policy lets them list that key, and a bucket's public ACL lists too. Judged on the
-  access the read itself passed, and told only if that access is still held (or the object was found). Someone who may
-  list but not read by grant or policy gets `NoSuchKey` while ACLs are on and not ignored, as the entry is looked up for
-  the object's ACL, and `AccessDenied` otherwise, refused before it
+  access the read itself passed, and told only if that access is still held (or the object was found).
+  GetObjectTagging and GetObjectAttributes first need their own right (`s3:GetObjectTagging`,
+  `s3:GetObjectAttributes`), which an ACL never gives: without it the answer is `AccessDenied` whether or not the key
+  exists. Of reading the object (GetObject, HeadObject, a copy's source, and GetObjectAttributes once
+  `s3:GetObjectAttributes` is held), someone who may list but not read by grant or policy gets `NoSuchKey` while ACLs
+  are on and not ignored, as the entry is looked up for the object's ACL, and `AccessDenied` otherwise, refused before
+  it
 - Object Ownership (`OwnershipOperations`): `BucketOwnerEnforced` turns ACLs off and is a new bucket's (CreateBucket
   takes `x-amz-object-ownership`, another value or two → `InvalidArgument`); `BucketOwnerPreferred` and `ObjectWriter`
   have them on, as has a bucket whose setting was deleted. `?ownershipControls`: PUT `200`, one `Rule` with one
@@ -259,10 +263,11 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   attempt, so that no policy lands in a bucket whose block refuses it by then. So do `putBucketOwnership`
   (`takesOwnership`) and `putBucketAcl` (`takesAcl`); with `getBucketOwnership`, `deleteBucketOwnership` and
   `putObjectAcl` their defaults are as above (get answers `None`, the others `NotImplemented`). PutObject, CopyObject
-  and CreateMultipartUpload carry the object's `ObjectAcl`, which `ObjectInfo` and `UploadInfo` give back; so do they
-  its `ObjectTags` (CopyObject's are optional: none means the source's). `putObjectTags` (an empty set removes them) and
-  `listObjectParts` (`select` as GetObject's; no parts for an object not uploaded in parts) default to
-  `NotImplemented`. There is no call to read tags: they are in `headObject`'s answer.
+  and CreateMultipartUpload carry the object's `ObjectAcl`, which `ObjectInfo` and `UploadInfo` give back. They carry
+  its `ObjectTags` likewise (CopyObject's are optional: none means the source's), and `ObjectInfo` and `UploadInfo` give
+  those back too. `putObjectTags` (an empty set removes them) and `listObjectParts` (`select` as GetObject's; no parts
+  for an object not uploaded in parts) default to `NotImplemented`. There is no call to read tags: they are in
+  `headObject`'s answer.
   `createBucket` gives the bucket the request's ownership, a private ACL, no policy and `PublicAccessBlock.All`. A copy
   has the source's content, ETag, checksum, parts count and part boundaries, and `selectSource` sees the info of exactly
   what is copied. Conditional writes and deletes are part of the contract: a `precondition` (`WritePrecondition.check`,
