@@ -14,9 +14,10 @@ Every access key belongs to an account (an `AccountId`, 64 hex digits), which th
 secret. Buckets, objects and uploads are owned by accounts, and every operation is checked. By default only a bucket's
 owner has access to it; the storage backend may hold grants of read, write or both on a bucket to other accounts.
 
-- Read allows GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket and reading a copy's source. Write
-  allows PutObject, the multipart writes and ListParts, the deletes and writing a copy's target. It does not include
-  read. Either allows ListMultipartUploads, GetBucketLocation and GetBucketVersioning
+- Read allows GetObject, HeadObject, GetObjectTagging, GetObjectAttributes, ListObjects, HeadBucket and reading a
+  copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging, DeleteObjectTagging, the
+  deletes and writing a copy's target. It does not include read. Either allows ListMultipartUploads, GetBucketLocation
+  and GetBucketVersioning
 - DeleteBucket, the ACL calls, the [CORS](#cors) calls and those on a bucket's
   [policy, public access block and Object Ownership](#public-reads) are the owner's alone. Every account may create
   buckets, and lists its own
@@ -70,16 +71,19 @@ curl http://127.0.0.1:9000/photos/cat.jpg
   `StringEquals`, where AWS takes it literally, is refused
 - Without a key, asking for an object that does not exist is answered `404` only where the policy allows a listing with
   that very object key as its `prefix`, else `403`
-- `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketLocation` for everyone, on literal names and prefixes, are all that
-  is taken. A policy with anything else is refused whole: `501 NotImplemented` for what AWS would take (`Deny`, named
-  accounts, other actions and conditions), `400 MalformedPolicy` for what is wrong. A policy is at most 20 KB
+- `s3:GetObjectTagging` and `s3:GetObjectAttributes` on keys let everyone read [tags and attributes](#tags), which
+  `s3:GetObject` alone does not; attributes need `s3:GetObject` too
+- `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAttributes`, `s3:ListBucket` and `s3:GetBucketLocation` for
+  everyone, on literal names and prefixes, are all that is taken. A policy with anything else is refused whole:
+  `501 NotImplemented` for what AWS would take (`Deny`, named accounts, other actions and conditions),
+  `400 MalformedPolicy` for what is wrong. A policy is at most 20 KB
 - To close the bucket, delete the policy (`delete-bucket-policy`), or suspend it with `put-public-access-block` and
   `RestrictPublicBuckets=true`. Either holds from the next request. `BlockPublicPolicy=true` only refuses new policies;
   one already there stays in force
-- Without a key only GetObject, HeadObject, ListObjects, HeadBucket and GetBucketLocation can be asked for. What is
-  wrong with such a read itself, a `response-*` override included, is answered first (`400`). Everything else but CORS
-  preflights is `403 AccessDenied`, whether or not the bucket exists; so is a read whose URL makes no valid request (a
-  key over 1024 bytes, a malformed escape)
+- Without a key only GetObject, HeadObject, GetObjectTagging, GetObjectAttributes, ListObjects, HeadBucket and
+  GetBucketLocation can be asked for. What is wrong with such a read itself, a `response-*` override included, is
+  answered first (`400`). Everything else but CORS preflights is `403 AccessDenied`, whether or not the bucket exists;
+  so is a read whose URL makes no valid request (a key over 1024 bytes, a malformed escape)
 - Anyone can find out whether a bucket of a given name exists, public or not: an unsigned read is `403` for a private
   one and `404 NoSuchBucket` for a missing one
 - The rate of unsigned requests is not limited: put a proxy in front for that
@@ -116,6 +120,26 @@ aws s3api put-object-acl --endpoint-url http://127.0.0.1:9000 --bucket photos --
 - A backend keeps them with `putBucketOwnership`, `putBucketAcl`, `putObjectAcl`, the ACL each write carries, and the
   other calls of `StorageBackend`'s scaladoc
 
+## Tags and attributes
+
+PutObject, CreateMultipartUpload and CopyObject (`x-amz-tagging-directive: REPLACE`) take tags in `x-amz-tagging`, and
+GetObjectTagging, PutObjectTagging and DeleteObjectTagging read, replace and remove them without touching the data, ETag
+or last-modified. GET and HEAD count them in `x-amz-tagging-count`.
+
+- At most 10 tags, a key of 1 to 128 bytes of UTF-8 and a value of 0 to 256, where AWS counts characters. No key twice
+  or starting with `aws:`
+- Sending tags needs the right to tag as well as to write. A copy takes the source's tags only for a caller who may read
+  them, else `403`
+- Without that right the count is left out. A public ACL gives reading an object, not its tags or attributes
+- Tags on buckets, in POST uploads and in policy conditions are not served
+
+GetObjectAttributes answers an object's ETag (without quotes), checksum, size, storage class and parts without its data,
+for those who may read the object and its attributes. Parts are listed for any multipart object, numbered by their
+places in it: an upload of parts 1, 3 and 7 shows 1, 2 and 3.
+
+A backend keeps tags from what each write carries, changes them with `putObjectTags` and lists parts with
+`listObjectParts`. Without the last two, those requests are `NotImplemented`.
+
 ## Conditional writes and deletes
 
 PutObject and CompleteMultipartUpload take `If-Match` (an ETag or `*`) and `If-None-Match: *`; DeleteObject takes
@@ -139,7 +163,7 @@ A `PUT` with `x-amz-copy-source` copies an object, within a bucket or between bu
 `x-amz-metadata-directive: REPLACE`). The copy keeps the source's ETag, checksum and parts, also for a multipart
 object, where AWS would give it a new ETag. The source may be up to 5 GiB. The `x-amz-copy-source-if-*` conditions fail
 with `412`, and `If-Match` and `If-None-Match: *` apply to the object replaced, as on PUT. Refused with
-`NotImplemented`: what PutObject refuses, tag replacement, the source's encryption headers, `x-amz-copy-source-range`,
+`NotImplemented`: what PutObject refuses, the source's encryption headers, `x-amz-copy-source-range`,
 and an `x-amz-checksum-algorithm` other than that of the source's own full-object checksum (another would mean reading
 the data).
 
@@ -157,8 +181,8 @@ checksum is computed from the bytes copied. `StorageBackend.uploadPartCopy` has 
 A copy that takes over 10 s is answered `200` at once, with a space every 10 s until its result is known, as S3 does, so
 that the client does not time out. A failure after that is an `Error` document in the `200`, which the AWS SDKs look for.
 
-AWS CLI 2 asks for the source's tags first, so `GET ?tagging` answers an empty `TagSet` for an object that exists;
-setting tags is `NotImplemented`. s3fs renames files over 512 MiB with UploadPartCopy, but its versions 1.96 and 1.97
+AWS CLI 2 carries a source's [tags](#tags) over itself: it reads them with GetObjectTagging and sends them with
+CreateMultipartUpload. s3fs renames files over 512 MiB with UploadPartCopy, but its versions 1.96 and 1.97
 fail to on any server when the copy has more than one part (s3fs-fuse issue 2989).
 
 ## Testing a backend
@@ -194,7 +218,8 @@ A backend built in stages can mix the area traits one at a time, in order. Each 
 those of the areas before it: `BucketConformance`, `ObjectConformance`, `ListingConformance`,
 `MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`,
 `AccessConformance`, `CorsConformance` (for a backend that keeps CORS rules), `PublicAccessConformance` (for one that
-keeps policies and public access blocks), then `AclConformance` (for one that keeps Object Ownership and ACLs).
+keeps policies and public access blocks), `AclConformance` (for one that keeps Object Ownership and ACLs),
+`TagConformance` (for one that keeps tags), then `AttributesConformance` (for one that lists parts).
 `StorageBackendConformance` has them all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
@@ -304,17 +329,17 @@ of the access key id in hex. Requests are signed with SigV4.
 
 Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing operations,
 and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its client is not
-installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv` environment and
-also tries presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs `localhost` as a base
-domain for it), CORS rules with the preflights and requests of an allowed and another origin, and public reads by
-policy and by ACL. `mc` is
-the MinIO Client (its last open-source release, from github.com/minio/mc); its script also makes a bucket public and
-private again, and needs `curl`. The s3fs and
-mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
-delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
-these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage
-driver on the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned
-URL; it needs `uv` to make and remove its bucket.
+installed. The AWS CLI script falls back to `uvx --from awscli aws` (AWS CLI 1, with which it does not check that a
+copy in parts carries tags over), and the boto3 one runs in a `uv` environment and
+also tries tags, attributes, presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs
+`localhost` as a base domain for it), CORS rules with the preflights and requests of an allowed and another origin, and
+public reads by policy and by ACL. `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc);
+its script also makes a bucket public and private again, and needs `curl`. The s3fs and mountpoint-s3 scripts mount a
+bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and delete files. The s3fs one
+also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses these). The registry one runs
+a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage driver on the server, pushes and pulls
+an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it needs `uv` to make and remove
+its bucket.
 
 ```
 scripts/smoke/aws-cli.sh
@@ -345,7 +370,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-26, 349 of 998 tests pass (35.0%). Most failures are features outside Phase 1 (versioning, public writes
+As of 2026-12-27, 379 of 998 tests pass (38.0%). Most failures are features outside Phase 1 (versioning, public writes
 and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

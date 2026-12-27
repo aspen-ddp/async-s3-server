@@ -251,6 +251,29 @@ def public_acls(s3):
     s3.delete_bucket(Bucket=ACLS)
 
 
+def tagging(s3):
+    """Tags put with an object, counted, replaced and removed; the parts and size of the multipart object `large`."""
+    target = {"Bucket": BUCKET, "Key": "tagged"}
+
+    def tags():
+        return {t["Key"]: t["Value"] for t in s3.get_object_tagging(**target)["TagSet"]}
+
+    s3.put_object(**target, Body=b"tagged", Tagging="a=1&b=2")
+    got = s3.get_object(**target)
+    got["Body"].close()
+    check(got.get("TagCount") == 2, f"TagCount {got.get('TagCount')}")
+    check(tags() == {"a": "1", "b": "2"}, f"tags {tags()}")
+    s3.put_object_tagging(**target, Tagging={"TagSet": [{"Key": "c", "Value": "3"}]})
+    check(tags() == {"c": "3"}, f"replaced tags {tags()}")
+    s3.delete_object_tagging(**target)
+    check(tags() == {}, f"tags after the delete {tags()}")
+    s3.delete_object(**target)
+
+    attributes = s3.get_object_attributes(Bucket=BUCKET, Key="large", ObjectAttributes=["ObjectParts", "ObjectSize"])
+    check(attributes.get("ObjectSize") == 20 * MIB, f"attributes {attributes}")
+    check(attributes.get("ObjectParts", {}).get("TotalPartsCount") == 3, f"attributes {attributes}")
+
+
 def main():
     s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1")
     s3.create_bucket(Bucket=BUCKET)
@@ -267,6 +290,7 @@ def main():
         s3.upload_file(source, BUCKET, "large", Config=config)
         etag = s3.head_object(Bucket=BUCKET, Key="large")["ETag"]
         check(etag.strip('"').endswith("-3"), f"multipart ETag {etag}")
+        tagging(s3)
         back = os.path.join(work, "large.back")
         s3.download_file(BUCKET, "large", back, Config=config)
         check(sha256(source) == sha256(back), "downloaded large object differs")

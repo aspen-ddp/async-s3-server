@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # AWS CLI smoke test against the standalone in-memory server: bucket create/list/delete, a small and a multipart
-# upload, downloads compared byte for byte, head-object, a copy between buckets in parts (UploadPartCopy).
+# upload, downloads compared byte for byte, head-object, a copy between buckets in parts (UploadPartCopy), which with
+# AWS CLI 2 takes the source's tags over.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 
@@ -34,12 +35,20 @@ length=$(s3 s3api head-object --bucket smoke-aws --key dir/large --query Content
 [[ "$length" == 20971520 ]] || { echo "head-object ContentLength $length" >&2; exit 1; }
 # Copied in parts: the source, sent in one PUT, has a plain ETag, which a CopyObject would keep.
 s3 s3 mb s3://smoke-aws-copies
-s3 s3api put-object --bucket smoke-aws --key whole --body "$work/large" >/dev/null
+s3 s3api put-object --bucket smoke-aws --key whole --body "$work/large" --tagging 'team=smoke' >/dev/null
 s3 s3 cp --no-progress s3://smoke-aws/whole s3://smoke-aws-copies/dir/copy
 etag=$(s3 s3api head-object --bucket smoke-aws-copies --key dir/copy --query ETag --output text)
 [[ "$etag" == *-3\" ]] || { echo "the copy was not made in 3 parts: ETag $etag" >&2; exit 1; }
 s3 s3 cp --no-progress s3://smoke-aws-copies/dir/copy "$work/copy.back"
 cmp "$work/large" "$work/copy.back"
+# Only AWS CLI 2 carries tags over a copy in parts; `uvx --from awscli aws` is version 1
+if [[ "$("${aws_cmd[@]}" --version 2>&1)" == aws-cli/1.* ]]; then
+  echo "aws-cli.sh: AWS CLI 1 does not copy tags in parts: the copy's tags are not checked" >&2
+else
+  team=$(s3 s3api get-object-tagging --bucket smoke-aws-copies --key dir/copy \
+    --query "TagSet[?Key=='team'].Value" --output text)
+  [[ "$team" == smoke ]] || { echo "the copy made in parts has the tag team=$team" >&2; exit 1; }
+fi
 s3 s3 rm --recursive s3://smoke-aws-copies/
 s3 s3 rb s3://smoke-aws-copies
 s3 s3 rm --recursive s3://smoke-aws/
