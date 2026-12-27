@@ -347,8 +347,17 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     val world = tagged()
     val denied = (403, Some("AccessDenied"))
     val failing = "x-amz-copy-source-if-match" -> "\"no\""
+    def message(answer: (HttpResponse, Array[Byte])) = TestXml.child(TestXml.parse(answer._2), "Message").get
     for headers <- Seq(Nil, Seq(ReplaceMetadata), Seq(failing)) do
-      assert(refusal(copyAs(world, "public", headers*)) == denied, headers)
+      val answer = copyAs(world, "public", headers*)
+      assert(refusal(answer) == denied, headers)
+      for hint <- Seq("s3:GetObjectTagging", "x-amz-tagging-directive: REPLACE") do
+        assert(message(answer).contains(hint), headers)
+    // One that may not be read at all has tags too, which the refusal does not tell
+    waitFor(world.backend.putObjectTags(PutObjectTagsRequest(Authorize.Always, "bucket", "private",
+      ObjectTags.stored(Seq("a" -> "1")))))
+    val unread = copyAs(world, "private")
+    assert(refusal(unread) == denied && message(unread) == S3Error.AccessDenied().message)
     assert(world.info("target", "dst").isEmpty)
     // Without tags to take there is nothing to refuse
     assert(copyAs(world, "accounts")._1.status == 200)

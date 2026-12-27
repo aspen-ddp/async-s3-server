@@ -71,8 +71,8 @@ curl http://127.0.0.1:9000/photos/cat.jpg
   `StringEquals`, where AWS takes it literally, is refused
 - Without a key, asking for an object that does not exist is answered `404` only where the policy allows a listing with
   that very object key as its `prefix`, else `403`
-- `s3:GetObjectTagging` and `s3:GetObjectAttributes` on keys let everyone read [tags and attributes](#tags), which
-  `s3:GetObject` alone does not; attributes need `s3:GetObject` too
+- `s3:GetObjectTagging` and `s3:GetObjectAttributes` on keys let everyone read
+  [tags and attributes](#tags-and-attributes), which `s3:GetObject` alone does not; attributes need `s3:GetObject` too
 - `s3:GetObject`, `s3:GetObjectTagging`, `s3:GetObjectAttributes`, `s3:ListBucket` and `s3:GetBucketLocation` for
   everyone, on literal names and prefixes, are all that is taken. A policy with anything else is refused whole:
   `501 NotImplemented` for what AWS would take (`Deny`, named accounts, other actions and conditions),
@@ -139,7 +139,8 @@ places in it: an upload of parts 1, 3 and 7 shows 1, 2 and 3.
 
 A backend keeps tags from what each write carries, changes them with `putObjectTags` and lists parts with
 `listObjectParts`. Without the former, PutObjectTagging and DeleteObjectTagging are `NotImplemented`; without the
-latter, so is a GetObjectAttributes that asks for `ObjectParts`, and only that.
+latter, so is a GetObjectAttributes that asks for `ObjectParts`, and only that. A backend that does not keep tags must
+itself refuse every write that carries any (`NotImplemented`): nothing else does, and they would be lost silently.
 
 ## Conditional writes and deletes
 
@@ -182,8 +183,8 @@ checksum is computed from the bytes copied. `StorageBackend.uploadPartCopy` has 
 A copy that takes over 10 s is answered `200` at once, with a space every 10 s until its result is known, as S3 does, so
 that the client does not time out. A failure after that is an `Error` document in the `200`, which the AWS SDKs look for.
 
-AWS CLI 2 carries a source's [tags](#tags) over itself: it reads them with GetObjectTagging and sends them with
-CreateMultipartUpload. s3fs renames files over 512 MiB with UploadPartCopy, but its versions 1.96 and 1.97
+AWS CLI 2 carries a source's [tags](#tags-and-attributes) over itself: it reads them with GetObjectTagging and sends
+them with CreateMultipartUpload. s3fs renames files over 512 MiB with UploadPartCopy, but its versions 1.96 and 1.97
 fail to on any server when the copy has more than one part (s3fs-fuse issue 2989).
 
 ## Testing a backend

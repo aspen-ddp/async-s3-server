@@ -265,9 +265,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `putObjectAcl` their defaults are as above (get answers `None`, the others `NotImplemented`). PutObject, CopyObject
   and CreateMultipartUpload carry the object's `ObjectAcl`, which `ObjectInfo` and `UploadInfo` give back. They carry
   its `ObjectTags` likewise (CopyObject's are optional: none means the source's), and `ObjectInfo` and `UploadInfo` give
-  those back too. `putObjectTags` (an empty set removes them) and `listObjectParts` (`select` as GetObject's; no parts
-  for an object not uploaded in parts) default to `NotImplemented`. There is no call to read tags: they are in
-  `headObject`'s answer.
+  those back too. A backend that does not keep tags must refuse a request that carries any (`NotImplemented`): the core
+  cannot tell, and they would be lost silently. `putObjectTags` (an empty set removes them) and `listObjectParts`
+  (`select` as GetObject's; no parts for an object not uploaded in parts) default to `NotImplemented`. There is no call
+  to read tags: they are in `headObject`'s answer.
   `createBucket` gives the bucket the request's ownership, a private ACL, no policy and `PublicAccessBlock.All`. A copy
   has the source's content, ETag, checksum, parts count and part boundaries, and `selectSource` sees the info of exactly
   what is copied. Conditional writes and deletes are part of the contract: a `precondition` (`WritePrecondition.check`,

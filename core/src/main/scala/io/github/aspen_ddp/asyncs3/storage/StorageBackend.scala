@@ -158,7 +158,8 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
   * also fail so before reading `body`, which it then cancels.
   *
   * The object's ACL is `acl`, whatever the one it replaces had. `authorize` has judged it: a write that passed stores
-  * it, though the bucket's settings change under it. Its tags are `tags`, never those of the one it replaces.
+  * it, though the bucket's settings change under it. Its tags are `tags`, never those of the one it replaces. A backend
+  * that does not keep tags must refuse a request that carries any (`NotImplemented`), or they are lost silently.
   */
 final case class PutObjectRequest(
   authorize: Authorize,
@@ -182,7 +183,8 @@ final case class PutObjectRequest(
   * copy, and its metadata `metadata` (`x-amz-metadata-directive: REPLACE`) or, with `None` (`COPY`), the source's. Its
   * ACL is `acl`, never the source's, onto itself too. Its tags are `tags` (`x-amz-tagging-directive: REPLACE`) or, with
   * `None` (`COPY`), the source's as `selectSource` saw them. The info answered has the tags as copied, even if the copy
-  * was tagged anew since: the core judges them.
+  * was tagged anew since: the core judges them. A backend that does not keep tags must refuse a request that carries
+  * any (`NotImplemented`), or they are lost silently.
   * The source may be in another bucket, or be `key` itself (the core refuses that without new metadata).
   *
   * `selectSource` judges the source (whether its ACL lets the requester read it, whether they may read the tags it has,
@@ -324,7 +326,8 @@ final case class UploadInfo(
 
 /** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. `acl`, which
   * `authorize` has judged, is kept with the upload, and the completed object gets it, whatever the bucket's settings
-  * are by then. It gets `tags` too.
+  * are by then. It gets `tags` too. A backend that does not keep tags must refuse a request that carries any
+  * (`NotImplemented`), or they are lost silently.
   */
 final case class CreateUploadRequest(
   authorize: Authorize,

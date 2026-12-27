@@ -19,6 +19,8 @@ class TagDocumentSuite extends AnyFunSuite:
     assert(String(rendered, UTF_8).contains(
       s"""<Tagging xmlns="${XmlWriter.S3Namespace}"><TagSet><Tag><Key> spaced </Key><Value> too  </Value></Tag>"""))
     assert(TagDocument.parse(rendered) == Right(tags))
+    val signs = ObjectTags.of(Seq(" a+b=c " -> " +d=e+ ", "=" -> "+", "+" -> " = ")).toOption.get
+    assert(TagDocument.parse(TagDocument.render(signs)) == Right(signs))
 
   test("no tags are an empty TagSet"):
     assert(String(TagDocument.render(ObjectTags.Empty), UTF_8).endsWith("<TagSet></TagSet></Tagging>"))

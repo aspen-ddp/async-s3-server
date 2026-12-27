@@ -33,25 +33,33 @@ trait TagConformance extends MultipartConformance:
     backend.putObjectTags(PutObjectTagsRequest(authorize, bucket, key, tags))
 
   private def put(bucket: String, key: String, tags: ObjectTags = ObjectTags.Empty): Future[ObjectInfo] =
-    val data = bytes(key)
+    putData(bucket, key, bytes(key), tags)
+
+  private def putData(bucket: String, key: String, data: Array[Byte], tags: ObjectTags): Future[ObjectInfo] =
     backend.putObject(PutObjectRequest(Always, bucket, key, data.length.toLong, ByteStream(data),
       Future.successful(digestsOf(data)), ObjectOwner, Described, acl = ObjectAcl(bucketOwnerFullControl = true),
       tags = tags))
 
   private def copy(bucket: String, from: String, to: String, tags: Option[ObjectTags] = None,
     metadata: Option[ObjectMetadata] = None): Future[ObjectInfo] =
-    backend.copyObject(CopyObjectRequest(Always, Always, bucket, to, CopySource(bucket, from), ObjectOwner, metadata,
-      tags = tags))
+    copyFrom(CopySource(bucket, from), bucket, to, tags, metadata)
+
+  private def copyFrom(source: CopySource, bucket: String, to: String, tags: Option[ObjectTags],
+    metadata: Option[ObjectMetadata] = None): Future[ObjectInfo] =
+    backend.copyObject(CopyObjectRequest(Always, Always, bucket, to, source, ObjectOwner, metadata, tags = tags))
 
   /** Uploads `key` in one part. */
   private def uploaded(bucket: String, key: String, tags: ObjectTags = ObjectTags.Empty): Future[ObjectInfo] =
+    uploadedIn(bucket, key, tags, bytes(key))
+
+  private def uploadedIn(bucket: String, key: String, tags: ObjectTags, parts: Array[Byte]*): Future[ObjectInfo] =
     for
       begun <- backend.createMultipartUpload(CreateUploadRequest(Always, bucket, key, ObjectOwner, Described,
         tags = tags))
-      sent <- part(bucket, key, begun.uploadId, 1, bytes(key))
+      sent <- oneAfterAnother(parts.zipWithIndex)((data, i) => part(bucket, key, begun.uploadId, i + 1, data))
       listed <- backend.listParts(ListPartsRequest(Always, bucket, key, begun.uploadId))
-      info <- completeUpload(bucket, key, begun.uploadId, sent)
-      again <- completeUpload(bucket, key, begun.uploadId, sent)
+      info <- completeUpload(bucket, key, begun.uploadId, sent*)
+      again <- completeUpload(bucket, key, begun.uploadId, sent*)
     yield
       assert(begun.tags == tags && listed.upload.tags == tags)
       assert(again == info)
@@ -63,15 +71,24 @@ trait TagConformance extends MultipartConformance:
       if info.lastModified.isAfter(time) then Future.unit else past(bucket, time)
 
   conformance("each kind of write gives its object the tags it was sent, and without any it has none"):
-    val writes: Seq[(String, (String, ObjectTags) => Future[ObjectInfo])] = Seq(
-      "put" -> (put(_, "new", _)),
-      "copy" -> ((bucket, tags) => copy(bucket, "source", "new", Some(tags))),
-      "upload" -> (uploaded(_, "new", _)))
+    val each = Seq(Ab, Largest)
+    // The large ones with one set only, for the time they take
+    val large = Seq(Largest)
+    def writes(other: String): Seq[(String, Seq[ObjectTags], (String, ObjectTags) => Future[ObjectInfo])] = Seq(
+      ("put", each, put(_, "new", _)),
+      ("copy", each, (bucket, tags) => copy(bucket, "source", "new", Some(tags))),
+      ("copy to another bucket", each,
+        (bucket, tags) => copyFrom(CopySource(other, "source"), bucket, "new", Some(tags))),
+      ("upload", each, uploaded(_, "new", _)),
+      ("large put", large, putData(_, "new", mib(6, 1), _)),
+      ("upload of two parts", large, uploadedIn(_, "new", _, mib(5, 1), bytes("end"))))
     for
       bucket <- newBucket()
+      other <- newBucket()
       _ <- put(bucket, "source", C)
-      _ <- oneAfterAnother(for write <- writes; sent <- Seq(Ab, Largest) yield (write, sent)): (write, sent) =>
-        val (name, run) = write
+      _ <- put(other, "source", C)
+      _ <- oneAfterAnother(for (name, sets, run) <- writes(other); sent <- sets yield (name, run, sent)):
+        (name, run, sent) =>
         for
           answered <- run(bucket, sent)
           stored <- head(bucket, "new")

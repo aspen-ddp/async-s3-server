@@ -18,6 +18,8 @@ class TagHeaderSuite extends AnyFunSuite:
     assert(decoded("a=b=c") == Vector("a" -> "b=c"))
     assert(decoded("a=1&&b=2&") == Vector("a" -> "1", "b" -> "2"))
     assert(decoded("a%3Db+c=") == Vector("a=b c" -> ""))
+    assert(decoded("a%2Bb=c%2Bd&+lead+=%20trail+&q%22%3C=%3D%26%C3%A9") ==
+      Vector(" lead " -> " trail ", "a+b" -> "c+d", "q\"<" -> "=&é"))
 
   test("no header, and an empty one, are no tags"):
     assert(TagHeader.parse(Headers("Content-Type" -> "text/plain")) == Right(ObjectTags.Empty))

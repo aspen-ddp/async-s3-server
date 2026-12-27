@@ -50,9 +50,12 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
 
   /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
     * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.
+    * Only for a requester found to be allowed the object itself, as the refusal tells that it has tags.
     */
   private def mayTakeTags(read: JudgedRead, replaced: Option[ObjectTags], info: ObjectInfo): Either[S3Error, Unit] =
-    Either.cond(replaced.isDefined || info.tags.isEmpty || read.maySeeTags, (), S3Error.AccessDenied())
+    Either.cond(replaced.isDefined || info.tags.isEmpty || read.maySeeTags, (), S3Error.AccessDenied(
+      "Access Denied: the source has tags, which you may not read (s3:GetObjectTagging). To copy it without them, " +
+        "send x-amz-tagging-directive: REPLACE."))
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
