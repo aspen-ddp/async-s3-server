@@ -102,9 +102,12 @@ trait AttributesConformance extends MultipartConformance:
       bucket <- newBucket()
       _ <- uploaded(bucket, "uploaded", summed = true, 1 -> bytes("one"))
       _ <- putBytes(bucket, "put", bytes("body"))
-      _ <- oneAfterAnother(Seq("uploaded", "put")): key =>
-        failure[S3Error.PreconditionFailed](
-          listing(bucket, key, select = _ => Left(S3Error.PreconditionFailed("If-Match"))))
+      // The default page, an empty one and one past the last part: `select` is called for each
+      pages = Seq((0, 1000), (0, 0), (2, 1000))
+      _ <- oneAfterAnother(for key <- Seq("uploaded", "put"); page <- pages yield (key, page)):
+        case (key, (after, max)) =>
+          failure[S3Error.PreconditionFailed](
+            listing(bucket, key, after, max, select = _ => Left(S3Error.PreconditionFailed("If-Match"))))
     yield succeed
 
   conformance("listObjectParts is checked before it reads anything, and of a missing object or bucket fails"):
