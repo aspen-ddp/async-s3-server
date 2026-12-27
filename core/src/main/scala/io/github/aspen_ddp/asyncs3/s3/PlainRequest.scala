@@ -5,9 +5,9 @@ import io.github.aspen_ddp.asyncs3.http.{Headers, HttpRequest}
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.util.Locale
 
-/** Rewrites a request whose signature has verified to the plain form the operations read: the bucket in the path, and a
-  * presigned URL's `x-amz-*` parameters in the headers. Never apply it before that: the signature is of the request as
-  * sent.
+/** Rewrites a request whose signature has verified, or which has none, to the plain form the operations read: the
+  * bucket in the path, and a presigned URL's `x-amz-*` parameters in the headers. Never apply it before a signature is
+  * verified: that is of the request as sent.
   */
 private[s3] object PlainRequest:
 

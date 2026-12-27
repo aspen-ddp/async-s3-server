@@ -117,14 +117,6 @@ final class SigV4Authenticator(region: String, credentials: CredentialProvider, 
     yield Checked(akid, date, amzDate, signed, parameters("X-Amz-Signature"), payloadHash, streaming = None,
       uri, canonicalQuery, presigned = true)
 
-  /** The query-string authentication the request carries, if any: presigned SigV4, or SigV2. */
-  private def queryMechanism(request: HttpRequest): Option[QueryAuth] =
-    val q = QueryParams.parse(request.rawQuery).getOrElse(QueryParams.empty)
-    if Seq("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature").exists(q.contains) then
-      Some(QueryAuth.Presigned(q))
-    else if q.contains("AWSAccessKeyId") && q.contains("Signature") then Some(QueryAuth.SigV2)
-    else None
-
   /** The value of each of `PresignParameters`, all of which must be there exactly once and not empty. */
   private def presignParameters(query: QueryParams): Either[S3Error, Map[String, String]] =
     val entries = query.entries.filter((n, _) => PresignParameters.contains(n))
@@ -324,6 +316,21 @@ object SigV4Authenticator:
   private enum QueryAuth:
     case Presigned(query: QueryParams)
     case SigV2
+
+  /** The query-string authentication the request carries, if any: presigned SigV4, or SigV2. */
+  private def queryMechanism(request: HttpRequest): Option[QueryAuth] =
+    val q = QueryParams.parse(request.rawQuery).getOrElse(QueryParams.empty)
+    if Seq("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Signature").exists(q.contains) then
+      Some(QueryAuth.Presigned(q))
+    else if q.contains("AWSAccessKeyId") && q.contains("Signature") then Some(QueryAuth.SigV2)
+    else None
+
+  /** Whether the request carries no signature of any kind, which `authenticate` answers with `AccessDenied`. One that
+    * has an `Authorization` header, even an empty one, any of a presigned URL's algorithm, credential and signature, or
+    * SigV2's key id with a signature, is not unsigned, whatever is wrong with them.
+    */
+  def isUnsigned(request: HttpRequest): Boolean =
+    !request.headers.contains("Authorization") && queryMechanism(request).isEmpty
 
   /** Makes the error for what is wrong with a credential, given the detail and, for a wrong region, the right one. */
   private type Malformed = (String, Option[String]) => S3Error

@@ -66,8 +66,8 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     * `x-amz-source-expected-bucket-owner` names, if sent.
     */
   private def sourceRead(headers: Headers, context: RequestContext, source: CopySource): JudgedRead =
-    JudgedRead(context.account, source.key,
-      Authorization.authorize(context.account, S3Action.GetObject, source.bucket, Some(source.key),
+    JudgedRead(context.requester, source.key,
+      Authorization.authorize(context.requester, S3Action.GetObject, source.bucket, Some(source.key),
         headers.getAll(ExpectedOwnerHeader).map(_.trim)))
 
   private def partResult(part: PartInfo): HttpResponse =

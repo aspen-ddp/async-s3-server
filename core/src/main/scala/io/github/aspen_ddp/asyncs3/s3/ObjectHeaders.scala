@@ -51,6 +51,9 @@ object ObjectHeaders:
     "response-content-disposition" -> "Content-Disposition",
     "response-content-encoding" -> "Content-Encoding")
 
+  /** Whether `query` has any of the `response-*` overrides. */
+  private[s3] def overrides(query: QueryParams): Boolean = Overrides.exists((name, _) => query.contains(name))
+
   /** The headers describing `info` (`Content-Type` defaults to `binary/octet-stream`), with the `response-*` query
     * overrides, and the stored checksum when `withChecksum`.
     */

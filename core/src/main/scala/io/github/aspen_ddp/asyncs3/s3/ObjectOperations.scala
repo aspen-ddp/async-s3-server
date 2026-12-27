@@ -1,5 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.Anonymous
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
   ObjectInfo, PutObjectRequest, StorageBackend}
@@ -40,7 +41,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
             HttpResponse(200, Headers((("ETag" -> s"\"${info.etag}\"") +: checksum).toVector))
 
   def getObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    readChecks(request) match
+    readChecks(request, context) match
       case Left(error) => Future.failed(error)
       case Right(partNumber) =>
         getPart(request, context, partNumber).map: data =>
@@ -63,10 +64,10 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
   /** The read of the request's object, for GetObject and HeadObject. */
   private def judgedRead(request: S3Request, context: RequestContext): JudgedRead =
     val (_, key) = objectOf(request)
-    JudgedRead(context.account, key, Authorization.ofRequest(request, context, S3Action.GetObject))
+    JudgedRead(context.requester, key, Authorization.ofRequest(request, context, S3Action.GetObject))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    readChecks(request) match
+    readChecks(request, context) match
       case Left(error) => Future.failed(error)
       case Right(Some(n)) =>
         // The part's extent is known only to the backend's read; the bytes are not wanted.
@@ -136,9 +137,13 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       val kind = MultipartOperations.typeName(info.checksum.fold(ChecksumType.FullObject)(_.checksumType))
       withCount.set(c.algorithm.headerName, c.base64).set("x-amz-checksum-type", kind)
 
-  /** The version check, and the part to read, if any (never together with a `Range`). */
-  private def readChecks(request: S3Request): Either[S3Error, Option[Int]] =
+  /** The checks of the `response-*` overrides, which an unsigned request may not send, and of the version; then the
+    * part to read, if any (never together with a `Range`).
+    */
+  private def readChecks(request: S3Request, context: RequestContext): Either[S3Error, Option[Int]] =
     for
+      _ <- Either.cond(context.requester != Anonymous || !ObjectHeaders.overrides(request.query), (),
+        S3Error.InvalidRequest("Request specific response headers cannot be used for anonymous GET requests."))
       _ <- versionCheck(request.query)
       partNumber <-
         if !request.query.contains("partNumber") then Right(None)

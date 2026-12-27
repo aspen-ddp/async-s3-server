@@ -41,6 +41,12 @@ enum S3Action(val name: String):
 object Authorization:
   import Permission.{Read, Write}
 
+  /** The operations that a request without a signature may ask for, if the bucket's policy allows them. Every other is
+    * refused to it before anything is read.
+    */
+  val Unsigned: Set[Operation] = Set(Operation.GetObject, Operation.HeadObject, Operation.ListObjects,
+    Operation.ListObjectsV2, Operation.HeadBucket, Operation.GetBucketLocation)
+
   private val ExpectedOwnerHeader = "x-amz-expected-bucket-owner"
 
   /** Which accounts may perform an action, besides the bucket's owner and whatever its policy gives everyone. */
@@ -144,7 +150,7 @@ object Authorization:
       case Resource.Bucket(name) => (name, None)
       case Resource.Object(name, key) => (name, Some(key))
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
-    authorizeAll(context.account, actions, bucket, key, expectedOwners(request))
+    authorizeAll(context.requester, actions, bucket, key, expectedOwners(request))
 
   /** `x-amz-expected-bucket-owner`'s check alone, where the requester's rights are checked later. */
   private[s3] def ofExpectedOwner(request: S3Request): Authorize = ownedBy(expectedOwners(request))

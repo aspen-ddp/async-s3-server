@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4, TestSigner}
+import io.github.aspen_ddp.asyncs3.auth.{Anonymous, CredentialProvider, Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
 import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
@@ -127,9 +127,23 @@ class S3HandlerSuite extends AnyFunSuite with HandlerTesting:
         Future.successful(HttpResponse(200))
     val (r, _) = run(h, "GET", "/b/k")
     assert(r.status == 200)
-    assert(seen.map(_.accessKeyId).contains(Creds.accessKeyId))
+    assert(seen.flatMap(_.accessKeyId).contains(Creds.accessKeyId))
     assert(seen.map(_.account).contains(Creds.account))
+    assert(seen.map(_.requester).contains(Creds.account))
     assert(seen.map(_.requestId) == r.headers.get("x-amz-request-id"))
+
+  test("dispatch of an unsigned request receives nobody, who is no account"):
+    @volatile var seen: Option[RequestContext] = None
+    val h = new S3Handler(S3Config(), provider, withBucket(), clock):
+      override protected def dispatch(request: S3Request, context: RequestContext): Future[HttpResponse] =
+        seen = Some(context)
+        Future.successful(HttpResponse(200))
+    val (r, _) = send(h, HttpRequest("GET", "/b/k", "", Headers("Content-Length" -> "0"), ByteStream.empty))
+    assert(r.status == 200)
+    val context = seen.get
+    assert(context.requester == Anonymous && context.accessKeyId.isEmpty && context.contentLength.contains(0L))
+    assert(context.requestId == r.headers.get("x-amz-request-id").get)
+    assert(intercept[S3Error](context.account) == S3Error.AccessDenied())
 
   private class ReadsBody extends S3Handler(S3Config(), provider, withBucket(), clock):
     @volatile var body: Option[String] = None

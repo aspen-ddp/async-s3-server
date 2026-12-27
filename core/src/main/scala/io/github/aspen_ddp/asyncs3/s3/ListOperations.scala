@@ -47,7 +47,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     : Future[ListObjectsResult] =
     val bucket = bucketName(request)
     // The prefix as sent: a policy may allow the empty one, and still refuse a listing without any.
-    val authorize = Authorization.authorize(context.account, S3Action.ListBucket, bucket, None,
+    val authorize = Authorization.authorize(context.requester, S3Action.ListBucket, bucket, None,
       Authorization.expectedOwners(request), request.query.get("prefix"))
     backend.listObjects(ListObjectsRequest(authorize, bucket, c.prefix, c.delimiter, after, c.maxKeys))
 

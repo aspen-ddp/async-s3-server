@@ -222,6 +222,19 @@ class SigV4AuthenticatorSuite extends AnyFunSuite:
         "ArgumentValue" -> r.headers.get("Authorization").get), q)
     assert(ok(signed(req(query = "Signature=b"))).accessKeyId == Akid)
 
+  test("isUnsigned"):
+    def sent(query: String = "", headers: (String, String)*) = req(query = query, headers = Headers(headers*))
+    val unsigned = Seq(sent(), sent("", "x-amz-date" -> S3Date), sent(s"X-Amz-Date=$S3Date"),
+      sent("AWSAccessKeyId=a"), sent("Signature=b"), sent("prefix=%zz"))
+    for r <- unsigned do
+      assert(SigV4Authenticator.isUnsigned(r), r)
+      assert(err(r) == S3Error.AccessDenied(), r)
+    val signing = Seq(sent("", "Authorization" -> ""), sent("", "authorization" -> "Basic x"),
+      sent("X-Amz-Algorithm="), sent("X-Amz-Credential=a"), sent("X-Amz-Signature=a"), sent("X-Amz-Signatur%65=a"),
+      sent("AWSAccessKeyId=a&Signature=b"), signed(), presigned())
+    for r <- signing do assert(!SigV4Authenticator.isUnsigned(r), r)
+    for r <- signing.dropRight(2) do assert(err(r) != S3Error.AccessDenied(), r)
+
   // Presigned URLs
 
   private def presigned(r: HttpRequest = req(), at: Instant = Now, expires: String = "3600",

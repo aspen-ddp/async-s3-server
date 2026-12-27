@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.{AccountId, CredentialProvider, SigV4Authenticator}
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Authenticated, CredentialProvider, Requester,
+  SigV4Authenticator}
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm, RequestBody}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpHandler, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.StorageBackend
@@ -26,21 +27,27 @@ final case class S3Config(
     val checked = BaseDomains.validate(domain)
     require(checked.isRight, checked.merge)
 
-/** Who is asking, for an operation: the request id (`x-amz-request-id`), the authenticated access key id and its
-  * account; and about the body: its length (`x-amz-decoded-content-length` for an aws-chunked body, else
-  * `Content-Length`) and its digests (MD5 and the requested checksum, verified), which complete only once the body is
-  * read to its end.
+/** Who is asking, for an operation: the request id (`x-amz-request-id`), and the authenticated access key id and its
+  * account, or no key and `Anonymous` for a request without a signature; and about the body: its length
+  * (`x-amz-decoded-content-length` for an aws-chunked body, else `Content-Length`) and its digests (MD5 and the
+  * requested checksum, verified), which complete only once the body is read to its end.
   */
 final case class RequestContext(
   requestId: String,
-  accessKeyId: String,
-  account: AccountId,
+  accessKeyId: Option[String],
+  requester: Requester,
   contentLength: Option[Long],
-  digests: Future[BodyDigests])
+  digests: Future[BodyDigests]):
+
+  /** The requester's account, for what only an account can do: throws `AccessDenied` if there is none. */
+  def account: AccountId = requester match
+    case account: AccountId => account
+    case Anonymous => throw S3Error.AccessDenied()
 
 /** Serves the S3 protocol over `backend`: authenticates each request (SigV4), routes it, dispatches it, and
   * renders every failure as S3's XML error document. Every response carries `x-amz-request-id`, `x-amz-id-2` and
   * `Date`.
+  * A request without a signature is served if it is one of [[Authorization.Unsigned]] and the bucket lets everyone.
   * An `OPTIONS` request is a CORS preflight, not authenticated, and every other response to a request with an `Origin`,
   * an error included, has the CORS headers that the bucket's rules give it ([[CorsResponses]]).
   * An UploadPartCopy, which may outlast its client's patience, is answered as `keepAlive` says ([[KeepAliveResponse]]).
@@ -76,27 +83,47 @@ class S3Handler(
       else corsResponses.decorate(request, requestId)(rendered(serve(request, requestId, hostId)))
     response.map(addCommonHeaders(_, requestId, hostId))
 
-  /** Authenticates, routes and performs a request that is not a preflight. */
+  /** Authenticates, routes and performs a request that is not a preflight. One without a signature is `AccessDenied`,
+    * also if it does not route, unless its operation is among those that a bucket's policy may allow everyone.
+    */
   private def serve(request: HttpRequest, requestId: String, hostId: String): Future[HttpResponse] =
-    authenticator.authenticate(request).flatMap: auth =>
-      // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
-      val routed =
-        for
-          plain <- PlainRequest.of(request, auth.presigned, config.baseDomains)
-          routedRequest <- Router.route(plain)
-          body <- RequestBody.prepare(plain.headers, auth.body, auth.trailing,
-            bodyChecksumHeaders = routedRequest.operation != Operation.CompleteMultipartUpload,
-            defaultChecksum = defaultChecksum(routedRequest.operation))
-        yield (body, routedRequest.copy(http = plain.copy(body = body), received = request))
-      routed match
-        case Left(error) => Future.failed(error)
-        case Right((body, s3Request)) =>
-          val length = auth.decodedLength.orElse(request.headers.get("Content-Length").flatMap(_.trim.toLongOption))
-          val context = RequestContext(requestId, auth.accessKeyId, auth.account, length, body.digests)
-          if s3Request.operation == Operation.UploadPartCopy then
-            val answer = Future.delegate(dispatch(s3Request, context))
-            KeepAliveResponse(renderingFailures(answer, request, requestId, hostId), keepAlive)
-          else dispatch(s3Request, context)
+    if SigV4Authenticator.isUnsigned(request) then
+      route(request, presigned = false) match
+        case Right(routed) if Authorization.Unsigned(routed.operation) => perform(routed, None, requestId, hostId)
+        case _ => Future.failed(S3Error.AccessDenied())
+    else
+      authenticator.authenticate(request).flatMap: auth =>
+        route(request, auth.presigned) match
+          case Left(error) => Future.failed(error)
+          case Right(routed) => perform(routed, Some(auth), requestId, hostId)
+
+  /** `request` in its plain form, routed; its body is still the one received. */
+  private def route(request: HttpRequest, presigned: Boolean): Either[S3Error, S3Request] =
+    for
+      plain <- PlainRequest.of(request, presigned, config.baseDomains)
+      routed <- Router.route(plain)
+    yield routed.copy(received = request)
+
+  /** Performs a routed request, `auth` being what its signature proved, `None` if it has none. */
+  private def perform(routed: S3Request, auth: Option[Authenticated], requestId: String, hostId: String)
+    : Future[HttpResponse] =
+    val received = routed.received
+    // Routing comes first: CompleteMultipartUpload's x-amz-checksum-* header is the object's, not the body's.
+    val prepared = RequestBody.prepare(routed.http.headers, auth.fold(received.body)(_.body), auth.flatMap(_.trailing),
+      bodyChecksumHeaders = routed.operation != Operation.CompleteMultipartUpload,
+      defaultChecksum = defaultChecksum(routed.operation))
+    prepared match
+      case Left(error) => Future.failed(error)
+      case Right(body) =>
+        val s3Request = routed.copy(http = routed.http.copy(body = body))
+        val length = auth.flatMap(_.decodedLength)
+          .orElse(received.headers.get("Content-Length").flatMap(_.trim.toLongOption))
+        val context = RequestContext(requestId, auth.map(_.accessKeyId), auth.fold(Anonymous)(_.account), length,
+          body.digests)
+        if s3Request.operation == Operation.UploadPartCopy then
+          val answer = Future.delegate(dispatch(s3Request, context))
+          KeepAliveResponse(renderingFailures(answer, received, requestId, hostId), keepAlive)
+        else dispatch(s3Request, context)
 
   /** `result`, its failure as S3's error document: one that is not an `S3Error` is logged, and is `InternalError`. */
   private def renderingFailures(result: Future[HttpResponse], request: HttpRequest, requestId: String,
