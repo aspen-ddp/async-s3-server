@@ -301,9 +301,22 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       val request = unsigned(method, path)
       assertError(request, world.ask(request), status, error)
 
-  test("with an Origin, a public read has its CORS headers"):
+  test("with an Origin, an unsigned request has its CORS headers, refused or not"):
     val world = World()
-    world.putCors("bucket", CorsRule(Vector("GET"), Vector("https://a")))
-    val (r, body) = world.ask(unsigned("GET", "/bucket/k", headers = Seq("Origin" -> "https://a")))
-    assert(r.status == 200 && String(body, UTF_8) == "at /bucket/k")
-    assert(r.headers.get("Access-Control-Allow-Origin").contains("https://a"))
+    val origin = Seq("Origin" -> "https://a")
+    for bucket <- Seq("bucket", "private", "partly") do
+      world.putCors(bucket, CorsRule(Vector("GET"), Vector("https://a")))
+    def assertCors(answer: Answer, path: String): Unit =
+      assert(answer._1.headers.get("Access-Control-Allow-Origin").contains("https://a"), path)
+    val read = world.ask(unsigned("GET", "/bucket/k", headers = origin))
+    assert(read._1.status == 200 && String(read._2, UTF_8) == "at /bucket/k")
+    assertCors(read, "/bucket/k")
+    for (path, query, status, error) <- Seq(
+        ("/private/k", "", 403, "AccessDenied"),
+        ("/bucket", "policy", 403, "AccessDenied"),
+        ("/bucket/missing", "", 404, "NoSuchKey"),
+        ("/partly/a%20b/missing", "", 403, "AccessDenied")) do
+      val request = unsigned("GET", path, query, origin)
+      val answer = world.ask(request)
+      assertError(request, answer, status, error)
+      assertCors(answer, path)

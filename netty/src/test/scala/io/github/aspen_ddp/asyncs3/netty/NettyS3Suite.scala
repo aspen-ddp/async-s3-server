@@ -236,6 +236,32 @@ class NettyS3Suite extends AnyFunSuite:
         assert(r.status == 403)
         assert(r.bodyString.contains("<Code>AccessDenied</Code>"), r.bodyString)
 
+  test("a public bucket is read without a signature over a socket, a missing key told only where it is listed"):
+    def allow(action: String, resource: String) =
+      s"""{"Effect":"Allow","Principal":"*","Action":"$action","Resource":"arn:aws:s3:::$resource"}"""
+    withServer: server =>
+      TestClient.using(server.port): c =>
+        def put(path: String, query: String, text: String, status: Int): Unit =
+          c.send(signed("PUT", path, query, Seq("Content-Length" -> text.length.toString)) + text)
+          assert(c.readHead().status == status, s"$path?$query")
+        def unsigned(method: String, path: String): Unit = c.send(s"$method $path HTTP/1.1\r\nHost: x\r\n\r\n")
+        // Everyone reads both buckets, and lists `b` alone.
+        for (name, more) <- Seq("b" -> Seq(allow("s3:ListBucket", "b")), "bucket" -> Nil) do
+          c.send(signed("DELETE", s"/$name", "publicAccessBlock"))
+          assert(c.readHead().status == 204)
+          put(s"/$name/k", "", "hello", 200)
+          val statements = allow("s3:GetObject", s"$name/*") +: more
+          put(s"/$name", "policy", statements.mkString("""{"Statement":[""", ",", "]}"), 204)
+        for (name, status, code) <- Seq(("b", 404, "NoSuchKey"), ("bucket", 403, "AccessDenied")) do
+          unsigned("GET", s"/$name/k")
+          val got = c.readResponse()
+          assert(got.status == 200 && got.bodyString == "hello", name)
+          unsigned("GET", s"/$name/missing")
+          val missing = c.readResponse()
+          assert(missing.status == status && missing.bodyString.contains(s"<Code>$code</Code>"), missing.bodyString)
+          unsigned("HEAD", s"/$name/missing")
+          assert(c.readHead().status == status, name)
+
   test("a header value with raw UTF-8 bytes verifies"):
     withServer: server =>
       TestClient.using(server.port): c =>
