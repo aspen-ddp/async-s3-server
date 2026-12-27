@@ -8,13 +8,17 @@ enum Permission:
   case Read, Write
 
 /** Who has access to a bucket: its owner, who may do everything, the accounts granted rights in it, and everyone, by
-  * the `publicRules` of its policy, as far as its public access block, if it has one, lets them.
+  * the `publicRules` of its policy and by its `acl`, as far as its public access block, if it has one, lets them.
+  * `ownership` is its Object Ownership setting, `None` if it has none, and says whether ACLs count at all.
   */
 final case class BucketAccess(
   owner: AccountId,
   grants: Map[AccountId, Set[Permission]] = Map.empty,
   publicRules: PublicRules = PublicRules.None,
-  block: Option[PublicAccessBlock] = None)
+  block: Option[PublicAccessBlock] = None,
+  acl: CannedAcl = CannedAcl.Private,
+  ownership: Option[ObjectOwnership] = Some(ObjectOwnership.BucketOwnerEnforced)):
+  def aclsEnabled: Boolean = !ownership.contains(ObjectOwnership.BucketOwnerEnforced)
 
 /** The core's check of a request, which a backend calls on the bucket it is about to use ([[StorageBackend]] says
   * when): `Left` refuses the request. It is pure, and may be called repeatedly.

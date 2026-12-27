@@ -1,7 +1,8 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
-import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, KeyPattern, Permission, PublicAccessBlock, PublicRules}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, ObjectAcl, ObjectOwnership, Permission,
+  PublicAccessBlock, PublicRules}
 import org.scalatest.funsuite.AnyFunSuite
 
 class AuthorizationSuite extends AnyFunSuite:
@@ -43,6 +44,8 @@ class AuthorizationSuite extends AnyFunSuite:
     (GetBucketPolicyStatus, "s3:GetBucketPolicyStatus", false, false, false),
     (GetBucketPublicAccessBlock, "s3:GetBucketPublicAccessBlock", false, false, false),
     (PutBucketPublicAccessBlock, "s3:PutBucketPublicAccessBlock", false, false, false),
+    (GetBucketOwnershipControls, "s3:GetBucketOwnershipControls", false, false, false),
+    (PutBucketOwnershipControls, "s3:PutBucketOwnershipControls", false, false, false),
     (CreateBucket, "s3:CreateBucket", true, true, true),
     (ListAllMyBuckets, "s3:ListAllMyBuckets", true, true, true))
 
@@ -183,3 +186,152 @@ class AuthorizationSuite extends AnyFunSuite:
       Authorization.authorize(Anonymous, ListBucket, "bucket", None, prefix = prefix)(access)
     assert(read(Some("p/x")) == Right(()) && list(Some("p/")) == Right(()))
     assert(Seq(read(Some("two")), read(None), list(Some("")), list(None)).forall(_ == Left(S3Error.AccessDenied())))
+
+  /** Every ownership setting, none included; ACLs are on in all but `BucketOwnerEnforced`. */
+  private val Ownerships: Seq[Option[ObjectOwnership]] = None +: ObjectOwnership.values.toSeq.map(Some(_))
+  private val Requesters: Seq[Requester] = Seq(Owner, Reader, Writer, Stranger, Anonymous)
+
+  /** The blocks that leave ACLs' effect alone, and those that end it. */
+  private val NotIgnoring: Seq[Option[PublicAccessBlock]] = Seq(None, Some(PublicAccessBlock()),
+    Some(PublicAccessBlock(blockPublicAcls = true, blockPublicPolicy = true, restrictPublicBuckets = true)))
+  private val Ignoring: Seq[Option[PublicAccessBlock]] =
+    Seq(Some(PublicAccessBlock(ignorePublicAcls = true)), Some(PublicAccessBlock.All))
+
+  private def on(ownership: Option[ObjectOwnership]) = !ownership.contains(ObjectOwnership.BucketOwnerEnforced)
+
+  test("a bucket's access is by default without ACLs, and private"):
+    val access = BucketAccess(Owner)
+    assert(access.acl == CannedAcl.Private)
+    assert(access.ownership.contains(ObjectOwnership.BucketOwnerEnforced) && !access.aclsEnabled)
+    for ownership <- Ownerships do
+      assert(access.copy(ownership = ownership).aclsEnabled == on(ownership), ownership)
+
+  test("a bucket's ACL gives the listing, while ACLs are on and not ignored, and no other action"):
+    for requester <- Requesters; ownership <- Ownerships; acl <- CannedAcl.values;
+        block <- NotIgnoring ++ Ignoring do
+      val access = Access.copy(acl = acl, ownership = ownership, block = block)
+      val byAcl = on(ownership) && !Ignoring.contains(block) && (acl match
+        case CannedAcl.PublicRead => true
+        case CannedAcl.AuthenticatedRead => requester != Anonymous
+        case CannedAcl.Private => false)
+      for action <- S3Action.values do
+        val without = Authorization.allows(requester, action, Access.copy(block = block), Some("k"), Some(""))
+        val expected = without || (action == ListBucket && byAcl)
+        assert(Authorization.allows(requester, action, access, Some("k"), Some("")) == expected,
+          (requester, ownership, acl, block, action))
+      assert(Authorization.allows(requester, ListBucket, access) ==
+        (Authorization.allows(requester, ListBucket, Access) || byAcl), (requester, ownership, acl, block))
+
+  test("a read is judged by the object's ACL exactly when nothing else allows it, ACLs on and not ignored"):
+    for requester <- Requesters; ownership <- Ownerships; acl <- CannedAcl.values;
+        block <- NotIgnoring ++ Ignoring; rules <- Seq(PublicRules.None, Rules); key <- Seq("p/x", "two") do
+      val access = Access.copy(publicRules = rules, acl = acl, ownership = ownership, block = block)
+      val expected =
+        if Authorization.allows(requester, GetObject, access, key = Some(key)) then ReadAccess.Allowed
+        else if on(ownership) && !Ignoring.contains(block) then ReadAccess.ByObjectAcl
+        else ReadAccess.Refused
+      assert(Authorization.reading(requester, access, key) == expected, (requester, access, key))
+
+  test("reading allows by ownership, grant and policy before it looks at ACLs"):
+    val access = Access.copy(publicRules = Rules, ownership = Some(ObjectOwnership.ObjectWriter))
+    assert(Authorization.reading(Owner, access, "two") == ReadAccess.Allowed)
+    assert(Authorization.reading(Reader, access, "two") == ReadAccess.Allowed)
+    assert(Authorization.reading(Anonymous, access, "p/x") == ReadAccess.Allowed)
+    assert(Authorization.reading(Anonymous, access, "two") == ReadAccess.ByObjectAcl)
+    assert(Authorization.reading(Writer, access, "two") == ReadAccess.ByObjectAcl)
+    // restrictPublicBuckets suspends the rules, and no ACL
+    val restricted = access.copy(block = Some(PublicAccessBlock(restrictPublicBuckets = true)))
+    assert(Authorization.reading(Anonymous, restricted, "p/x") == ReadAccess.ByObjectAcl)
+
+  test("where the object's ACL decides, no action is allowed without it"):
+    val access = Access.copy(acl = CannedAcl.Private, ownership = None)
+    for requester <- Seq[Requester](Anonymous, Stranger, Writer) do
+      assert(Authorization.reading(requester, access, "k") == ReadAccess.ByObjectAcl, requester)
+      assert(!Authorization.allows(requester, GetObject, access, key = Some("k")), requester)
+      for action <- S3Action.values do
+        assert(Authorization.allows(requester, action, access, key = Some("k")) ==
+          Authorization.allows(requester, action, Access, key = Some("k")), (requester, action))
+
+  test("an object's ACL lets everyone or every account read, while ACLs are on and not ignored"):
+    for requester <- Requesters; ownership <- Ownerships; acl <- CannedAcl.values;
+        block <- NotIgnoring ++ Ignoring do
+      val access = Access.copy(ownership = ownership, block = block)
+      val expected = on(ownership) && !Ignoring.contains(block) && (acl match
+        case CannedAcl.PublicRead => true
+        case CannedAcl.AuthenticatedRead => requester != Anonymous
+        case CannedAcl.Private => false)
+      for full <- Seq(false, true) do
+        assert(Authorization.objectAclAllows(requester, access, ObjectAcl(acl, full)) == expected,
+          (requester, ownership, acl, block))
+
+  private val AclsOn = BucketAccess(Owner, ownership = Some(ObjectOwnership.ObjectWriter))
+  private val BlockedAcls = Some(PublicAccessBlock(blockPublicAcls = true))
+  private val PublicAcls = Seq(CannedAcl.PublicRead, CannedAcl.AuthenticatedRead)
+
+  private def served(acl: CannedAcl) = AskedAcl.Served(ObjectAcl(acl))
+  private val ReadWrite = AskedAcl.Unserved("x-amz-acl: public-read-write", public = true)
+  private val Other = AskedAcl.Unserved("x-amz-grant-read", public = false)
+  private val FullControlAsked = AskedAcl.Served(ObjectAcl(bucketOwnerFullControl = true))
+
+  private def assertBlocked(result: Either[S3Error, Unit], clue: Any): Unit = result match
+    case Left(S3Error.AccessDenied(message)) => assert(message.contains("BlockPublicAcls"), clue)
+    case other => fail(s"$clue: $other")
+
+  test("takesAsked, with ACLs off, takes private alone, whatever the block says"):
+    val notSupported = Left(S3Error.AccessControlListNotSupported())
+    for block <- NotIgnoring ++ Ignoring do
+      val access = BucketAccess(Owner, block = block)
+      for onObject <- Seq(false, true) do
+        assert(Authorization.takesAsked(access, served(CannedAcl.Private), onObject) == Right(()), block)
+        for asked <- PublicAcls.map(served) :+ ReadWrite :+ Other do
+          assert(Authorization.takesAsked(access, asked, onObject) == notSupported, (block, asked))
+      assert(Authorization.takesAsked(access, FullControlAsked, onObject = true) == Right(()), block)
+      assert(Authorization.takesAsked(access, FullControlAsked, onObject = false) == notSupported, block)
+
+  test("takesAsked, with ACLs on, refuses public ACLs under BlockPublicAcls, before what is not served"):
+    for block <- Seq(BlockedAcls, Some(PublicAccessBlock.All)); onObject <- Seq(false, true) do
+      val access = AclsOn.copy(block = block)
+      for asked <- PublicAcls.map(served) :+ ReadWrite do
+        assertBlocked(Authorization.takesAsked(access, asked, onObject), (block, asked))
+      assert(Authorization.takesAsked(access, served(CannedAcl.Private), onObject) == Right(()))
+      assert(Authorization.takesAsked(access, Other, onObject) ==
+        Left(S3Error.NotImplemented("x-amz-grant-read is not implemented")))
+
+  test("takesAsked, with ACLs on and no BlockPublicAcls, takes what is served"):
+    for block <- Seq(None, Some(PublicAccessBlock(ignorePublicAcls = true)),
+        Some(PublicAccessBlock(blockPublicPolicy = true, restrictPublicBuckets = true)));
+        onObject <- Seq(false, true) do
+      val access = AclsOn.copy(block = block)
+      for acl <- CannedAcl.values do
+        assert(Authorization.takesAsked(access, served(acl), onObject) == Right(()), (block, acl))
+      assert(Authorization.takesAsked(access, ReadWrite, onObject) ==
+        Left(S3Error.NotImplemented("x-amz-acl: public-read-write is not implemented")))
+    assert(Authorization.takesAsked(AclsOn, FullControlAsked, onObject = true) == Right(()))
+
+  test("takesAcl takes private on any access, and a public ACL only with ACLs on and unblocked"):
+    for ownership <- Ownerships; block <- NotIgnoring ++ Ignoring do
+      val access = BucketAccess(Owner, ownership = ownership, block = block)
+      assert(Authorization.takesAcl(access, CannedAcl.Private) == Right(()), access)
+      for acl <- PublicAcls do
+        val result = Authorization.takesAcl(access, acl)
+        if !on(ownership) then assert(result == Left(S3Error.AccessControlListNotSupported()), access)
+        else if block.exists(_.blockPublicAcls) then assertBlocked(result, access)
+        else assert(result == Right(()), access)
+
+  test("takesOwnership refuses BucketOwnerEnforced while the bucket's ACL is not private"):
+    for current <- Ownerships; acl <- CannedAcl.values; ownership <- ObjectOwnership.values do
+      val access = BucketAccess(Owner, acl = acl, ownership = current)
+      val refused = ownership == ObjectOwnership.BucketOwnerEnforced && acl != CannedAcl.Private
+      val expected = Either.cond(!refused, (), S3Error.InvalidBucketAclWithObjectOwnership())
+      assert(Authorization.takesOwnership(access, ownership) == expected, (current, acl, ownership))
+
+  test("the owner shown for an object follows the ownership setting"):
+    def shown(ownership: Option[ObjectOwnership], full: Boolean) =
+      Authorization.shownOwner(BucketAccess(Owner, ownership = ownership), Writer,
+        ObjectAcl(bucketOwnerFullControl = full))
+    for full <- Seq(false, true) do
+      assert(shown(Some(ObjectOwnership.BucketOwnerEnforced), full) == Owner)
+      assert(shown(Some(ObjectOwnership.ObjectWriter), full) == Writer)
+      assert(shown(None, full) == Writer)
+    assert(shown(Some(ObjectOwnership.BucketOwnerPreferred), full = true) == Owner)
+    assert(shown(Some(ObjectOwnership.BucketOwnerPreferred), full = false) == Writer)

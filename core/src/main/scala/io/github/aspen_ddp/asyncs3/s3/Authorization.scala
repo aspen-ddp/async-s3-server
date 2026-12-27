@@ -1,7 +1,8 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, DeleteCondition, Permission, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, ObjectAcl,
+  ObjectOwnership, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
@@ -30,13 +31,21 @@ enum S3Action(val name: String):
   case GetBucketPublicAccessBlock extends S3Action("s3:GetBucketPublicAccessBlock")
   // Removing the block asks for this too, as on AWS
   case PutBucketPublicAccessBlock extends S3Action("s3:PutBucketPublicAccessBlock")
+  case GetBucketOwnershipControls extends S3Action("s3:GetBucketOwnershipControls")
+  // Deleting the setting asks for this too, as on AWS
+  case PutBucketOwnershipControls extends S3Action("s3:PutBucketOwnershipControls")
   // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
   // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
   case ListAllMyBuckets extends S3Action("s3:ListAllMyBuckets")
 
+/** Whether an object may be read: `ByObjectAcl`, only if the object's own ACL allows it. */
+enum ReadAccess:
+  case Allowed, Refused, ByObjectAcl
+
 /** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows, and
-  * everyone, account or not, what the bucket's policy gives.
+  * everyone, account or not, what the bucket's policy and ACL give. An object's ACL gives reading it, which only
+  * `reading` and `objectAclAllows` tell of.
   */
 object Authorization:
   import Permission.{Read, Write}
@@ -68,7 +77,8 @@ object Authorization:
           S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS |
           S3Action.GetBucketPolicy | S3Action.PutBucketPolicy | S3Action.DeleteBucketPolicy |
           S3Action.GetBucketPolicyStatus | S3Action.GetBucketPublicAccessBlock |
-          S3Action.PutBucketPublicAccessBlock => OwnerOnly
+          S3Action.PutBucketPublicAccessBlock | S3Action.GetBucketOwnershipControls |
+          S3Action.PutBucketOwnershipControls => OwnerOnly
       case S3Action.CreateBucket | S3Action.ListAllMyBuckets => EveryAccount
 
   /** Whether `requester` may perform `action` on the bucket whose access is `access`, or on its object `key`. `prefix`
@@ -79,7 +89,7 @@ object Authorization:
     val byAccount = requester match
       case account: AccountId => accountMay(account, action, access)
       case Anonymous => false
-    byAccount || everyoneMay(action, access, key, prefix)
+    byAccount || everyoneMay(action, access, key, prefix) || bucketAclMay(requester, action, access)
 
   /** Whether `account` may, as the bucket's owner or by its grant. */
   private def accountMay(account: AccountId, action: S3Action, access: BucketAccess): Boolean =
@@ -99,6 +109,73 @@ object Authorization:
       case S3Action.ListBucket => rules.listAll || prefix.exists(p => rules.listPrefixes.exists(_.matches(p)))
       case S3Action.GetBucketLocation => rules.location
       case _ => false)
+
+  /** Whether the bucket's ACL lets `requester`: it gives the listing, and nothing else. */
+  private def bucketAclMay(requester: Requester, action: S3Action, access: BucketAccess): Boolean =
+    action == S3Action.ListBucket && aclsInForce(access) && aclGives(access.acl, requester)
+
+  private def aclsInForce(access: BucketAccess): Boolean =
+    access.aclsEnabled && !access.block.exists(_.ignorePublicAcls)
+
+  private def aclGives(acl: CannedAcl, requester: Requester): Boolean = acl match
+    case CannedAcl.Private => false
+    case CannedAcl.PublicRead => true
+    case CannedAcl.AuthenticatedRead => requester != Anonymous
+
+  /** `s3:GetObject` on `key`, before anything of the object is known. Where `allows` refuses it, the object's ACL may
+    * still give it, while ACLs are on and not ignored; whoever cannot see that ACL must refuse.
+    */
+  def reading(requester: Requester, access: BucketAccess, key: String): ReadAccess =
+    if allows(requester, S3Action.GetObject, access, Some(key)) then
+      ReadAccess.Allowed
+    else if aclsInForce(access) then
+      ReadAccess.ByObjectAcl
+    else
+      ReadAccess.Refused
+
+  /** Whether `acl`, an object's, lets `requester` read it. */
+  def objectAclAllows(requester: Requester, access: BucketAccess, acl: ObjectAcl): Boolean =
+    aclsInForce(access) && aclGives(acl.canned, requester)
+
+  /** Whether a request by a caller who has the rights may set the ACL it asks for: with ACLs off only `private`, and
+    * on an object bucket-owner-full-control; else no public ACL under the block's `blockPublicAcls`, and only what is
+    * served.
+    */
+  def takesAsked(access: BucketAccess, asked: AskedAcl, onObject: Boolean): Either[S3Error, Unit] =
+    val isPrivate = asked match
+      case AskedAcl.Served(acl) => acl.canned == CannedAcl.Private && (onObject || !acl.bucketOwnerFullControl)
+      case AskedAcl.Unserved(_, _) => false
+    val isPublic = asked match
+      case AskedAcl.Served(acl) => acl.canned != CannedAcl.Private
+      case AskedAcl.Unserved(_, public) => public
+    if !access.aclsEnabled && !isPrivate then
+      Left(S3Error.AccessControlListNotSupported())
+    else if isPublic && access.block.exists(_.blockPublicAcls) then
+      Left(S3Error.AccessDenied(
+        "Access Denied: the bucket's public access block setting BlockPublicAcls refuses public ACLs"))
+    else
+      asked match
+        case AskedAcl.Unserved(what, _) => Left(S3Error.NotImplemented(s"$what is not implemented"))
+        case AskedAcl.Served(_) => Right(())
+
+  /** Whether a bucket or an object of it may be given `acl`. A backend calls it on the access its change replaces.
+    * `Private` is always taken.
+    */
+  def takesAcl(access: BucketAccess, acl: CannedAcl): Either[S3Error, Unit] =
+    takesAsked(access, AskedAcl.Served(ObjectAcl(acl)), onObject = false)
+
+  /** Whether the bucket may be given `ownership`: ACLs are not turned off while its ACL is not private. A backend
+    * calls it on the access its change replaces.
+    */
+  def takesOwnership(access: BucketAccess, ownership: ObjectOwnership): Either[S3Error, Unit] =
+    Either.cond(ownership != ObjectOwnership.BucketOwnerEnforced || access.acl == CannedAcl.Private, (),
+      S3Error.InvalidBucketAclWithObjectOwnership())
+
+  /** The account shown as the owner of an object that `writer` wrote. No right depends on it. */
+  def shownOwner(access: BucketAccess, writer: AccountId, acl: ObjectAcl): AccountId = access.ownership match
+    case Some(ObjectOwnership.BucketOwnerEnforced) => access.owner
+    case Some(ObjectOwnership.BucketOwnerPreferred) if acl.bucketOwnerFullControl => access.owner
+    case _ => writer
 
   /** Whether the bucket may be given a policy, each of which is public: `AccessDenied` if its block's
     * `blockPublicPolicy` is on. A backend calls it on the access its change of the policy requires.

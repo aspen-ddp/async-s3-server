@@ -106,6 +106,10 @@ object S3Error:
       extends S3Error("InvalidArgument", 400, message):
     override def extraFields = argument.toSeq.flatMap((n, v) => Seq("ArgumentName" -> n, "ArgumentValue" -> v))
 
+  final case class InvalidBucketAclWithObjectOwnership(
+    message: String = "Bucket cannot have ACLs set with ObjectOwnership's BucketOwnerEnforced setting")
+      extends S3Error("InvalidBucketAclWithObjectOwnership", 400, message)
+
   final case class InvalidBucketName(bucket: String, message: String = "The specified bucket is not valid.")
       extends S3Error("InvalidBucketName", 400, message):
     override def extraFields = Seq("BucketName" -> bucket)
@@ -185,6 +189,12 @@ object S3Error:
   final case class NoSuchKey(key: String, message: String = "The specified key does not exist.")
       extends S3Error("NoSuchKey", 404, message):
     override def extraFields = Seq("Key" -> key)
+
+  final case class OwnershipControlsNotFoundError(
+    bucket: String,
+    message: String = "The bucket ownership controls were not found")
+      extends S3Error("OwnershipControlsNotFoundError", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
 
   final case class NoSuchPublicAccessBlockConfiguration(
     bucket: String,
