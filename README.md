@@ -111,8 +111,7 @@ aws s3api put-object-acl --endpoint-url http://127.0.0.1:9000 --bucket photos --
 - Only the bucket's owner may set or read ACLs; a public one on a write needs that too, not just a write grant
 - To close: put `private`, or `IgnorePublicAcls=true`, or `BucketOwnerEnforced` (the bucket's ACL must be private).
   Each holds from the next request. `BlockPublicAcls=true` only refuses new public ACLs
-- An object also takes `bucket-owner-full-control`. It is as good as `private`, since the bucket's owner has full
-  control anyway; under `BucketOwnerPreferred` an object written with it shows the bucket's owner as its owner
+- Under `BucketOwnerPreferred` an object written with `bucket-owner-full-control` shows the bucket's owner as its owner
 - `public-read-write`, other canned ACLs, `x-amz-grant-*` and grants to named accounts are `501 NotImplemented`
 - A backend keeps them with `putBucketOwnership`, `putBucketAcl`, `putObjectAcl`, the ACL each write carries, and the
   other calls of `StorageBackend`'s scaladoc
