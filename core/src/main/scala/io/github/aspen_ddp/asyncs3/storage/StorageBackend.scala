@@ -181,7 +181,8 @@ final case class PutObjectRequest(
   * work on a copy of a multipart object as on the source. Its owner is `owner`, its last-modified the time of the
   * copy, and its metadata `metadata` (`x-amz-metadata-directive: REPLACE`) or, with `None` (`COPY`), the source's. Its
   * ACL is `acl`, never the source's, onto itself too. Its tags are `tags` (`x-amz-tagging-directive: REPLACE`) or, with
-  * `None` (`COPY`), the source's as `selectSource` saw them.
+  * `None` (`COPY`), the source's as `selectSource` saw them. The info answered has the tags as copied, even if the copy
+  * was tagged anew since: the core judges them.
   * The source may be in another bucket, or be `key` itself (the core refuses that without new metadata).
   *
   * `selectSource` judges the source (whether its ACL lets the requester read it, whether they may read the tags it has,

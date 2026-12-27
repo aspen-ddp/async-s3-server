@@ -173,6 +173,24 @@ class TaggingOperationsSuite extends ObjectAclTesting:
       assert(refusal(ask(method, key)) == denied, s"$method $key")
     assert(shown(get(world)) == Vector("b" -> "2"))
 
+  test("a right lost once the object was read changes nothing"):
+    /** Takes every grant on `bucket` back once an object's info has been read. */
+    class Revoking(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{headObject as _, *}
+      def headObject(request: HeadObjectRequest) =
+        for
+          info <- inner.headObject(request)
+          _ <- inner.setGrants("bucket", Map.empty)
+        yield info
+      // An export leaves a method that has a default as it is.
+      override def putObjectTags(request: PutObjectTagsRequest) = inner.putObjectTags(request)
+    val world = AclWorld(Revoking(_))
+    assertEmpty(world.request("PUT", "/bucket/private", "tagging", body = document("a" -> "1")), 200)
+    world.grant(Permission.Write)
+    val answer = world.request("PUT", "/bucket/private", "tagging", body = document("b" -> "2"), who = Some(Other))
+    assert(refusal(answer) == (403, Some("AccessDenied")))
+    assert(world.info("bucket", "private").map(_.tags) == Some(ObjectTags.stored(Seq("a" -> "1"))))
+
   test("a policy gives reading tags, to anyone; a missing key is hidden from who may not list it"):
     val world = worldOfK()
     put(world, "a" -> "1")
