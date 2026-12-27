@@ -4,6 +4,8 @@ import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import org.scalatest.funsuite.AnyFunSuite
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, Future}
 
 /** What a read passes and judges; and that a backend that throws, where it should fail its Future, tells no more than
   * one that does not.
@@ -93,3 +95,27 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
     for who <- Seq(Anonymous, Creds.account) do
       assert(read(who, AccountId.hashOf("else").toString).authorize(On) == Denied, who)
       assert(read(who, Creds.account.toString).authorize(On) == Passed, who)
+
+  /** What `read` answers for a backend that says the key is missing. */
+  private def hidden(read: JudgedRead): S3Error =
+    import scala.concurrent.ExecutionContext.Implicits.global
+    intercept[S3Error](Await.result(read.hiding(Future.failed(S3Error.NoSuchKey("k"))), 5.seconds))
+
+  test("an object found under an access taken back says nothing of the next one"):
+    val judged = read(Other.account)
+    judged.authorize(On)
+    judged.found(info(CannedAcl.PublicRead))
+    // The bucket was recreated: the key may be missing from it, which this requester may not learn
+    judged.authorize(On)
+    assert(hidden(judged).isInstanceOf[S3Error.AccessDenied])
+
+  test("a missing key is told only under a held access that may list it"):
+    // Nothing was checked, or the last check refused
+    assert(hidden(read(Creds.account)).isInstanceOf[S3Error.AccessDenied])
+    val refused = read(Other.account)
+    refused.authorize(On)
+    refused.authorize(Off)
+    assert(hidden(refused).isInstanceOf[S3Error.AccessDenied])
+    val owner = read(Creds.account)
+    owner.authorize(On)
+    assert(hidden(owner).isInstanceOf[S3Error.NoSuchKey])

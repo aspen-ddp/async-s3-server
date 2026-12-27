@@ -12,41 +12,20 @@ import scala.concurrent.{Await, Future}
 /** What the suites of objects' ACLs share. */
 trait ObjectAclTesting extends AnyFunSuite with HandlerTesting:
 
-  /** `Creds` owns `bucket`, whose ACLs are on and which is not blocked. It wrote `public`, `accounts` and `private`,
-    * whose ACLs are public-read, authenticated-read and private. `Other` has no grant there, and owns `target`.
-    * Requests go to the backend that `wrap` makes of the real one.
-    */
-  protected class AclWorld(wrap: InMemoryBackend => StorageBackend = identity):
+  /** A backend of its own, and requests to it through `wrap`'s. `block` and `own` set up `bucket`. */
+  protected class BucketWorld(wrap: InMemoryBackend => StorageBackend = identity):
     val backend = InMemoryBackend(clock)
     private val handler = S3Handler(S3Config(), provider, wrap(backend), clock)
 
-    private def await[T](f: Future[T]): T = Await.result(f, 5.seconds)
-
-    await(backend.createBucket(CreateBucketRequest("bucket", Creds.account, ObjectOwnership.ObjectWriter)))
-    await(backend.createBucket(CreateBucketRequest("target", Other.account)))
-    block(PublicAccessBlock())
-    for (key, acl) <- Seq("public" -> "public-read", "accounts" -> "authenticated-read", "private" -> "private") do
-      val (r, body) = request("PUT", s"/bucket/$key", headers = Seq("x-amz-acl" -> acl), body = s"at $key")
-      assert(r.status == 200, String(body, UTF_8))
+    protected def waitFor[T](f: Future[T]): T = Await.result(f, 5.seconds)
 
     def block(value: PublicAccessBlock): Unit =
-      await(backend.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, "bucket", value)))
+      waitFor(backend.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, "bucket", value)))
 
     /** Sets the Object Ownership of `bucket`, or removes it. */
-    def own(ownership: Option[ObjectOwnership]): Unit = await(ownership match
+    def own(ownership: Option[ObjectOwnership]): Unit = waitFor(ownership match
       case Some(o) => backend.putBucketOwnership(PutBucketOwnershipRequest(Authorize.Always, "bucket", o))
       case None => backend.deleteBucketOwnership(DeleteBucketOwnershipRequest(Authorize.Always, "bucket")))
-
-    def setBucketAcl(acl: CannedAcl): Unit =
-      await(backend.putBucketAcl(PutBucketAclRequest(Authorize.Always, "bucket", acl)))
-
-    def grant(permissions: Permission*): Unit =
-      await(backend.setGrants("bucket", Map(Other.account -> permissions.toSet)))
-
-    /** The object's info, `None` if there is none. */
-    def info(bucket: String, key: String): Option[ObjectInfo] =
-      await(backend.headObject(HeadObjectRequest(Authorize.Always, bucket, key)).map(Some(_)).recover:
-        case _: S3Error.NoSuchKey => None)
 
     /** A request signed by `who`, or by nobody. */
     def stream(method: String, path: String, query: String, headers: Seq[(String, String)], body: ByteStream,
@@ -58,6 +37,29 @@ trait ObjectAclTesting extends AnyFunSuite with HandlerTesting:
       body: String = "", who: Option[Credentials] = Some(Creds)): (HttpResponse, Array[Byte]) =
       val bytes = body.getBytes(UTF_8)
       stream(method, path, query, headers :+ ("Content-Length" -> bytes.length.toString), ByteStream(bytes), who)
+
+  /** `Creds` owns `bucket`, whose ACLs are on and which is not blocked. It wrote `public`, `accounts` and `private`,
+    * whose ACLs are public-read, authenticated-read and private. `Other` has no grant there, and owns `target`.
+    * Requests go to the backend that `wrap` makes of the real one.
+    */
+  protected class AclWorld(wrap: InMemoryBackend => StorageBackend = identity) extends BucketWorld(wrap):
+    waitFor(backend.createBucket(CreateBucketRequest("bucket", Creds.account, ObjectOwnership.ObjectWriter)))
+    waitFor(backend.createBucket(CreateBucketRequest("target", Other.account)))
+    block(PublicAccessBlock())
+    for (key, acl) <- Seq("public" -> "public-read", "accounts" -> "authenticated-read", "private" -> "private") do
+      val (r, body) = request("PUT", s"/bucket/$key", headers = Seq("x-amz-acl" -> acl), body = s"at $key")
+      assert(r.status == 200, String(body, UTF_8))
+
+    def setBucketAcl(acl: CannedAcl): Unit =
+      waitFor(backend.putBucketAcl(PutBucketAclRequest(Authorize.Always, "bucket", acl)))
+
+    def grant(permissions: Permission*): Unit =
+      waitFor(backend.setGrants("bucket", Map(Other.account -> permissions.toSet)))
+
+    /** The object's info, `None` if there is none. */
+    def info(bucket: String, key: String): Option[ObjectInfo] =
+      waitFor(backend.headObject(HeadObjectRequest(Authorize.Always, bucket, key)).map(Some(_)).recover:
+        case _: S3Error.NoSuchKey => None)
 
   /** Who may read each key of `bucket` by its ACL alone. */
   protected val ByAcl: Seq[(String, Option[Credentials], Boolean)] = Seq(

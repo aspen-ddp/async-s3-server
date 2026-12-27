@@ -204,8 +204,9 @@ class NettyS3Suite extends AnyFunSuite:
     withHeldCopy(gate): (server, request, parts) =>
       TestClient.using(server.port): c =>
         c.send(request)
-        val (head, text) = readKeptAlive(c)(gate.failure(S3Error.NoSuchKey("src")))
-        assert(text.contains("<Code>NoSuchKey</Code>"), text)
+        // Not NoSuchKey: this backend fails before it checks the source, and a missing key is then not told
+        val (head, text) = readKeptAlive(c)(gate.failure(S3Error.NoSuchBucket("src")))
+        assert(text.contains("<Code>NoSuchBucket</Code>"), text)
         assert(text.contains(s"<RequestId>${head.header("x-amz-request-id").get}</RequestId>"), text)
         assert(parts().isEmpty)
         c.send(signed("GET", "/b", "location"))

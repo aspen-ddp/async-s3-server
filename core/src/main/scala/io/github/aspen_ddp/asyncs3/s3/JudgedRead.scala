@@ -26,6 +26,8 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
       .map(_ => Authorization.reading(requester, access, key))
       .getOrElse(ReadAccess.Refused)
     judged = reading == ReadAccess.Allowed
+    // What was found under an earlier pass says nothing of this one: a source's bucket may have been recreated
+    exists = false
     passed = Option.when(reading != ReadAccess.Refused)(access)
     Either.cond(passed.isDefined, (), S3Error.AccessDenied())
 
@@ -46,13 +48,15 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
     */
   def isJudged: Boolean = judged
 
-  /** `read`, whose `NoSuchKey`, thrown or not, becomes `AccessDenied` for a requester who may not list `key`. */
+  /** `read`, whose `NoSuchKey`, thrown or not, becomes `AccessDenied` unless the object was found, or the access held
+    * lets the requester list `key`.
+    */
   def hiding[T](read: => Future[T])(using ExecutionContext): Future[T] =
     val started =
       try read
       catch case NonFatal(e) => Future.failed(e)
     started.recoverWith:
-      case _: S3Error.NoSuchKey if !exists && passed.exists(!mayList(_)) => Future.failed(S3Error.AccessDenied())
+      case _: S3Error.NoSuchKey if !exists && !passed.exists(mayList) => Future.failed(S3Error.AccessDenied())
 
   private def mayList(access: BucketAccess): Boolean =
     Authorization.allows(requester, S3Action.ListBucket, access, prefix = Some(key))

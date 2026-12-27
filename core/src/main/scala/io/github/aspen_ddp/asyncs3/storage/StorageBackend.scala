@@ -183,7 +183,8 @@ final case class PutObjectRequest(
   * `selectSource` judges the source (whether its ACL lets the requester read it, the `x-amz-copy-source-if-*`
   * conditions and what else depends on the source): it must be called, sees the info of exactly what is then copied,
   * from one snapshot, and its `Left` fails the call. A backend that retries calls it again, on the source as it then
-  * is. `precondition` is on the object replaced, as for
+  * is; and after any later call of `authorizeSource` it must call it again, or the answer is refused. `precondition` is
+  * on the object replaced, as for
   * `PutObjectRequest`, and is judged last: a missing source, then `selectSource`, fail the call before it. A missing
   * source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a call that fails for any of these
   * changes nothing.
@@ -211,7 +212,8 @@ final case class CopyObjectRequest(
   * serves that part: of a multipart object, the part's bytes as `range`; of any other object, part 1 is the whole
   * object (`range = None`). A part past the count → `InvalidPart`; a zero-length part → `InvalidRange` (no
   * `ByteRange` is empty). A backend must call `select` before it fails for anything about the object or serves it:
-  * `authorize` may have passed only because the object's ACL is yet to be judged.
+  * `authorize` may have passed only because the object's ACL is yet to be judged. After any later call of
+  * `authorize` in the same request it must call `select` again, or the answer is refused.
   */
 final case class GetObjectRequest(
   authorize: Authorize,
@@ -222,7 +224,8 @@ final case class GetObjectRequest(
   partNumber: Option[Int] = None)
 
 /** A HeadObject, which answers the object's info. As `authorize` may have passed only because the object's ACL is yet
-  * to be judged, the core judges that info before it shows any of it.
+  * to be judged, the core judges that info before it shows any of it: the info answered must be of the bucket that
+  * `authorize` was last called on.
   */
 final case class HeadObjectRequest(authorize: Authorize, bucket: String, key: String, versionId: Option[String] = None)
 
@@ -322,8 +325,9 @@ final case class UploadPartRequest(
   * It shares nothing with the source, and replaces a part of its number once it is stored whole; a call that fails
   * leaves that part as it was.
   *
-  * `select` is `GetObjectRequest`'s: it sees the info of exactly what is copied, from one snapshot, and decides on the
-  * range (`None`: the whole source), or fails the call. The upload is judged first (`NoSuchUpload`), then the source
+  * `select` is `GetObjectRequest`'s: it must be called, sees the info of exactly what is copied, from one snapshot, and
+  * decides on the range (`None`: the whole source), or fails the call; after any later call of `authorizeSource` it
+  * must be called again, or the answer is refused. The upload is judged first (`NoSuchUpload`), then the source
   * (`NoSuchBucket`, `NoSuchKey`, `select`'s failure, `InvalidRange` for a range not within it). `select`
   * also bounds what is copied to `Multipart.MaxPartSize` (the core's does).
   *

@@ -21,7 +21,9 @@ final case class BucketAccess(
   def aclsEnabled: Boolean = !ownership.contains(ObjectOwnership.BucketOwnerEnforced)
 
 /** The core's check of a request, which a backend calls on the bucket it is about to use ([[StorageBackend]] says
-  * when): `Left` refuses the request. It is pure, and may be called repeatedly.
+  * when): `Left` refuses the request. It is pure, and may be called repeatedly. A read's `Right` may leave the read to
+  * the object's ACL, so it is not yet a pass: the object's info must be shown to `select` (`selectSource` for a copy's
+  * source) again after any later call of the read's `authorize` in the same request, or the answer is refused.
   */
 type Authorize = BucketAccess => Either[S3Error, Unit]
 
