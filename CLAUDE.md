@@ -12,12 +12,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses) |
-| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `AccountId`, `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
+| `core`  | `io.github.aspen_ddp.asyncs3.json`  | Strict JSON reader (`JsonReader`): a name given twice is an error, at most 32 levels deep |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `JudgedRead` (what a missing key is answered), `SmallBody` (a request's small document) |
+| `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `Requester` (an `AccountId`, or `Anonymous`), `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`), `Listing`, `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -50,14 +51,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - `OPTIONS` is a CORS preflight and never routed (below). Methods other than `GET HEAD PUT POST DELETE`, or anything but
   `GET` on `/` → `MethodNotAllowed` (with `Method` and `ResourceType`). Known subresources outside Phase 1
-  (`?versioning`, `?tagging`, `?policy`, ...; `?acl` with a method other than `GET` or `PUT`, `?cors` on a bucket with a
-  method other than `GET`, `PUT` or `DELETE`), POST uploads → `NotImplemented` (501), except `GET` of an object's
+  (`?tagging`, `?lifecycle`, `?website`, ...; one that is served, with a method it is not served for, as `PUT` of
+  `?versioning`), POST uploads → `NotImplemented` (501), except `GET` of an object's
   `?tagging`: `GetObjectTagging`, an empty `TagSet` for an object that exists (AWS CLI 2 asks before a copy in parts; no
   object can have tags). `PUT` with `uploadId` is always `UploadPart`, or `UploadPartCopy` with `x-amz-copy-source`
   (even without `partNumber`); any other `PUT` of an object with `x-amz-copy-source` is `CopyObject`. Other query
   parameters (`x-id`, `response-*`, `versionId`) do not affect routing
 - `GET`, `PUT` and `DELETE` of a bucket's `?cors` are GetBucketCors, PutBucketCors and DeleteBucketCors, routed before
-  the other PUTs and DELETEs, so that none of them creates or deletes the bucket. One subresource is served at a time
+  the other PUTs and DELETEs, so that none of them creates or deletes the bucket. So are those of `?policy`
+  (Get/Put/DeleteBucketPolicy) and `?publicAccessBlock` (Get/Put/DeletePublicAccessBlock), and `GET` of `?policyStatus`
+  (GetBucketPolicyStatus). One subresource is served at a time
 - `PlainRequest.of` (after authentication, before routing) makes the plain form the router, `RequestBody` and the
   operations read: path-style (above) and, for a presigned request, with the query's `x-amz-*` parameters as headers
   (below). `S3Request.http` is that form; `S3Request.received` is the request as sent, whose body must not be read
@@ -70,8 +73,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `NotModified` (`304`, for L6's conditional GET/HEAD) has `ETag` and `Last-Modified` and neither body nor
   `Content-Type`
 - Authentication (`SigV4Authenticator`, before anything else but for `OPTIONS`, on the request as sent): SigV4 in the
-  `Authorization` header or a presigned URL's query (below), service `s3`, the handler's region. Neither →
-  `AccessDenied` (SigV2 query → `InvalidRequest`, saying to sign with SigV4, in boto3
+  `Authorization` header or a presigned URL's query (below), service `s3`, the handler's region. Neither → unsigned,
+  not authenticated (below) (SigV2 query → `InvalidRequest`, saying to sign with SigV4, in boto3
   `Config(signature_version='s3v4')`); `Authorization` together with presigned or SigV2 query parameters →
   `InvalidArgument` ("Only one auth mechanism allowed", `ArgumentName`
   `Authorization`). For the header: another algorithm (SigV2, SigV4a) → `InvalidRequest`; bad components, credential
@@ -140,9 +143,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   For CompleteMultipartUpload (`bodyChecksumHeaders = false`) the `x-amz-checksum-*` header is the object's
   checksum: it and `x-amz-sdk-checksum-algorithm` are not applied to the body (`Content-MD5` and a trailer are)
 - `S3Handler.handle`: an `OPTIONS` goes to `CorsResponses.preflight`; any other request, its response decorated by
-  `CorsResponses.decorate`, is authenticated, then `PlainRequest.of`, route, `RequestBody.prepare`, then
-  `dispatch(request, RequestContext(requestId, accessKeyId, account, contentLength, digests))` (overridable; a
-  synchronous throw counts as a failure). `contentLength` is
+  `CorsResponses.decorate`, is authenticated unless it is unsigned, then `PlainRequest.of`, route,
+  `RequestBody.prepare`, then `dispatch(request, RequestContext(requestId, accessKeyId, requester, contentLength,
+  digests))` (overridable; a synchronous throw counts as a failure). `contentLength` is
   `x-amz-decoded-content-length` for aws-chunked, else `Content-Length`; `digests` completes once the body is read
   to its end, so an operation reads the body fully before committing and takes MD5 and the checksum from there. `S3Error`
   failures are rendered as themselves, and any failed request's body is cancelled (whoever refused it); any other failure is logged to `System.err` and becomes `InternalError`
@@ -150,17 +153,29 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`; SDKs correct clock skew from it)
 - Identity: an `AccountId` (32 bytes, as text 64 lowercase hex digits, S3's canonical user id form) owns every
   bucket, object and upload; its text is what answers show as `ID` and as `DisplayName`. `CredentialProvider.lookup`
-  answers `Credentials(accessKeyId, secretAccessKey, account)`, and `RequestContext` carries the account beside the key.
-  There are no users inside accounts, no policies and no anonymous access
+  answers `Credentials(accessKeyId, secretAccessKey, account)`. `RequestContext.requester` is that account, or
+  `Anonymous`, with no key, for an unsigned request; `RequestContext.account`, for what only an account can do, throws
+  `AccessDenied` for `Anonymous`. There are no users inside accounts
+- Unsigned requests (`SigV4Authenticator.isUnsigned`: no `Authorization` header, not even an empty one, and a query that
+  is neither presigned nor SigV2's). `Authorization.Unsigned` lists the operations they may ask for: GetObject,
+  HeadObject, ListObjects (V1 and V2), HeadBucket and GetBucketLocation, served as a signed request is, if the bucket's
+  policy allows them (below). Every other operation, and a request that does not route, is `AccessDenied` with storage
+  and body untouched: a new operation is refused until it is added there. `response-*` on GetObject and HeadObject →
+  `InvalidRequest`. A private bucket is `AccessDenied`, a missing one `NoSuchBucket`, so bucket names can be probed
+  without a key. A bad or incomplete signature is its error, on a public bucket too. An unsigned request that may be
+  served costs the read of the bucket that checking takes
 - Permissions (`Authorization`): a bucket's `BucketAccess` is its owner and its grants, each an account with `Read`,
   `Write` or both (`Write` does not include `Read`). How grants are made is the backend's business; S3 has no call for
-  it here. The owner may do everything; a grant allows, for the whole bucket (an object's writer gets no rights by it):
+  it here. `BucketAccess` also holds what the bucket's policy gives everyone (below). The owner may do everything; a
+  grant allows, for the whole bucket (an object's writer gets no rights by it):
   - `Read`: GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket; a copy's source
   - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
     DeleteObject, each key of DeleteObjects; a copy's target
   - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning
   - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors (the actions
-    `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`)
+    `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`), Get/Put/DeleteBucketPolicy,
+    GetBucketPolicyStatus, Get/Put/DeletePublicAccessBlock (`s3:GetBucketPublicAccessBlock` and, for Put and Delete
+    alike, `s3:PutBucketPublicAccessBlock`)
   - every account: CreateBucket, ListBuckets (which lists its own buckets only)
   A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
   for everyone. `x-amz-expected-bucket-owner`, and `x-amz-source-expected-bucket-owner` for a copy's source, must be
@@ -173,6 +188,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `s3:GetObject` too; `If-None-Match: *`, and `If-Match: *` on a delete, do not. A delete's size and date, of which
   AWS says nothing, need it as an ETag does. Without it the answer is `AccessDenied`, whatever the condition's outcome.
   In DeleteObjects each `Object` is judged with its own condition
+- A missing key (`JudgedRead`), for GetObject, HeadObject and a copy's source: `NoSuchKey` only to a requester who may
+  list the bucket with that key as the prefix, else `AccessDenied`, as on AWS. An owner and a `Read` grant may; someone
+  who reads by the policy may if the policy lets them list that key. Judged on the access the read itself passed
 - ACLs: there are none, as on an S3 bucket with ACLs disabled. GetBucketAcl and GetObjectAcl answer an
   `AccessControlPolicy` with the owner (an object's is the account that wrote it) and one `FULL_CONTROL` grant to it.
   PutBucketAcl and PutObjectAcl change nothing and succeed only for `x-amz-acl: private` (an object also takes
@@ -199,7 +217,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   that completed is seen by every call that begins later. Their defaults: get checks through `headBucket` and answers
   `None`, the others are `NotImplemented`. The handler also calls `getBucketCors` with `Authorize.Always`, for
   preflights and responses, and only to match: the lookup never shows the rules. A backend bounds its reads: the handler
-  sets no timer. A copy has the source's content, ETag, checksum, parts count and part boundaries,
+  sets no timer. `getBucketPolicy`, `putBucketPolicy` (`BucketPolicy`: the text, kept byte for byte, and the rules the
+  core read in it), `deleteBucketPolicy`, `getPublicAccessBlock`, `putPublicAccessBlock` and `deletePublicAccessBlock`
+  have the like contract and defaults. The access passed to `authorize` holds the policy's rules and the block, both as
+  one read found them. `putBucketPolicy` calls `Authorization.takesPolicy` on the access its write replaces, at every
+  attempt, so that no policy lands in a bucket whose block refuses it by then. `createBucket` gives the bucket no policy
+  and `PublicAccessBlock.All`. A copy has the source's content, ETag, checksum, parts count and part boundaries,
   and `selectSource` sees the info of exactly what is copied. Conditional writes and deletes are part of the contract:
   a `precondition` (`WritePrecondition.check`, judged at commit) or `condition` (`DeleteCondition.check`, judged
   as the object is removed) is honoured, never ignored; PUT and Complete over no object fail `If-Match` with
@@ -407,6 +430,35 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     break one
   - GetBucketCors: `200` with the rules and values in the order given; without rules `404 NoSuchCORSConfiguration`.
     DeleteBucketCors: `204`, also without rules
+- Policies (`PolicyOperations`, `PolicyDocument`), for the bucket's owner alone (`x-amz-expected-bucket-owner` counts):
+  - PutBucketPolicy: checked before the body is read, as PutBucketCors; `204`; it replaces the policy. GetBucketPolicy:
+    `200`, `application/json`, the text exactly as put, else `404 NoSuchBucketPolicy`. DeleteBucketPolicy: `204`, also
+    without one. GetBucketPolicyStatus: `IsPublic` is whether there is a policy, whatever the block says
+  - Only a policy that gives everyone reads is taken, and all it says is enforced. JSON of at most 20480 bytes:
+    `Statement` (one or an array), optional `Version` (`2012-10-17`, `2008-10-17`) and `Id`. A statement: optional
+    `Sid`; `Effect` `Allow`; `Principal` `"*"`, `{"AWS": "*"}` or `{"AWS": ["*"]}`; `Action` of `s3:GetObject`,
+    `s3:ListBucket`, `s3:GetBucketLocation`, in any case; `Resource` of `arn:aws:s3:::bucket` and
+    `arn:aws:s3:::bucket/keys`, this bucket's; and, if `s3:ListBucket` is its only action, a `Condition` `{"StringLike":
+    {"s3:prefix": patterns}}`. Keys and patterns are literal, with at most one `*`, at the end
+  - `s3:GetObject` applies to resources with keys, the others to the bucket. A resource no action applies to gives
+    nothing
+  - `400 MalformedPolicy`: not JSON, a name twice, too large, an unknown or missing element, a wrong type, another
+    bucket's resource, an action without a resource it applies to, `NotPrincipal` with `Allow`. `501 NotImplemented`,
+    naming it: valid on AWS but not served (`Deny`, other principals, actions, wildcards or conditions, `NotAction`,
+    `NotResource`, `${`). The shape of every statement is judged first. A refused policy changes nothing
+  - What the rules give everyone, unsigned or not, besides grants: `s3:GetObject`: GetObject, HeadObject and a copy's
+    source, for matching keys; `s3:ListBucket`: ListObjects and V2, and HeadBucket, but with a condition only listings
+    whose `prefix` is sent and matches; `s3:GetBucketLocation`: GetBucketLocation
+  - MinIO's `mc anonymous set download` works on a bucket, but not on a prefix: for that it sends `StringEquals` on
+    `s3:prefix`, which is `NotImplemented`
+- Public access block (`PublicAccessBlockOperations`, `PublicAccessBlockDocument`), for the owner alone. CreateBucket
+  turns all four settings on:
+  - PutPublicAccessBlock: `200`; it replaces all four, one left out being false; at most 64 KiB; anything unknown, given
+    twice, or neither `true` nor `false` → `MalformedXML`. DeletePublicAccessBlock: `204`, nothing is blocked then.
+    GetPublicAccessBlock: `200`, or after a delete `404 NoSuchPublicAccessBlockConfiguration`
+  - `BlockPublicPolicy`: PutBucketPolicy is `403 AccessDenied`, naming it; a policy already there stays in force.
+    `RestrictPublicBuckets`: the policy gives nothing while it is on; grants still hold. `BlockPublicAcls` and
+    `IgnorePublicAcls` are kept and answered, without effect: a public ACL is refused anyway
 - Matching (`CorsMatching`): the first rule, in order, that allows the origin (equal, case and all, or a pattern whose
   one `*` stands for any characters, none included, prefix and suffix not overlapping), the method, and, on a preflight,
   every name of `Access-Control-Request-Headers` (every such header, split at commas, trimmed, empty skipped), in any
@@ -484,7 +536,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Areas, each calling only its own and earlier areas' operations: buckets (create/head/delete/list bucket); objects
   (put/get/head/delete object, deleteObjects, no listing); listing (listObjects); multipart (everything, including
   `partNumber` reads); copy (`copyObject`, over all of them); part copy (`uploadPartCopy`); access (each operation's
-  check, over all of them); CORS (the three calls, their check, the rules' life with their bucket)
+  check, over all of them); CORS (the three calls, their check, the rules' life with their bucket); public access (a
+  policy's and a block's life with their bucket, the check of each call, what everyone may then do, and a policy put
+  that races the block; over all but CORS)
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -520,7 +574,9 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
 - The boto3 smoke also GETs and PUTs through presigned URLs fetched with `urllib`, path-style and, on
   `bucket.localhost`, virtual-hosted: `boto3.sh` starts the server with `--base-domain localhost`, and an external
   `S3_ENDPOINT` must be configured with it too. It also sets CORS rules and, through presigned URLs, sends the
-  preflights and requests of an allowed origin and another
+  preflights and requests of an allowed origin and another; and it opens the bucket with a policy, reads it without a
+  key and closes it with the block. The `mc` script does so with `mc anonymous`, lifting the block with `curl
+  --aws-sigv4`, as `mc` cannot; for a prefix it puts a policy of its own, and checks that `mc`'s is still refused
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too
@@ -535,13 +591,15 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
   `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
-  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only
+  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only. It also lifts the public access block of each bucket
+  that `get_new_bucket` makes: Ceph's buckets start unblocked, and its policy tests rely on that. The default, blocked,
+  is the conformance suite's to check
 - The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its account's id, which `run.sh` asks
   the server for (`ListBuckets`' `Owner`), so it works against any server;
   `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
 - There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes,
-  CopyObject, and what later work made pass), checked as one (`report.py --pass-list`, repeated; `--update` adds new
-  passes to the last); `S3TESTS_PASS_LIST`
+  CopyObject, and what later work made pass, CORS and policies among it), checked as one (`report.py --pass-list`,
+  repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
   replaces both
 - A pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

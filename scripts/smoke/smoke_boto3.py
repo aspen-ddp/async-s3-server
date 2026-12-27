@@ -1,5 +1,6 @@
 """boto3 smoke test against the standalone server. Reads S3_ENDPOINT, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY."""
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -172,6 +173,46 @@ def cors(s3):
     s3.delete_object(**target)
 
 
+def public_reads(s3):
+    """BUCKET's objects opened to everyone by a policy, read without a key, and closed again by the block."""
+    target = {"Bucket": BUCKET, "Key": "public"}
+    url = f"{os.environ['S3_ENDPOINT']}/{BUCKET}/public"
+    policy = json.dumps({"Version": "2012-10-17", "Statement": [{
+        "Effect": "Allow", "Principal": "*", "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::{BUCKET}/*"}]})
+
+    def denied(what, *request):
+        status, body = fetch(*request)
+        check(status == 403 and b"<Code>AccessDenied</Code>" in body, f"{what}: {status} {body!r}")
+
+    s3.put_object(**target, Body=b"for everyone")
+    denied("unsigned GET without a policy", url)
+    try:
+        s3.put_bucket_policy(Bucket=BUCKET, Policy=policy)
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        check(code == "AccessDenied", f"public policy while blocked: {code}")
+    else:
+        check(False, "public policy while blocked: not refused")
+
+    s3.delete_public_access_block(Bucket=BUCKET)
+    s3.put_bucket_policy(Bucket=BUCKET, Policy=policy)
+    got = s3.get_bucket_policy(Bucket=BUCKET)["Policy"]
+    check(got == policy, f"policy {got}")
+    check(s3.get_bucket_policy_status(Bucket=BUCKET)["PolicyStatus"]["IsPublic"], "the policy is not public")
+    status, body = fetch(url)
+    check((status, body) == (200, b"for everyone"), f"unsigned GET: {status} {body!r}")
+    # The policy lets nobody list, so a missing key is not told.
+    denied("unsigned GET of a missing key", url + "-missing")
+    denied("unsigned PUT", url, "PUT", b"from anyone")
+
+    everything = {name: True for name in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy",
+                                          "RestrictPublicBuckets")}
+    s3.put_public_access_block(Bucket=BUCKET, PublicAccessBlockConfiguration=everything)
+    denied("unsigned GET once blocked again", url)
+    s3.delete_bucket_policy(Bucket=BUCKET)
+    s3.delete_object(**target)
+
+
 def main():
     s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1")
     s3.create_bucket(Bucket=BUCKET)
@@ -239,6 +280,7 @@ def main():
 
     presigned_both_ways()
     cors(s3)
+    public_reads(s3)
 
     everything = keys + ["small"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})
