@@ -18,7 +18,7 @@ owner has access to it; the storage backend may hold grants of read, write or bo
   copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging, DeleteObjectTagging, the
   deletes and writing a copy's target. It does not include read. Either allows ListMultipartUploads, GetBucketLocation
   and GetBucketVersioning
-- DeleteBucket, the ACL calls, the [CORS](#cors) calls and those on a bucket's
+- DeleteBucket, the ACL calls, the [CORS](#cors) and [lifecycle](#lifecycle-rules) calls and those on a bucket's
   [policy, public access block and Object Ownership](#public-reads) are the owner's alone. Every account may create
   buckets, and lists its own
 - Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for every account.
@@ -221,8 +221,9 @@ those of the areas before it: `BucketConformance`, `ObjectConformance`, `Listing
 `MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`,
 `AccessConformance`, `CorsConformance` (for a backend that keeps CORS rules), `PublicAccessConformance` (for one that
 keeps policies and public access blocks), `AclConformance` (for one that keeps Object Ownership and ACLs),
-`TagConformance` (for one that keeps tags), then `AttributesConformance` (for one that lists parts).
-`StorageBackendConformance` has them all.
+`TagConformance` (for one that keeps tags), `AttributesConformance` (for one that lists parts), then
+`LifecycleConformance` (for one that keeps lifecycle rules; override `runLifecycle` to do a run as of a given time, else
+the tests of what a run deletes are cancelled). `StorageBackendConformance` has them all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -316,6 +317,42 @@ it, and `ETag` exposed, for the page to read each part's.
 - A backend keeps the rules with `getBucketCors`, `putBucketCors` and `deleteBucketCors`. Without them a bucket has
   none, and PutBucketCors and DeleteBucketCors are `NotImplemented`
 
+## Lifecycle rules
+
+A bucket's rules say which objects expire and which unfinished multipart uploads are given up.
+PutBucketLifecycleConfiguration, GetBucketLifecycleConfiguration and DeleteBucketLifecycle are the bucket owner's alone.
+To expire logs after 30 days, and abort uploads left unfinished for 7, in `lifecycle.json`:
+
+```json
+{
+  "Rules": [
+    {"ID": "logs", "Filter": {"Prefix": "logs/"}, "Status": "Enabled", "Expiration": {"Days": 30}},
+    {"ID": "uploads", "Filter": {}, "Status": "Enabled",
+     "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}
+  ]
+}
+```
+
+```
+aws s3api put-bucket-lifecycle-configuration --endpoint-url http://127.0.0.1:9000 --bucket photos \
+  --lifecycle-configuration file://lifecycle.json
+```
+
+- PUT replaces all rules: at most 1,000, in at most 512 KiB. A rule without an `ID` gets a random one
+- An object expires by `Days` since it was last written, rounded up to the next midnight UTC, or on a `Date`, which is
+  midnight UTC. A filter takes a prefix, tags and sizes (`ObjectSizeGreaterThan`, `ObjectSizeLessThan`), several of
+  them inside `And`; an empty one means every object
+- `AbortIncompleteMultipartUpload` goes by the upload's key and age, so it takes no tag or size
+- GET, HEAD, PutObject, CopyObject and CompleteMultipartUpload answer `x-amz-expiration` if a rule would expire the
+  object: `expiry-date="Fri, 23 Dec 2012 00:00:00 GMT", rule-id="logs"`, the id URL-encoded
+- `ExpiredObjectDeleteMarker` and `NoncurrentVersionExpiration` are kept and shown, and do nothing without versioning
+- Refused: `Transition` and `NoncurrentVersionTransition` (`501 NotImplemented`: there is one storage class); a `Filter`
+  with several elements outside `And`, an element that is not known and an XML attribute (`MalformedXML`), so that no
+  rule matches more than its writer meant. `x-amz-abort-date` and `x-amz-abort-rule-id` are not sent
+- The backend carries the rules out, in the background, with `getBucketLifecycle`, `putBucketLifecycle` and
+  `deleteBucketLifecycle`, judging with `LifecycleConfiguration`. Without them a bucket has none, and PUT and DELETE are
+  `NotImplemented`
+
 ## Running against real clients
 
 The `netty` module includes a standalone server over the in-memory backend, for trying clients against. Its data
@@ -326,22 +363,24 @@ sbt "netty/runMain io.github.aspen_ddp.asyncs3.netty.StandaloneServer --port 900
 ```
 
 It prints `listening on 127.0.0.1:9000` once ready. `--key ACCESS:SECRET` may be repeated; `--host` and `--region`
-(default `us-east-1`) and `--base-domain D` are optional. Each key has an account of its own, whose id is the SHA-256
-of the access key id in hex. Requests are signed with SigV4.
+(default `us-east-1`), `--base-domain D` and `--lifecycle-day SECONDS` are optional. It runs lifecycle rules 96 times a
+day, at most once a second; `--lifecycle-day`, for tests, shortens the day those runs go by (the `x-amz-expiration`
+header still counts days of 24 hours). Each key has an account of its own, whose id is the SHA-256 of the access key id
+in hex. Requests are signed with SigV4.
 
 Smoke scripts start the server on a free port, run a client through bucket, object, multipart and listing operations,
 and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its client is not
 installed. The AWS CLI script falls back to `uvx --from awscli aws` (AWS CLI 1, with which it does not check that a
 copy in parts carries tags over), and the boto3 one runs in a `uv` environment and
-also tries tags, attributes, presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs
-`localhost` as a base domain for it), CORS rules with the preflights and requests of an allowed and another origin, and
-public reads by policy and by ACL. `mc` is the MinIO Client (its last open-source release, from github.com/minio/mc);
-its script also makes a bucket public and private again, and needs `curl`. The s3fs and mountpoint-s3 scripts mount a
-bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and delete files. The s3fs one
-also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses these). The registry one runs
-a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage driver on the server, pushes and pulls
-an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it needs `uv` to make and remove
-its bucket.
+also tries tags, attributes, lifecycle rules, presigned URLs, path-style and virtual-hosted (a server given as
+`S3_ENDPOINT` needs `localhost` as a base domain for it), CORS rules with the preflights and requests of an allowed and
+another origin, and public reads by policy and by ACL. `mc` is the MinIO Client (its last open-source release, from
+github.com/minio/mc); its script also makes a bucket public and private again, and needs `curl`. The s3fs and
+mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
+delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
+these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage driver on
+the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it
+needs `uv` to make and remove its bucket.
 
 ```
 scripts/smoke/aws-cli.sh
@@ -356,10 +395,11 @@ scripts/smoke/registry.sh
 
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from
 [ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
-(or `S3TESTS_DIR`). It asks the server for the account id of each of its keys, then writes
-`target/s3-tests/junit.xml` and compares it with `scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt`
-(conditional writes and deletes, CopyObject and what followed them), as one list: it fails only if a listed test did
-not pass, and names the tests that pass but are not listed yet. To add them to the Phase 2 list, run
+(or `S3TESTS_DIR`). A day of a lifecycle rule lasts `S3TESTS_LC_DAY` seconds in the run (default 10). It asks the server
+for the account id of each of its keys, then writes `target/s3-tests/junit.xml` and compares it with
+`scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes, CopyObject and what
+followed them), as one list: it fails only if a listed test did not pass, and names the tests that pass but are not
+listed yet. To add them to the Phase 2 list, run
 
 ```
 python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml \
@@ -372,7 +412,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-27, 379 of 998 tests pass (38.0%). Most failures are features outside Phase 1 (versioning, public writes
+As of 2026-12-27, 402 of 998 tests pass (40.3%). Most failures are features outside Phase 1 (versioning, public writes
 and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

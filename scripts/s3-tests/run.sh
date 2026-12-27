@@ -11,7 +11,9 @@
 # are known gaps of that server ("node-id  # reason" per line); see report.py --exceptions.
 #
 # Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (one list, in place of both
-# scripts/s3-tests/phase1-pass-list.txt and phase2-pass-list.txt). Needs uv; the first run builds a venv in
+# scripts/s3-tests/phase1-pass-list.txt and phase2-pass-list.txt), S3TESTS_LC_DAY (default 10: how many seconds a day
+# of a lifecycle rule lasts, given to the standalone server and to the tests; a server at S3_ENDPOINT must have been
+# started with that day). Needs uv; the first run builds a venv in
 # target/s3-tests-venv.
 # Output: target/s3-tests/{junit.xml,pytest.log,s3tests.conf}. The ceph checkout is left untouched.
 set -euo pipefail
@@ -32,6 +34,7 @@ S3TESTS_DIR=$(cd "$S3TESTS_DIR" && pwd)
 out="$REPO_ROOT/target/s3-tests"
 venv="$REPO_ROOT/target/s3-tests-venv"
 mkdir -p "$out"
+lc_day=${S3TESTS_LC_DAY:-10}
 
 wanted=$(sha256sum "$S3TESTS_DIR/requirements.txt" | cut -d' ' -f1)
 if [[ "$(cat "$venv/.requirements.sha256" 2>/dev/null)" != "$wanted" ]]; then
@@ -42,8 +45,8 @@ if [[ "$(cat "$venv/.requirements.sha256" 2>/dev/null)" != "$wanted" ]]; then
   echo "$wanted" > "$venv/.requirements.sha256"
 fi
 
-standalone_start --key "$S3TESTS_MAIN_KEY:$S3TESTS_MAIN_SECRET" --key "$S3TESTS_ALT_KEY:$S3TESTS_ALT_SECRET" \
-  --key "$S3TESTS_TENANT_KEY:$S3TESTS_TENANT_SECRET"
+standalone_start --lifecycle-day "$lc_day" --key "$S3TESTS_MAIN_KEY:$S3TESTS_MAIN_SECRET" \
+  --key "$S3TESTS_ALT_KEY:$S3TESTS_ALT_SECRET" --key "$S3TESTS_TENANT_KEY:$S3TESTS_TENANT_SECRET"
 host=${S3_ENDPOINT#*://}
 host=${host%:*}
 
@@ -85,6 +88,7 @@ display_name = $main_id
 user_id = $main_id
 email = tester@ceph.com
 api_name = us-east-1
+lc_debug_interval = $lc_day
 access_key = $S3TESTS_MAIN_KEY
 secret_key = $S3TESTS_MAIN_SECRET
 
@@ -128,7 +132,8 @@ CONF
 echo "run.sh: running s3-tests against $S3_ENDPOINT (log: $out/pytest.log)"
 rm -f "$out/junit.xml"
 status=0
-(cd "$S3TESTS_DIR" && PYTHONDONTWRITEBYTECODE=1 S3TEST_CONF="$out/s3tests.conf" \
+# TZ: a lifecycle header test compares the expiry date, which is in GMT, with its own local time
+(cd "$S3TESTS_DIR" && TZ=UTC PYTHONDONTWRITEBYTECODE=1 S3TEST_CONF="$out/s3tests.conf" \
   PYTHONPATH="$REPO_ROOT/scripts/s3-tests" \
   "$venv/bin/pytest" -p no:cacheprovider -p cleanup_shim --timeout=120 -q -rN \
     --junitxml="$out/junit.xml" \

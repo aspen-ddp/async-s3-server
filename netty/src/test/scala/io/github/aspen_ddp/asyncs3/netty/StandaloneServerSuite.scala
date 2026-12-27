@@ -6,7 +6,9 @@ import java.io.{ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
+import scala.annotation.tailrec
 import scala.concurrent.ExecutionContext
+import scala.concurrent.duration.*
 
 class StandaloneServerSuite extends AnyFunSuite:
 
@@ -69,12 +71,22 @@ class StandaloneServerSuite extends AnyFunSuite:
     refused(Seq("--key", "a:b", "--base-domain", "http://a"), "--base-domain")
     refused(Seq("--key", "a:b", "--base-domain"), "--base-domain needs a value")
 
+  test("--lifecycle-day takes whole seconds, a day without it"):
+    assert(parseArgs(Seq("--key", "a:b")).map(_.lifecycleDay) == Right(1.day))
+    assert(parseArgs(Seq("--key", "a:b", "--lifecycle-day", "10")).map(_.lifecycleDay) == Right(10.seconds))
+
+  test("a --lifecycle-day that is not a whole number of at least 1 is refused"):
+    refused(Seq("--key", "a:b", "--lifecycle-day", "0"), "--lifecycle-day")
+    refused(Seq("--key", "a:b", "--lifecycle-day", "x"), "--lifecycle-day")
+    refused(Seq("--key", "a:b", "--lifecycle-day"), "--lifecycle-day needs a value")
+
   private def signed(method: String, path: String, creds: Credentials, body: String = "",
-                     host: String = "x"): String =
+                     host: String = "x", query: String = ""): String =
     val headers = if method == "PUT" then Seq("Content-Length" -> body.length.toString) else Nil
-    val r = TestSigner.sign(HttpRequest(method, path, "", Headers(("Host" -> host) +: headers*), ByteStream.empty),
+    val r = TestSigner.sign(HttpRequest(method, path, query, Headers(("Host" -> host) +: headers*), ByteStream.empty),
       creds, "us-east-1", Instant.now())
-    r.headers.entries.map((n, v) => s"$n: $v\r\n").mkString(s"$method $path HTTP/1.1\r\n", "", "\r\n") + body
+    val target = if query.isEmpty then path else s"$path?$query"
+    r.headers.entries.map((n, v) => s"$n: $v\r\n").mkString(s"$method $target HTTP/1.1\r\n", "", "\r\n") + body
 
   test("launch serves S3 with the given key and prints the bound port"):
     val out = ByteArrayOutputStream()
@@ -118,6 +130,34 @@ class StandaloneServerSuite extends AnyFunSuite:
         c.send(signed("GET", "/bkt1", creds))
         val listed = c.readResponse()
         assert(listed.status == 200, listed.bodyString)
+    finally server.close()
+
+  test("a launched server runs the lifecycle rules, its day as long as --lifecycle-day says"):
+    val out = ByteArrayOutputStream()
+    val args = Seq("--port", "0", "--key", "AK:SK", "--lifecycle-day", "1")
+    val server = StandaloneServer.launch(args, PrintStream(out, true, UTF_8)) match
+      case Right(s) => s
+      case Left(e) => fail(e)
+    try
+      val creds = key("AK", "SK")
+      val rules = "<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter/>" +
+        "<Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
+      TestClient.using(server.port): c =>
+        def status(request: String): Int =
+          c.send(request)
+          c.readResponse().status
+        assert(status(signed("PUT", "/bkt", creds)) == 200)
+        assert(status(signed("PUT", "/bkt", creds, rules, query = "lifecycle")) == 200)
+        assert(status(signed("PUT", "/bkt/k", creds, "hello")) == 200)
+        val deadline = 10.seconds.fromNow
+        @tailrec
+        def awaitGone(): Unit =
+          val found = status(signed("GET", "/bkt/k", creds))
+          if found != 404 then
+            assert(found == 200 && deadline.hasTimeLeft(), s"status $found")
+            Thread.sleep(100)
+            awaitGone()
+        awaitGone()
     finally server.close()
 
   test("launch with bad arguments prints nothing and starts nothing"):

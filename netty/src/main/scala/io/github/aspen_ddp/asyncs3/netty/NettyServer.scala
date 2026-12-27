@@ -93,6 +93,13 @@ final class NettyServer private (channel: Channel, groups: Seq[EventLoopGroup]):
   /** The port the listener is bound to. */
   def port: Int = channel.localAddress().asInstanceOf[InetSocketAddress].getPort
 
+  /** Runs `task` on the given `ExecutionContext` every `period`, the first time one `period` from now, until the
+    * server is closed.
+    */
+  private[netty] def repeat(period: FiniteDuration)(task: => Unit)(using ec: ExecutionContext): Unit =
+    val due: Runnable = () => ec.execute(() => task)
+    channel.eventLoop().scheduleAtFixedRate(due, period.toNanos, period.toNanos, TimeUnit.NANOSECONDS)
+
   /** Closes the listener and shuts down the event loops, closing every connection. */
   def close(): Unit =
     channel.close().syncUninterruptibly()

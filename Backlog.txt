@@ -14,6 +14,8 @@ Open
   do not log `ServiceUnavailable`
 - `bucketOf` (called `bucketName` in places), the match that takes the bucket's name from a request, is copied in eight
   files of `s3`. Possible fix: one method of `S3Request`
+- `x-amz-abort-date` and `x-amz-abort-rule-id`, which S3 answers on CreateMultipartUpload and ListParts when a lifecycle
+  rule would abort the upload, are not sent
 
 Decided, kept as they are
 - Re-creating your own bucket in us-east-1 answers 200 and changes nothing, whatever ACL or ownership the request asks
@@ -51,6 +53,8 @@ Decided, kept as they are
   answer is 404 (test_head_object_404_with_policy_prefix passes so)
 - A request with an `Origin` that no CORS rule matches is served without CORS headers, as AWS does; rgw refuses it with
   403 (test_cors_origin_response, test_cors_presigned_url_non_preflight)
+- A lifecycle `Filter` with several elements outside `And` is refused (`MalformedXML`), as AWS documents it as wrong:
+  applying one of them would delete more than was meant. So test_lifecycle_expiration_tags1 and tags2 fail
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:

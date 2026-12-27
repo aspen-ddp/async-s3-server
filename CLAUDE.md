@@ -11,14 +11,14 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | Module  | Package                             | Purpose                                                            |
 |---------|-------------------------------------|--------------------------------------------------------------------|
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
-| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
+| `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget; attribute values dropped but `xsi:type`, `XmlElement.hasAttributes` says whether there were any) |
 | `core`  | `io.github.aspen_ddp.asyncs3.json`  | Strict JSON reader (`JsonReader`): a name given twice is an error, at most 32 levels deep |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `LifecycleOperations` (the three calls), `LifecycleDocument` (their XML), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `Requester` (an `AccountId`, or `Anonymous`), `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`), `Listing`, `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`, `LifecycleConfiguration` and its rules, which judges what expires and what is aborted), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance`, `LifecycleConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -51,14 +51,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - `OPTIONS` is a CORS preflight and never routed (below). Methods other than `GET HEAD PUT POST DELETE`, or anything but
   `GET` on `/` → `MethodNotAllowed` (with `Method` and `ResourceType`). Known subresources outside Phase 1
-  (a bucket's `?tagging`, `?lifecycle`, `?website`, ...; one that is served, with a method it is not served for, as
+  (a bucket's `?tagging`, `?website`, `?logging`, ...; one that is served, with a method it is not served for, as
   `PUT` of `?versioning`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`, or
   `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an object with
   `x-amz-copy-source` is `CopyObject`. Other query parameters (`x-id`, `response-*`, `versionId`) do not affect routing
 - `GET`, `PUT` and `DELETE` of a bucket's `?cors` are GetBucketCors, PutBucketCors and DeleteBucketCors, routed before
   the other PUTs and DELETEs, so that none of them creates or deletes the bucket. So are those of `?policy`
   (Get/Put/DeleteBucketPolicy) and `?publicAccessBlock` (Get/Put/DeletePublicAccessBlock), and `GET` of `?policyStatus`
-  (GetBucketPolicyStatus). One subresource is served at a time, of a bucket or an object
+  (GetBucketPolicyStatus), and of `?lifecycle` (Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle). One
+  subresource is served at a time, of a bucket or an object
 - Of an object, `GET` and `PUT` of `?acl` are Get/PutObjectAcl; `GET`, `PUT` and `DELETE` of `?tagging`
   Get/Put/DeleteObjectTagging; `GET` of `?attributes` GetObjectAttributes. They are routed before the other methods, so
   that no such request writes or deletes the object; every other method on them is `NotImplemented`, as are two of them
@@ -507,6 +508,31 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     break one
   - GetBucketCors: `200` with the rules and values in the order given; without rules `404 NoSuchCORSConfiguration`.
     DeleteBucketCors: `204`, also without rules
+- Lifecycle calls (`LifecycleOperations`, `LifecycleDocument`), for the bucket's owner alone
+  (`x-amz-expected-bucket-owner` counts; `s3:GetLifecycleConfiguration`, and `s3:PutLifecycleConfiguration` for PUT and
+  DELETE):
+  - PUT: checked before the body is read, as PutBucketCors. `200`, empty; it replaces all rules; a rule without an `ID`
+    (or with an empty one) gets 32 random hex characters. GET: `200`, the rules in the order given, a prefix where it
+    was given (in `Filter` or, the old form, the rule); without rules `404 NoSuchLifecycleConfiguration`. DELETE: `204`,
+    also without rules
+  - `MalformedXML`: over 512 KiB, not XML, another root, no rule, an unknown element, one given twice, an attribute on
+    any element (namespace declarations and `xsi:schemaLocation` and `xsi:noNamespaceSchemaLocation` excepted), a
+    `Status` other than exactly `Enabled` or `Disabled`, neither or both of `Filter` and `Prefix`, no action, a `Filter`
+    with more than one element outside `And` or an `And` without any, an `Expiration` without exactly one of `Days`,
+    `Date` and `ExpiredObjectDeleteMarker`, a value that does not parse. Then over 1,000 rules → `InvalidRequest`. Then
+    rule by rule: `NotImplemented` for `Transition` or `NoncurrentVersionTransition`; `InvalidRequest` for the same tag
+    key twice, a `GreaterThan` size not below the `LessThan` size, a tag or size with
+    `AbortIncompleteMultipartUpload`, a tag with `ExpiredObjectDeleteMarker`, a character XML 1.0 forbids;
+    `InvalidArgument` for an `ID` over 255 characters, days below 1, a `Date` that is not midnight UTC. Then an `ID`
+    used twice → `InvalidArgument`
+  - `ExpiredObjectDeleteMarker` and `NoncurrentVersionExpiration` are kept and shown, and do nothing.
+    `x-amz-transition-default-minimum-object-size` is ignored
+  - `x-amz-expiration` (`expiry-date="<HTTP date>", rule-id="<URL-encoded id>"`) on successful GET (ranges too), HEAD,
+    PUT, CopyObject and CompleteMultipartUpload, from `ObjectInfo.expiration`; a date past the year 9999 is left out.
+    `x-amz-abort-date` and `x-amz-abort-rule-id` are not sent
+  - The library judges (`LifecycleConfiguration`), the backend carries out: by the earliest of the matching enabled
+    rules, `Days` after the last write rounded up to midnight UTC, exactly midnight too. A rule with a tag or size
+    condition aborts no upload
 - Policies (`PolicyOperations`, `PolicyDocument`), for the bucket's owner alone (`x-amz-expected-bucket-owner` counts):
   - PutBucketPolicy: checked before the body is read, as PutBucketCors; `204`; it replaces the policy. GetBucketPolicy:
     `200`, `application/json`, the text exactly as put, else `404 NoSuchBucketPolicy`. DeleteBucketPolicy: `204`, also
@@ -624,7 +650,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   policy's and a block's life with their bucket, the check of each call, what everyone may then do, and a policy put
   that races the block; over all but CORS); ACLs (ownership and both kinds of ACL, what they give and when it ends;
   over all but CORS and the policy); tags (set by each kind of write, copied, changed; over multipart); attributes
-  (`listObjectParts`; over multipart)
+  (`listObjectParts`; over multipart); lifecycle (the three calls, what a run deletes and aborts, the expiration that
+  writes and reads answer; over multipart). A run is asked for through `runLifecycle(bucket, now)`, so no test waits
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -656,13 +683,17 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   printed, when the script fails): scripts that source it must not set their own EXIT trap, and register their own
   cleanup (an unmount) with `standalone_on_exit`, run first, last registered first
 - `StandaloneServer` gives each `--key` an account of its own, whose id is the SHA-256 of the access key id in hex;
-  `--base-domain D` (repeatable) sets `S3Config.baseDomains`
+  `--base-domain D` (repeatable) sets `S3Config.baseDomains`; `--lifecycle-day SECONDS` (at least 1, default 86400) is
+  the day its lifecycle runs go by, one every 96th of it but at least a second apart (the header keeps days of 24 hours)
+- `run.sh` starts it with `--lifecycle-day $S3TESTS_LC_DAY` (default 10), writes that as `lc_debug_interval`, and runs
+  pytest with `TZ=UTC`, as one header test compares with local time
 - The boto3 smoke also GETs and PUTs through presigned URLs fetched with `urllib`, path-style and, on
   `bucket.localhost`, virtual-hosted: `boto3.sh` starts the server with `--base-domain localhost`, and an external
   `S3_ENDPOINT` must be configured with it too. It also sets CORS rules and, through presigned URLs, sends the
-  preflights and requests of an allowed origin and another; and it opens the bucket with a policy, reads it without a
-  key and closes it with the block. The `mc` script does so with `mc anonymous`, lifting the block with `curl
-  --aws-sigv4`, as `mc` cannot, for a prefix and then for the bucket
+  preflights and requests of an allowed origin and another; it sets a lifecycle rule and reads the expiration of PUT and
+  HEAD; and it opens the bucket with a policy, reads it without a key and closes it with the block. The `mc` script does
+  so with `mc anonymous`, lifting the block with `curl --aws-sigv4`, as `mc` cannot, for a prefix and then for the
+  bucket
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too

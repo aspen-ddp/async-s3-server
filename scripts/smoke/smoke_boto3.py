@@ -274,6 +274,35 @@ def tagging(s3):
     check(attributes.get("ObjectParts", {}).get("TotalPartsCount") == 3, f"attributes {attributes}")
 
 
+def lifecycle(s3):
+    """A rule for BUCKET: kept, shown in the expiration that PUT and HEAD answer, and deleted."""
+    target = {"Bucket": BUCKET, "Key": "expiring/k"}
+    rules = [{"ID": "a week", "Filter": {"Prefix": "expiring/"}, "Status": "Enabled", "Expiration": {"Days": 7},
+              "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]
+
+    def rules_missing():
+        code = error_of(s3.get_bucket_lifecycle_configuration, Bucket=BUCKET)
+        check(code == "NoSuchLifecycleConfiguration", f"GetBucketLifecycleConfiguration without rules: {code}")
+
+    rules_missing()
+    s3.put_bucket_lifecycle_configuration(Bucket=BUCKET, LifecycleConfiguration={"Rules": rules})
+    got = s3.get_bucket_lifecycle_configuration(Bucket=BUCKET)["Rules"]
+    check(got == rules, f"lifecycle rules {got}")
+
+    put = s3.put_object(**target, Body=b"for a week")
+    head = s3.head_object(**target)
+    expiration = put.get("Expiration", "")
+    check(expiration.startswith('expiry-date="') and expiration.endswith('GMT", rule-id="a%20week"'),
+          f"Expiration of the PUT: {expiration!r}")
+    check(head.get("Expiration") == expiration, f"Expiration of HEAD: {head.get('Expiration')!r}")
+
+    s3.delete_bucket_lifecycle(Bucket=BUCKET)
+    rules_missing()
+    head = s3.head_object(**target)
+    check("Expiration" not in head, f"Expiration without rules: {head.get('Expiration')!r}")
+    s3.delete_object(**target)
+
+
 def main():
     s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1")
     s3.create_bucket(Bucket=BUCKET)
@@ -342,6 +371,7 @@ def main():
 
     presigned_both_ways()
     cors(s3)
+    lifecycle(s3)
     public_reads(s3)
     public_acls(s3)
 
