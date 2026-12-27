@@ -41,22 +41,12 @@ grep -q "BlockPublicPolicy" "$work/refused" || fail "refused for another reason:
 gets file1 403
 curl -sS --fail -X DELETE --aws-sigv4 "aws:amz:us-east-1:s3" --user "$SMOKE_ACCESS_KEY:$SMOKE_SECRET_KEY" \
   "$S3_ENDPOINT/smoke-mc?publicAccessBlock"
-# For a prefix, mc asks to list it with a StringEquals condition, which the server does not take (NotImplemented): the
-# prefix is opened by a policy of our own instead
-if mc anonymous set download smoke/smoke-mc/sub > "$work/refused" 2>&1; then
-  fail "mc's policy for a prefix is taken now: use it here, in place of set-json"
-fi
-grep -q "the condition StringEquals" "$work/refused" || fail "refused for another reason: $(cat "$work/refused")"
-gets sub/nested 403
-cat > "$work/sub.json" <<'JSON'
-{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": ["*"]}, "Action": ["s3:GetObject"],
-  "Resource": ["arn:aws:s3:::smoke-mc/sub/*"]}]}
-JSON
-mc anonymous set-json "$work/sub.json" smoke/smoke-mc
+mc anonymous set download smoke/smoke-mc/sub
 gets sub/nested 200
 gets file1 403
+mc anonymous get smoke/smoke-mc/sub | grep -q '`download`' || fail "anonymous get of the prefix did not report download"
 # Closed by itself: closing the bucket would leave what a prefix was given
-mc anonymous set private smoke/smoke-mc/sub/
+mc anonymous set private smoke/smoke-mc/sub
 gets sub/nested 403
 mc anonymous set download smoke/smoke-mc
 gets file1 200

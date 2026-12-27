@@ -66,8 +66,9 @@ curl http://127.0.0.1:9000/photos/cat.jpg
 
 - For a part of the bucket, end the resource in a prefix: `arn:aws:s3:::photos/public/*`
 - To let everyone list it too, add a statement with `s3:ListBucket` on `arn:aws:s3:::photos` (without `/*`). It may have
-  the condition `{"StringLike": {"s3:prefix": "public/*"}}`, which allows only listings whose `prefix` matches. Without
-  listing, a missing key is answered `403`
+  the condition `{"StringLike": {"s3:prefix": "public/*"}}`, which allows only listings whose `prefix` matches, or
+  `{"StringEquals": {"s3:prefix": "public/"}}`, which allows only listings with exactly that `prefix`. A `*` or `?` in
+  `StringEquals`, where AWS takes it literally, is refused. Without listing, a missing key is answered `403`
 - `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketLocation` for everyone, on literal names and prefixes, are all that
   is taken. A policy with anything else is refused whole: `501 NotImplemented` for what AWS would take (`Deny`, named
   accounts, other actions and conditions), `400 MalformedPolicy` for what is wrong. A policy is at most 20 KB
@@ -75,14 +76,16 @@ curl http://127.0.0.1:9000/photos/cat.jpg
   `RestrictPublicBuckets=true`. Either holds from the next request. `BlockPublicPolicy=true` only refuses new policies;
   one already there stays in force
 - Without a key only GetObject, HeadObject, ListObjects, HeadBucket and GetBucketLocation can be asked for. What is
-  wrong with such a request itself, a `response-*` override included, is answered first (`400`). Everything else but
-  CORS preflights is `403 AccessDenied`, whether or not the bucket exists
+  wrong with such a read itself, a `response-*` override included, is answered first (`400`). Everything else but CORS
+  preflights is `403 AccessDenied`, whether or not the bucket exists; so is a read whose URL makes no valid request (a
+  key over 1024 bytes, a malformed escape)
 - Anyone can find out whether a bucket of a given name exists, public or not: an unsigned read is `403` for a private
   one and `404 NoSuchBucket` for a missing one
 - The rate of unsigned requests is not limited: put a proxy in front for that
-- MinIO's `mc anonymous set download` works on a bucket whose block is lifted (`mc` cannot lift it). On a prefix it is
-  `NotImplemented`, because of the `StringEquals` condition it sends; use `mc anonymous set-json` with a policy like the
-  above. `mc anonymous set private` on a bucket leaves what was opened by prefix
+- MinIO's `mc anonymous set download` works on a bucket, or a prefix of it, once the block is lifted (`mc` cannot lift
+  it). A prefix without a slash at its end covers every key that starts with it: `photos` also opens `photos-private/`,
+  so give `photos/`. Everyone may then list that very prefix only, not a longer one such as `photos/2026/`.
+  `mc anonymous set private` on a bucket leaves what was opened by prefix
 - A backend keeps both with `putBucketPolicy`, `putPublicAccessBlock` and their gets and deletes. Without them no bucket
   can be opened
 

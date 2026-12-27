@@ -30,6 +30,7 @@ class PolicyDocumentSuite extends AnyFunSuite:
 
   private def condition(value: String) = s""","Condition":$value"""
   private def prefixes(value: String) = condition(s"""{"StringLike":{"s3:prefix":$value}}""")
+  private def exactPrefixes(value: String) = condition(s"""{"StringEquals":{"s3:prefix":$value}}""")
 
   private def rules(text: String): PublicRules =
     parse(text) match
@@ -87,7 +88,30 @@ class PolicyDocumentSuite extends AnyFunSuite:
     assert(rules(several) == PublicRules(Vector(KeyPattern("x", false), KeyPattern("y", false)), listAll = true,
       Vector(KeyPattern("p", false), KeyPattern("r", false)), location = true))
 
-  test("what MinIO's client sends"):
+  test("StringEquals allows listing exactly its prefixes"):
+    def exact(texts: String*) = PublicRules(listPrefixes = texts.map(KeyPattern(_, false)).toVector)
+    assert(rules(policy(ListBucket, Bucket, extra = exactPrefixes("\"p\""))) == exact("p"))
+    assert(rules(policy(ListBucket, Bucket, extra = exactPrefixes("""["p/","q","p/"]"""))) == exact("p/", "q"))
+    assert(rules(policy(ListBucket, Bucket, extra = exactPrefixes("\"\""))) == exact(""))
+    assert(rules(policy(ListBucket, Bucket, extra = exactPrefixes("\"a$b{c}\""))) == exact("a$b{c}"))
+    val both = document(
+      statement(ListBucket, Bucket, extra = exactPrefixes("\"p\"")),
+      statement(ListBucket, Bucket, extra = prefixes("""["p*","p"]""")))
+    assert(rules(both) == PublicRules(listPrefixes = Vector(KeyPattern("p", false), KeyPattern("p", true))))
+
+  test("what MinIO's client sends for a prefix"):
+    // Recorded from `mc anonymous set download` on bbb/sub, RELEASE.2025-08-13T08-35-41Z.
+    val text = """{"Version":"2012-10-17","Statement":[""" +
+      """{"Action":["s3:GetBucketLocation"],"Effect":"Allow","Principal":{"AWS":["*"]},""" +
+      """"Resource":["arn:aws:s3:::bbb"],"Sid":""},""" +
+      """{"Action":["s3:ListBucket"],"Condition":{"StringEquals":{"s3:prefix":["sub"]}},"Effect":"Allow",""" +
+      """"Principal":{"AWS":["*"]},"Resource":["arn:aws:s3:::bbb"],"Sid":""},""" +
+      """{"Action":["s3:GetObject"],"Effect":"Allow","Principal":{"AWS":["*"]},""" +
+      """"Resource":["arn:aws:s3:::bbb/sub*"],"Sid":""}]}"""
+    assert(PolicyDocument.parse(text.getBytes(UTF_8), "bbb") == Right(BucketPolicy(text, PublicRules(
+      read = Vector(KeyPattern("sub", true)), listPrefixes = Vector(KeyPattern("sub", false)), location = true))))
+
+  test("what MinIO's client sends, with StringLike"):
     def minio(action: String, resource: String, extra: String = "") =
       s"""{"Action":["$action"],"Effect":"Allow","Principal":{"AWS":["*"]},"Resource":["$resource"],"Sid":""$extra}"""
     val text = s"""{"Version":"2012-10-17","Statement":[${minio("s3:GetBucketLocation", "arn:aws:s3:::b")},""" +
@@ -137,6 +161,11 @@ class PolicyDocumentSuite extends AnyFunSuite:
         policy(ListBucket, Bucket, extra = prefixes("1")),
         policy(ListBucket, Bucket, extra = prefixes("[]")),
         policy(ListBucket, Bucket, extra = prefixes("null")),
+        policy(extra = condition("""{"StringEquals":{}}""")),
+        policy(ListBucket, Bucket, extra = exactPrefixes("1")),
+        policy(ListBucket, Bucket, extra = exactPrefixes("""["p",1]""")),
+        policy(ListBucket, Bucket, extra = exactPrefixes("[]")),
+        policy(ListBucket, Bucket, extra = exactPrefixes("null")),
         // a missing element
         """{"Version":"2012-10-17"}""",
         s"""{"Statement":{"Principal":"*","Action":$Get,"Resource":$AllKeys}}""",
@@ -212,11 +241,27 @@ class PolicyDocumentSuite extends AnyFunSuite:
     for pattern <- Seq("a*c", "a?", "${aws:username}") do
       notImplemented(policy(ListBucket, Bucket, extra = prefixes(s"\"$pattern\"")), pattern)
 
+  test("not implemented: wildcards and variables in StringEquals"):
+    for value <- Seq("p*", "*", "a*c", "a?", "?", "${aws:username}") do
+      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"\"$value\"")), value)
+      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"""["p","$value"]""")), value)
+
   test("not implemented: other conditions"):
     notImplemented(policy(extra = prefixes("\"p\"")), "Condition")
     notImplemented(policy(s"[$ListBucket,$Location]", Bucket, extra = prefixes("\"p\"")), "Condition")
+    notImplemented(policy(extra = exactPrefixes("\"p\"")), "Condition")
+    notImplemented(policy(s"[$ListBucket,$Location]", Bucket, extra = exactPrefixes("\"p\"")), "Condition")
     for (value, naming) <- Seq(
-        """{"StringEquals":{"s3:prefix":"p"}}""" -> "StringEquals",
+        """{"StringNotEquals":{"s3:prefix":"p"}}""" -> "StringNotEquals",
+        """{"StringEqualsIgnoreCase":{"s3:prefix":"p"}}""" -> "StringEqualsIgnoreCase",
+        """{"StringEqualsIfExists":{"s3:prefix":"p"}}""" -> "StringEqualsIfExists",
+        """{"stringequals":{"s3:prefix":"p"}}""" -> "stringequals",
+        """{"StringEquals":{"S3:Prefix":"p"}}""" -> "S3:Prefix",
+        """{"StringEquals":{"s3:delimiter":"/"}}""" -> "s3:delimiter",
+        """{"StringEquals":{"s3:prefix":"p","s3:delimiter":"/"}}""" -> "s3:delimiter",
+        """{"StringEquals":{"s3:prefix":"p"},"StringLike":{"s3:prefix":"p*"}}""" -> "in one Condition",
+        """{"StringLike":{"s3:prefix":"p*"},"StringEquals":{"s3:prefix":"p"}}""" -> "in one Condition",
+        """{"StringEquals":{"s3:prefix":"p"},"Bool":{"aws:SecureTransport":true}}""" -> "Bool",
         """{"IpAddress":{"aws:SourceIp":"10.0.0.0/8"}}""" -> "IpAddress",
         """{"StringLike":{"s3:prefix":"p"},"Bool":{"aws:SecureTransport":true}}""" -> "Bool",
         """{"NumericLessThanEquals":{"s3:max-keys":10}}""" -> "NumericLessThanEquals",

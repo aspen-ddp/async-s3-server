@@ -440,8 +440,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `Statement` (one or an array), optional `Version` (`2012-10-17`, `2008-10-17`) and `Id`. A statement: optional
     `Sid`; `Effect` `Allow`; `Principal` `"*"`, `{"AWS": "*"}` or `{"AWS": ["*"]}`; `Action` of `s3:GetObject`,
     `s3:ListBucket`, `s3:GetBucketLocation`, in any case; `Resource` of `arn:aws:s3:::bucket` and
-    `arn:aws:s3:::bucket/keys`, this bucket's; and, if `s3:ListBucket` is its only action, a `Condition` `{"StringLike":
-    {"s3:prefix": patterns}}`. Keys and patterns are literal, with at most one `*`, at the end
+    `arn:aws:s3:::bucket/keys`, this bucket's; and, if `s3:ListBucket` is its only action, a `Condition`, either
+    `{"StringLike": {"s3:prefix": patterns}}` or `{"StringEquals": {"s3:prefix": texts}}`, not both. Keys and patterns
+    are literal, with at most one `*`, at the end. A text of `StringEquals` is that very prefix; one with `*` or `?`,
+    literal there, is `NotImplemented`, as people and `PublicRules`' readers would take it for a wildcard
   - `s3:GetObject` applies to resources with keys, the others to the bucket. A resource no action applies to gives
     nothing
   - `400 MalformedPolicy`: not JSON, a name twice, too large, an unknown or missing element, a wrong type, another
@@ -451,8 +453,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - What the rules give everyone, unsigned or not, besides grants: `s3:GetObject`: GetObject, HeadObject and a copy's
     source, for matching keys; `s3:ListBucket`: ListObjects and V2, and HeadBucket, but with a condition only listings
     whose `prefix` is sent and matches; `s3:GetBucketLocation`: GetBucketLocation
-  - MinIO's `mc anonymous set download` works on a bucket, but not on a prefix: for that it sends `StringEquals` on
-    `s3:prefix`, which is `NotImplemented`
+  - MinIO's `mc anonymous set download` works on a bucket and on a prefix, once the block is lifted. For the prefix
+    `photos` it sends `s3:GetObject` on `photos*`, which covers `photos-private/` too (so `photos/` is better), and
+    `s3:ListBucket` with `StringEquals` `photos`: listing works for that very prefix only
 - Public access block (`PublicAccessBlockOperations`, `PublicAccessBlockDocument`), for the owner alone. CreateBucket
   turns all four settings on:
   - PutPublicAccessBlock: `200`; it replaces all four, one left out being false; at most 64 KiB; anything unknown, given
@@ -578,7 +581,7 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `S3_ENDPOINT` must be configured with it too. It also sets CORS rules and, through presigned URLs, sends the
   preflights and requests of an allowed origin and another; and it opens the bucket with a policy, reads it without a
   key and closes it with the block. The `mc` script does so with `mc anonymous`, lifting the block with `curl
-  --aws-sigv4`, as `mc` cannot; for a prefix it puts a policy of its own, and checks that `mc`'s is still refused
+  --aws-sigv4`, as `mc` cannot, for a prefix and then for the bucket
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too

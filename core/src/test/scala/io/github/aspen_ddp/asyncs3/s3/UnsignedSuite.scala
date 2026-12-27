@@ -267,27 +267,52 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     val denied = unsigned("GET", "/k", host = "private.s3.example.com")
     assertError(denied, world.ask(denied), 403, "AccessDenied")
 
+  /** The keys of each page of `partly`, two a page, from the one that `query` asks for; `next` finds how the following
+    * one is asked for.
+    */
+  private def pages(world: World, query: String, next: org.w3c.dom.Element => String): Vector[Vector[String]] =
+    def from(position: String): Vector[Vector[String]] =
+      val answer = world.ask(unsigned("GET", "/partly", s"$query&max-keys=2$position"))
+      assert(answer._1.status == 200, String(answer._2, UTF_8))
+      val doc = TestXml.parse(answer._2)
+      val contents = doc.getElementsByTagNameNS("*", "Key")
+      val keys = (0 until contents.getLength).map(contents.item(_).getTextContent).toVector
+      if TestXml.child(doc, "IsTruncated").contains("true") then keys +: from(next(doc)) else Vector(keys)
+    from("")
+
+  /** Asserts that both ways of listing `prefix` page by page find all of `p/`. */
+  private def assertPages(world: World, prefix: String): Unit =
+    val expected = Vector(Vector("p/1", "p/2"), Vector("p/3", "p/4"), Vector("p/5"))
+    assert(pages(world, s"prefix=$prefix",
+      doc => "&marker=" + doc.getElementsByTagNameNS("*", "Key").item(1).getTextContent) == expected)
+    assert(pages(world, s"list-type=2&prefix=$prefix",
+      doc => "&continuation-token=" + TestXml.child(doc, "NextContinuationToken").get) == expected)
+
   test("a public prefix is listed page by page"):
     val world = World()
-    /** The keys of each page from the one that `query` asks for; `next` finds how the following one is asked for. */
-    def pages(query: String, next: org.w3c.dom.Element => String): Vector[Vector[String]] =
-      def from(position: String): Vector[Vector[String]] =
-        val answer = world.ask(unsigned("GET", "/partly", s"$query&prefix=p/&max-keys=2$position"))
-        assert(answer._1.status == 200, String(answer._2, UTF_8))
-        val doc = TestXml.parse(answer._2)
-        val contents = doc.getElementsByTagNameNS("*", "Key")
-        val keys = (0 until contents.getLength).map(contents.item(_).getTextContent).toVector
-        if TestXml.child(doc, "IsTruncated").contains("true") then keys +: from(next(doc)) else Vector(keys)
-      from("")
-    val expected = Vector(Vector("p/1", "p/2"), Vector("p/3", "p/4"), Vector("p/5"))
-    assert(pages("", doc => "&marker=" + doc.getElementsByTagNameNS("*", "Key").item(1).getTextContent) == expected)
-    assert(pages("list-type=2",
-      doc => "&continuation-token=" + TestXml.child(doc, "NextContinuationToken").get) == expected)
+    assertPages(world, "p/")
     val token = ListOperations.encodeToken("p/2")
     for query <- Seq("max-keys=2", "marker=p/2", "list-type=2&max-keys=2", s"list-type=2&continuation-token=$token",
         "prefix=", "prefix=k") do
       val request = unsigned("GET", "/partly", query)
       assertError(request, world.ask(request), 403, "AccessDenied")
+
+  test("with StringEquals only that very prefix is listed"):
+    val world = World()
+    def only(prefix: String): Unit = world.putPolicy("partly", policy(
+      allow("s3:ListBucket", "partly", s""","Condition":{"StringEquals":{"s3:prefix":"$prefix"}}""")))
+    def assertDenied(queries: String*): Unit =
+      for query <- queries; version <- Seq("", "list-type=2&") do
+        val request = unsigned("GET", "/partly", version + query)
+        assertError(request, world.ask(request), 403, "AccessDenied")
+    only("p")
+    assertPages(world, "p")
+    assertDenied("prefix=p/", "prefix=p/1", "prefix=P", "prefix=", "", "marker=p", "delimiter=p")
+    val head = unsigned("HEAD", "/partly")
+    assertError(head, world.ask(head), 403, "AccessDenied")
+    only("")
+    assert(world.ask(unsigned("GET", "/partly", "prefix="))._1.status == 200)
+    assertDenied("", "prefix=p")
 
   test("a missing key is told only where everyone may list it"):
     val world = World()

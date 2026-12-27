@@ -30,6 +30,12 @@ private[s3] object PolicyDocument:
 
   private val ArnPrefix = "arn:aws:s3:::"
 
+  // The condition operators served, each on this key alone. Any other spelling is not served.
+  private val StringLike = "StringLike"
+  private val StringEquals = "StringEquals"
+  private val PrefixOperators = Set(StringLike, StringEquals)
+  private val PrefixKey = "s3:prefix"
+
   /** What a statement's resource names. */
   private enum Resource:
     case TheBucket
@@ -161,6 +167,12 @@ private[s3] object PolicyDocument:
     else if star < 0 then Some(KeyPattern(text, false))
     else Some(KeyPattern(text.dropRight(1), true))
 
+  /** `text` as the pattern of itself alone. `None` if it has a wildcard, which StringEquals takes literally but people
+    * would misread, or a variable.
+    */
+  private def exact(text: String): Option[KeyPattern] =
+    Option.when(!text.contains('*') && !text.contains('?') && !text.contains("${"))(KeyPattern(text, false))
+
   /** An action that is served needs a resource it applies to. Others are refused anyway. */
   private def checkApplies(action: String, resources: Vector[Resource]): Either[S3Error, Unit] =
     val applies: Resource => Boolean = lowercase(action) match
@@ -182,32 +194,36 @@ private[s3] object PolicyDocument:
               val values = value match
                 case Json.Arr(items) => items
                 case one => Vector(one)
-              // StringLike compares text, so what is not a string is of the wrong type.
+              // These operators compare text, so what is not a string is of the wrong type.
               val typed = values.nonEmpty && values.forall(scalar) &&
-                (operator != "StringLike" || key != "s3:prefix" || values.forall(_.isInstanceOf[Json.Str]))
+                (!PrefixOperators(operator) || key != PrefixKey || values.forall(_.isInstanceOf[Json.Str]))
               check(typed, s"Invalid value in Condition $operator $key").map(_ => key -> values)
             .map(operator -> _)
           case (operator, _) => malformed(s"The condition $operator is an object of at least one key")
       case _ => malformed("Condition is an object")
 
   /** The prefixes a condition of good shape restricts listing to, `None` if there is no condition; `Left` names what
-    * of it is not served. The one condition served is `StringLike` on `s3:prefix`, where listing is the sole action.
+    * of it is not served. What is served is one operator, `StringLike` or `StringEquals`, on `s3:prefix` alone, where
+    * listing is the sole action.
     */
   private def servedPrefixes(
     condition: Vector[(String, Vector[(String, Vector[Json])])],
     actions: Vector[String]): Either[String, Option[Vector[KeyPattern]]] =
     val other = condition.collectFirst:
-      case (operator, _) if operator != "StringLike" => s"the condition $operator"
+      case (operator, _) if !PrefixOperators(operator) => s"the condition $operator"
     .orElse(condition.flatMap(_._2).collectFirst:
-      case (key, _) if key != "s3:prefix" => s"the condition key $key")
+      case (key, _) if key != PrefixKey => s"the condition key $key")
     if condition.isEmpty then Right(None)
     else if other.isDefined then Left(other.get)
+    // AWS would ask for both to hold, where the rules would let either do.
+    else if condition.size > 1 then Left(s"$StringLike and $StringEquals in one Condition")
     else if actions.exists(_ != ListBucket) then Left("a Condition on an action other than s3:ListBucket")
     else
+      val toPattern = if condition.head._1 == StringEquals then exact else pattern
       val texts = condition.flatMap(_._2).flatMap(_._2).collect { case Json.Str(text) => text }
-      texts.find(pattern(_).isEmpty) match
+      texts.find(toPattern(_).isEmpty) match
         case Some(text) => Left(s"the prefix pattern $text")
-        case None => Right(Some(texts.flatMap(pattern)))
+        case None => Right(Some(texts.flatMap(toPattern)))
 
   private def malformed(message: String): Left[S3Error, Nothing] = Left(S3Error.MalformedPolicy(message))
 
