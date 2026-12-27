@@ -12,8 +12,8 @@ import org.w3c.dom.Element
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
 
-/** The ACL calls and headers: a bucket, once its ACLs are on, may be public to read; an object is private. */
-class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
+/** The ACL calls and headers: a bucket and an object, once the bucket's ACLs are on, may be public to read. */
+class AclOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val Xsi = "http://www.w3.org/2001/XMLSchema-instance"
 
@@ -65,7 +65,13 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
   private def block(world: World, value: PublicAccessBlock): Unit =
     await(world.backend.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, "bucket", value)))
 
-  private def aclOf(world: World): CannedAcl =
+  /** The ACL of a bucket or, if it names one, of an object. */
+  private def aclOf(world: World, path: String = "/bucket"): CannedAcl = path.split("/", 3).drop(1) match
+    case Array(bucket, key) =>
+      await(world.backend.headObject(HeadObjectRequest(Authorize.Always, bucket, key))).acl.canned
+    case _ => bucketAclOf(world)
+
+  private def bucketAclOf(world: World): CannedAcl =
     var seen = CannedAcl.Private
     val look: Authorize = access =>
       seen = access.acl
@@ -97,15 +103,16 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
 
   test("PUT ?acl sets each served ACL by header and by body, and GET answers the group's grant first"):
     val world = aclWorld()
-    for (name, acl) <- Served do
-      assertOk(world.putAcl("/bucket", Seq("x-amz-acl" -> name)), name)
-      assert(aclOf(world) == acl, name)
-      val answer = world.getAcl("/bucket")
-      assert(grants(answer) == answered(acl), name)
-      assertOk(world.putAcl("/bucket", Seq("x-amz-acl" -> "private")), name)
-      assertOk(world.putAcl("/bucket", body = String(answer, UTF_8)), name)
-      assert(aclOf(world) == acl, name)
-      assert(String(world.getAcl("/bucket"), UTF_8) == String(answer, UTF_8), name)
+    for path <- Targets; (name, acl) <- Served do
+      val clue = s"$path $name"
+      assertOk(world.putAcl(path, Seq("x-amz-acl" -> name)), clue)
+      assert(aclOf(world, path) == acl, clue)
+      val answer = world.getAcl(path)
+      assert(grants(answer) == answered(acl), clue)
+      assertOk(world.putAcl(path, Seq("x-amz-acl" -> "private")), clue)
+      assertOk(world.putAcl(path, body = String(answer, UTF_8)), clue)
+      assert(aclOf(world, path) == acl, clue)
+      assert(String(world.getAcl(path), UTF_8) == String(answer, UTF_8), clue)
 
   test("bodies without Owner, with another prefix for xsi, and indented are taken"):
     val world = aclWorld()
@@ -113,34 +120,57 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
       "</AccessControlList></AccessControlPolicy>"
     val otherPrefix = policy(owner, groupGrant(Authenticated, xsi = "i"), grant(owner))
     val indented = policy(owner, grant(owner), groupGrant(AllUsers)).replace("><", ">\n  <")
-    for (body, acl) <- Seq(noOwner -> CannedAcl.PublicRead, otherPrefix -> CannedAcl.AuthenticatedRead,
-        indented -> CannedAcl.PublicRead) do
-      assertOk(world.putAcl("/bucket", body = body), body)
-      assert(aclOf(world) == acl, body)
+    for path <- Targets; (body, acl) <- Seq(noOwner -> CannedAcl.PublicRead,
+        otherPrefix -> CannedAcl.AuthenticatedRead, indented -> CannedAcl.PublicRead) do
+      assertOk(world.putAcl(path, body = body), s"$path $body")
+      assert(aclOf(world, path) == acl, s"$path $body")
 
-  test("a body that asks for anything else is NotImplemented"):
+  test("a body that asks for anything else is NotImplemented, naming it"):
     val world = aclWorld()
+    val logs = "http://acs.amazonaws.com/groups/s3/LogDelivery"
+    val email = s"""<Grant><Grantee xmlns:xsi="$Xsi" xsi:type="AmazonCustomerByEmail">""" +
+      "<EmailAddress>someone@example.com</EmailAddress></Grantee><Permission>READ</Permission></Grant>"
     val bodies = Seq(
-      "a second group" -> policy(owner, grant(owner), groupGrant(AllUsers), groupGrant(Authenticated)),
-      "one group twice" -> policy(owner, grant(owner), groupGrant(AllUsers), groupGrant(AllUsers)),
-      "a named account" -> policy(owner, grant(owner), grant(stranger, "READ")),
-      "WRITE for a group" -> policy(owner, grant(owner), groupGrant(AllUsers, "WRITE")),
-      "FULL_CONTROL for a group" -> policy(owner, grant(owner), groupGrant(Authenticated, "FULL_CONTROL")),
-      "another group" -> policy(owner, grant(owner), groupGrant("http://acs.amazonaws.com/groups/s3/LogDelivery")),
-      "no grant of the owner's" -> policy(owner, groupGrant(AllUsers)),
-      "another owner" -> policy(stranger, grant(owner)))
-    for (name, body) <- bodies do
-      assertError(world.putAcl("/bucket", body = body), 501, "NotImplemented", name)
-      assert(aclOf(world) == CannedAcl.Private, name)
+      policy(owner, grant(owner), groupGrant(AllUsers), groupGrant(Authenticated)) ->
+        "an ACL with more than one grant to a group",
+      policy(owner, grant(owner), groupGrant(AllUsers), groupGrant(AllUsers)) ->
+        "an ACL with more than one grant to a group",
+      policy(owner, grant(owner), grant(stranger, "READ")) -> s"a grant of READ to $stranger",
+      policy(owner, grant(owner), groupGrant(AllUsers, "WRITE")) -> s"a grant of WRITE to $AllUsers",
+      policy(owner, grant(owner), groupGrant(Authenticated, "FULL_CONTROL")) ->
+        s"a grant of FULL_CONTROL to $Authenticated",
+      policy(owner, grant(owner), groupGrant(logs)) -> s"a grant of READ to $logs",
+      policy(owner, grant(owner), email) -> "a grant of READ to someone@example.com",
+      policy(owner, groupGrant(AllUsers)) -> "an ACL without just one grant of FULL_CONTROL to the owner",
+      policy(stranger, grant(owner)) -> s"the Owner $stranger")
+    for path <- Targets; (body, what) <- bodies do
+      val answer = world.putAcl(path, body = body)
+      assertError(answer, 501, "NotImplemented", s"$path $what")
+      assert(message(answer) == s"$what is not implemented", path)
+      assert(aclOf(world, path) == CannedAcl.Private, s"$path $what")
+
+  test("what a body names is not echoed at length"):
+    val world = aclWorld()
+    val long = "x" * 5000
+    val bodies = Seq(
+      policy(owner, grant(owner), grant(long, "READ")) -> s"a grant of READ to ${long.take(100)}...",
+      policy(owner, grant(owner), grant(stranger, long)) -> s"a grant of ${long.take(100)}... to $stranger",
+      policy(owner, grant(owner), groupGrant(long)) -> s"a grant of READ to ${long.take(100)}...",
+      policy(long, grant(owner)) -> s"the Owner ${long.take(100)}...")
+    for path <- Targets; (body, what) <- bodies do
+      val answer = world.putAcl(path, body = body)
+      assertError(answer, 501, "NotImplemented", s"$path $what")
+      assert(message(answer) == s"$what is not implemented", path)
 
   test("a header and a body together stay InvalidRequest with ACLs on"):
     val world = aclWorld()
-    for (name, _) <- Served do
-      assertError(world.putAcl("/bucket", Seq("x-amz-acl" -> name), policy(owner, grant(owner))), 400,
-        "InvalidRequest", name)
-    assert(aclOf(world) == CannedAcl.Private)
+    for path <- Targets do
+      for (name, _) <- Served do
+        assertError(world.putAcl(path, Seq("x-amz-acl" -> name), policy(owner, grant(owner))), 400,
+          "InvalidRequest", s"$path $name")
+      assert(aclOf(world, path) == CannedAcl.Private, path)
 
-  /** PUT ?acl of the bucket by `headers`, which must be refused with nothing of the body read. */
+  /** PUT ?acl of `path` by `headers`, which must be refused with nothing of the body read. */
   private def refusedUnread(world: World, headers: Seq[(String, String)], status: Int, code: String,
     creds: Credentials = Creds, path: String = "/bucket"): String =
     val body = UnreadBody()
@@ -152,55 +182,180 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
   test("a value that is no canned ACL, or two, is InvalidArgument before the bucket is looked at"):
     for headers <- Seq(Seq("x-amz-acl" -> "nonsense"),
         Seq("x-amz-acl" -> "private", "x-amz-acl" -> "public-read")) do
-      refusedUnread(World(), headers, 400, "InvalidArgument")
-      refusedUnread(World(), headers, 400, "InvalidArgument", Other)
-      refusedUnread(World(), headers, 400, "InvalidArgument", path = "/absent")
+      for path <- Targets do
+        refusedUnread(World(), headers, 400, "InvalidArgument", path = path)
+        refusedUnread(World(), headers, 400, "InvalidArgument", Other, path)
+      for path <- Seq("/absent", "/absent/k") do
+        refusedUnread(World(), headers, 400, "InvalidArgument", path = path)
 
   test("who lacks the rights is AccessDenied whatever is asked for"):
-    for acl <- Seq("private", "public-read", "aws-exec-read"); world <- Seq(World(), aclWorld()) do
-      refusedUnread(world, Seq("x-amz-acl" -> acl), 403, "AccessDenied", Other)
+    for
+      acl <- Seq("private", "public-read", "aws-exec-read")
+      world <- Seq(World(), aclWorld())
+      path <- Targets :+ "/bucket/theirs" :+ "/bucket/missing"
+    do refusedUnread(world, Seq("x-amz-acl" -> acl), 403, "AccessDenied", Other, path)
 
   private val PublicHeaders = Seq("public-read", "public-read-write", "authenticated-read").map(v =>
     Seq("x-amz-acl" -> v)) :+ Seq("x-amz-acl" -> "public-read", "x-amz-grant-read" -> "id=someone")
 
-  private val UnservedHeaders = Seq("aws-exec-read", "bucket-owner-read", "bucket-owner-full-control",
-    "log-delivery-write").map(v => Seq("x-amz-acl" -> v)) :+ Seq("x-amz-grant-read" -> "id=someone")
+  private def unservedHeaders(path: String) =
+    // An object takes bucket-owner-full-control
+    val values = Seq("aws-exec-read", "bucket-owner-read", "log-delivery-write") ++
+      Option.when(path == "/bucket")("bucket-owner-full-control")
+    values.map(v => Seq("x-amz-acl" -> v)) :+ Seq("x-amz-grant-read" -> "id=someone")
 
   test("with ACLs off a body asking for more than private is AccessControlListNotSupported"):
     val world = World()
-    for body <- Seq(policy(owner, grant(owner), groupGrant(AllUsers)),
-        policy(owner, grant(owner), grant(stranger, "READ"))) do
-      assertError(world.putAcl("/bucket", body = body), 400, "AccessControlListNotSupported", body)
-    for headers <- PublicHeaders ++ UnservedHeaders do
-      refusedUnread(world, headers, 400, "AccessControlListNotSupported")
+    for path <- Targets do
+      for body <- Seq(policy(owner, grant(owner), groupGrant(AllUsers)),
+          policy(owner, grant(owner), grant(stranger, "READ"))) do
+        assertError(world.putAcl(path, body = body), 400, "AccessControlListNotSupported", s"$path $body")
+      for headers <- PublicHeaders ++ unservedHeaders(path) do
+        refusedUnread(world, headers, 400, "AccessControlListNotSupported", path = path)
 
   test("BlockPublicAcls refuses public ACLs, by header unread and by body, and leaves private"):
     val world = aclWorld()
     block(world, PublicAccessBlock(blockPublicAcls = true))
-    for headers <- PublicHeaders do
-      assert(refusedUnread(world, headers, 403, "AccessDenied").contains("BlockPublicAcls"), headers)
-    for body <- Seq(policy(owner, grant(owner), groupGrant(AllUsers)),
-        policy(owner, grant(owner), groupGrant(Authenticated)),
-        policy(owner, grant(owner), groupGrant(AllUsers, "WRITE"))) do
-      assertError(world.putAcl("/bucket", body = body), 403, "AccessDenied", body)
-    assertOk(world.putAcl("/bucket", Seq("x-amz-acl" -> "private")))
-    assert(aclOf(world) == CannedAcl.Private)
+    for path <- Targets do
+      for headers <- PublicHeaders do
+        val refused = refusedUnread(world, headers, 403, "AccessDenied", path = path)
+        assert(refused.contains("BlockPublicAcls"), s"$path $headers")
+      for body <- Seq(policy(owner, grant(owner), groupGrant(AllUsers)),
+          policy(owner, grant(owner), groupGrant(Authenticated)),
+          policy(owner, grant(owner), groupGrant(AllUsers, "WRITE"))) do
+        assertError(world.putAcl(path, body = body), 403, "AccessDenied", s"$path $body")
+      assertOk(world.putAcl(path, Seq("x-amz-acl" -> "private")), path)
+      assert(aclOf(world, path) == CannedAcl.Private, path)
 
   test("what is valid but not served is NotImplemented, naming it, unread"):
     val world = aclWorld()
-    for headers <- UnservedHeaders do
-      assert(refusedUnread(world, headers, 501, "NotImplemented").contains(headers.head._1), headers)
+    for path <- Targets; headers <- unservedHeaders(path) do
+      val refused = refusedUnread(world, headers, 501, "NotImplemented", path = path)
+      assert(refused.contains(headers.head._1), s"$path $headers")
 
   test("while ACLs are off or ignored, GET answers the owner alone, or what is set"):
     val world = aclWorld()
-    assertOk(world.putAcl("/bucket", Seq("x-amz-acl" -> "public-read")))
+    for path <- Targets do
+      assertOk(world.putAcl(path, Seq("x-amz-acl" -> "public-read")))
     block(world, PublicAccessBlock(ignorePublicAcls = true))
-    assert(grants(world.getAcl("/bucket")) == answered(CannedAcl.PublicRead))
-    assert(grants(World().getAcl("/bucket")) == answered(CannedAcl.Private))
+    for path <- Targets do
+      assert(grants(world.getAcl(path)) == answered(CannedAcl.PublicRead), path)
+      assert(grants(World().getAcl(path)) == answered(CannedAcl.Private), path)
+    assertOk(world.putAcl("/bucket", Seq("x-amz-acl" -> "private")))
+    own(world, Some(ObjectOwnership.BucketOwnerEnforced))
+    assert(grants(world.getAcl("/bucket/k")) == answered(CannedAcl.Private))
+    own(world, None)
+    assert(grants(world.getAcl("/bucket/k")) == answered(CannedAcl.PublicRead))
+
+  private def own(world: World, ownership: Option[ObjectOwnership]): Unit = await(ownership match
+    case Some(o) => world.backend.putBucketOwnership(PutBucketOwnershipRequest(Authorize.Always, "bucket", o))
+    case None => world.backend.deleteBucketOwnership(DeleteBucketOwnershipRequest(Authorize.Always, "bucket")))
+
+  test("private put on an object while ACLs are off stays once they are on"):
+    val world = aclWorld()
+    for body <- Seq(None, Some(policy(owner, grant(owner)))) do
+      own(world, None)
+      assertOk(world.putAcl("/bucket/k", Seq("x-amz-acl" -> "public-read")))
+      own(world, Some(ObjectOwnership.BucketOwnerEnforced))
+      assertOk(body.fold(world.putAcl("/bucket/k", Seq("x-amz-acl" -> "private")))(b =>
+        world.putAcl("/bucket/k", body = b)))
+      own(world, None)
+      assert(aclOf(world, "/bucket/k") == CannedAcl.Private)
+      assert(world.request("GET", "/bucket/k", creds = Other)._1.status == 200) // by its grant
+      await(world.backend.setGrants("bucket", Map.empty))
+      assert(world.request("GET", "/bucket/k", creds = Other)._1.status == 403)
+      await(world.backend.setGrants("bucket", Map(Other.account -> Set(Permission.Read))))
+
+  test("PUT ?acl of an object changes its ACL alone, and no other object's"):
+    val world = aclWorld()
+    val key = "a b+\u00e9?"
+    def infoOf(key: String) = await(world.backend.headObject(HeadObjectRequest(Authorize.Always, "bucket", key)))
+    val sent = Seq("Content-Type" -> "text/plain", "x-amz-meta-colour" -> "blue")
+    assertOk(world.request("PUT", "/bucket/a%20b%2B%C3%A9%3F", headers = sent, body = "hello"))
+    assertOk(world.request("PUT", "/bucket/a+b+%C3%A9", headers = sent, body = "hello"))
+    val before = infoOf(key)
+    assertOk(world.putAcl("/bucket/a%20b%2B%C3%A9%3F", Seq("x-amz-acl" -> "public-read")))
+    assert(infoOf(key) == before.copy(acl = ObjectAcl(CannedAcl.PublicRead)))
+    assert(world.request("GET", "/bucket/a%20b%2B%C3%A9%3F")._2.sameElements("hello".getBytes(UTF_8)))
+    for other <- Seq("k", "a+b+\u00e9") do assert(infoOf(other).acl == ObjectAcl(), other)
+
+  test("PUT ?acl keeps whether an object was written with bucket-owner-full-control, whatever it asks for"):
+    val world = aclWorld()
+    val fullControl = Seq("x-amz-acl" -> "bucket-owner-full-control")
+    def stored(key: String) = await(world.backend.headObject(HeadObjectRequest(Authorize.Always, "bucket", key))).acl
+    assertOk(world.request("PUT", "/bucket/full", headers = fullControl, body = "x", creds = Other))
+    for (key, full) <- Seq("full" -> true, "theirs" -> false) do
+      assertOk(world.putAcl(s"/bucket/$key", Seq("x-amz-acl" -> "public-read")))
+      assert(stored(key) == ObjectAcl(CannedAcl.PublicRead, full), key)
+      assertOk(world.putAcl(s"/bucket/$key", fullControl))
+      assert(stored(key) == ObjectAcl(CannedAcl.Private, full), key)
+
+  test("an object's ACL shows, and takes, the owner that the Object Ownership makes it"):
+    val world = aclWorld()
+    val fullControl = Seq("x-amz-acl" -> "bucket-owner-full-control")
+    assertOk(world.request("PUT", "/bucket/full", headers = fullControl, body = "x", creds = Other))
+    for (ownership, full, plain) <- ShownOwners; (key, shown) <- Seq("full" -> full, "theirs" -> plain) do
+      val clue = s"$ownership $key"
+      own(world, ownership)
+      val answer = world.getAcl(s"/bucket/$key")
+      assertPrivate(answer, shown.toString)
+      assertOk(world.putAcl(s"/bucket/$key", body = String(answer, UTF_8)), clue)
+      val another = Seq(Creds, Other).map(_.account).find(_ != shown).get.toString
+      val refused = world.putAcl(s"/bucket/$key", body = policy(another, grant(another)))
+      if ownership.contains(ObjectOwnership.BucketOwnerEnforced) then
+        assertError(refused, 400, "AccessControlListNotSupported", clue)
+      else
+        assertError(refused, 501, "NotImplemented", clue)
+
+  test("each write's ACL is what GET ?acl answers; a copy and an overwrite take none over"):
+    for (method, path, query, headers, isObject, _) <- Writes if isObject && query.isEmpty; (name, acl) <- Served do
+      val world = aclWorld()
+      assertOk(world.putAcl("/bucket/k", Seq("x-amz-acl" -> "authenticated-read")))
+      val clue = s"$headers $name"
+      assertOk(world.request(method, path, query, headers :+ ("x-amz-acl" -> name)), clue)
+      assert(grants(world.getAcl(path)) == answered(acl), clue)
+      assertOk(world.request(method, path, query, headers), clue)
+      assert(grants(world.getAcl(path)) == answered(CannedAcl.Private), clue)
+      val ontoItself = Seq("x-amz-copy-source" -> "/bucket/k", "x-amz-metadata-directive" -> "REPLACE")
+      assertOk(world.request("PUT", "/bucket/k", headers = ontoItself), clue)
+      assert(grants(world.getAcl("/bucket/k")) == answered(CannedAcl.Private), clue)
+
+  test("a copy that asks for a public ACL needs more than a write grant, and may be public"):
+    val world = aclWorld()
+    val copy = Seq("x-amz-copy-source" -> "/bucket/k", "x-amz-acl" -> "public-read")
+    assertError(world.request("PUT", "/bucket/new", headers = copy, creds = Other), 403, "AccessDenied")
+    assert(!world.exists("/bucket/new"))
+    assertOk(world.request("PUT", "/bucket/new", headers = copy))
+    assert(aclOf(world, "/bucket/new") == CannedAcl.PublicRead)
+
+  test("a write's ACL is refused as PUT ?acl's is, by the block and as not served"):
+    val world = aclWorld()
+    for (method, path, query, headers, isObject, _) <- Writes if isObject do
+      def refused(acl: Seq[(String, String)], status: Int, code: String): String =
+        val body = UnreadBody()
+        val answer = world.stream(method, path, query, headers ++ acl, body, 5)
+        assertError(answer, status, code, s"$method $path $headers $acl")
+        assert(body.reads == 0 && body.cancelled && !world.exists("/bucket/new"), acl)
+        message(answer)
+      block(world, PublicAccessBlock())
+      for acl <- unservedHeaders(path) do assert(refused(acl, 501, "NotImplemented").contains(acl.head._1), acl)
+      block(world, PublicAccessBlock(blockPublicAcls = true))
+      for acl <- PublicHeaders do assert(refused(acl, 403, "AccessDenied").contains("BlockPublicAcls"), acl)
+
+  test("a backend that keeps no objects' ACLs answers NotImplemented"):
+    class WithoutAcls(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{putObjectAcl as _, *}
+    val world = World()
+    val handler = S3Handler(S3Config(), provider, WithoutAcls(world.backend), clock)
+    val request = signed("PUT", "/bucket/k", "acl", headers = Headers("x-amz-acl" -> "private"))
+    assertError(send(handler, request), 501, "NotImplemented")
 
   private def assertError(answer: (HttpResponse, Array[Byte]), status: Int, code: String, clue: String = ""): Unit =
     assert(answer._1.status == status, clue)
     assert(TestXml.child(TestXml.parse(answer._2), "Code").contains(code), clue)
+
+  private def message(answer: (HttpResponse, Array[Byte])): String =
+    TestXml.child(TestXml.parse(answer._2), "Message").get
 
   private def assertOk(answer: (HttpResponse, Array[Byte]), clue: String = ""): Unit =
     assert(answer._1.status == 200, s"$clue ${String(answer._2, UTF_8)}")
@@ -240,9 +395,6 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
     val world = World()
     for path <- Targets do assertPrivate(world.getAcl(path), owner)
 
-  test("an object's ACL shows the account that wrote it"):
-    assertPrivate(World().getAcl("/bucket/theirs"), stranger)
-
   test("private, and the GET's own answer, are accepted and change nothing"):
     val world = World()
     for path <- Targets :+ "/bucket/theirs" do
@@ -275,7 +427,7 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
     unsupported ++ grants ++ Seq(
       Seq("X-Amz-Grant-Read" -> s"id=$owner") -> "AccessControlListNotSupported",
       Seq("x-amz-acl" -> "private", "x-amz-grant-read" -> s"id=$owner") -> "AccessControlListNotSupported",
-      Seq("x-amz-acl" -> "private", "x-amz-acl" -> "public-read") -> "AccessControlListNotSupported",
+      Seq("x-amz-acl" -> "private", "x-amz-acl" -> "public-read") -> "InvalidArgument",
       Seq("x-amz-acl" -> "nonsense") -> "InvalidArgument",
       Seq("x-amz-acl" -> "PRIVATE") -> "InvalidArgument",
       Seq("x-amz-acl" -> "  ") -> "InvalidArgument",
@@ -284,10 +436,7 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
   test("PUT ?acl refuses any header that asks for more than private"):
     val world = World()
     for path <- Targets; (headers, code) <- BadHeaders do
-      // A bucket's ACL takes one value: two are refused before what they ask for is judged.
-      val differ = headers.filter(_._1 == "x-amz-acl").map(_._2).distinct.size > 1
-      val expected = if differ && path == "/bucket" then "InvalidArgument" else code
-      assertError(world.putAcl(path, headers), 400, expected, s"$path $headers")
+      assertError(world.putAcl(path, headers), 400, code, s"$path $headers")
 
   test("PUT ?acl refuses a body that says anything but what GET answers"):
     val world = World()
@@ -428,10 +577,7 @@ class AclOperationsSuite extends AnyFunSuite with HandlerTesting:
         if isObject then BadHeaders
         else (BadHeaders :+ (Seq("x-amz-acl" -> "bucket-owner-full-control") -> "AccessControlListNotSupported")).map:
           (headers, code) =>
-            val differ = headers.map(_._2).distinct.size > 1 && headers.forall(_._1 == "x-amz-acl")
-            val expected = if differ || code == "InvalidArgument" then "InvalidArgument"
-              else "InvalidBucketAclWithObjectOwnership"
-            headers -> expected
+            headers -> (if code == "InvalidArgument" then code else "InvalidBucketAclWithObjectOwnership")
       for (acl, code) <- bad do
         val clue = s"$method $path $headers $acl"
         val body = UnreadBody()

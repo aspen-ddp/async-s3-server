@@ -3,7 +3,8 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, KeyPattern, PublicRules}
+import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, KeyPattern, Permission,
+  PublicRules}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -12,7 +13,7 @@ import org.w3c.dom.Element
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 
-class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
+class ListOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val XEtag = "\"9dd4e461268c8034f5c8564e155c67a6\""
 
@@ -227,3 +228,20 @@ class ListOperationsSuite extends AnyFunSuite with HandlerTesting:
         (all, "", 200), (all, "prefix=x", 200)) do
       assert(listings(rules, query) == Seq(status, status), (rules, query))
     assert(headBucket(any) == 403 && headBucket(photos) == 403 && headBucket(all) == 200)
+
+  test("both listings show each object's owner by the bucket's Object Ownership as it is now"):
+    val world = AclWorld()
+    world.grant(Permission.Write)
+    for (key, headers) <- Seq("full" -> FullControl, "plain" -> Nil) do
+      assert(world.request("PUT", s"/bucket/$key", headers = headers, who = Some(Other))._1.status == 200)
+    for (ownership, full, plain) <- ShownOwners; query <- Seq("", "list-type=2&fetch-owner=true") do
+      world.own(ownership)
+      val (r, body) = world.request("GET", "/bucket", query)
+      assert(r.status == 200)
+      val shown = elements(TestXml.parse(body), "Contents").map: c =>
+        val owner = elements(c, "Owner").head
+        assert(TestXml.child(owner, "DisplayName") == TestXml.child(owner, "ID"))
+        TestXml.child(c, "Key").get -> TestXml.child(owner, "ID").get
+      val expected = Map("full" -> full, "plain" -> plain).withDefaultValue(Creds.account)
+      assert(shown.map(_._1) == Vector("accounts", "full", "plain", "private", "public"))
+      assert(shown.forall((key, owner) => owner == expected(key).toString), (ownership, query))

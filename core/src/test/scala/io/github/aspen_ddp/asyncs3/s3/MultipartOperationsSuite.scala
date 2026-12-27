@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.auth.{Credentials, SigV4}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
@@ -16,7 +16,7 @@ import org.w3c.dom.Element
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 
-class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
+class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   /** A handler over an in-memory backend holding bucket `bkt1`, and that backend. */
   private def setup(config: S3Config = S3Config()): (S3Handler, InMemoryBackend) =
@@ -535,3 +535,51 @@ class MultipartOperationsSuite extends AnyFunSuite with HandlerTesting:
       val (r, body) = complete(h, "k", id, parts, Headers("x-amz-checksum-type" -> value))
       assert(r.status == 400 && code(body).contains("InvalidRequest"), value)
     ok(complete(h, "k", id, parts, Headers("x-amz-checksum-type" -> "composite")))
+
+  private def begin(world: AclWorld, key: String, acl: Seq[(String, String)], who: Credentials): String =
+    TestXml.child(ok(world.request("POST", s"/bucket/$key", "uploads", acl, who = Some(who))), "UploadId").get
+
+  private def finish(world: AclWorld, key: String, id: String, who: Credentials): Unit =
+    val (r, _) = world.request("PUT", s"/bucket/$key", s"partNumber=1&uploadId=$id", body = "part", who = Some(who))
+    val etag = r.headers.get("ETag").get
+    ok(world.request("POST", s"/bucket/$key", s"uploadId=$id", body = "<CompleteMultipartUpload><Part>" +
+      s"<PartNumber>1</PartNumber><ETag>$etag</ETag></Part></CompleteMultipartUpload>", who = Some(who)))
+
+  test("a completed upload has the ACL it was begun with, also once ACLs are off or blocked"):
+    val world = AclWorld()
+    def unsigned() = world.request("GET", "/bucket/up", who = None)._1.status
+    val id = begin(world, "up", Seq("x-amz-acl" -> "public-read"), Creds)
+    world.own(Some(ObjectOwnership.BucketOwnerEnforced))
+    world.block(PublicAccessBlock(blockPublicAcls = true))
+    finish(world, "up", id, Creds)
+    assert(unsigned() == 403)
+    world.own(Some(ObjectOwnership.ObjectWriter))
+    assert(unsigned() == 200)
+    finish(world, "up", begin(world, "up", Nil, Creds), Creds)
+    assert(unsigned() == 403)
+
+  test("an upload's ACL is judged as it is begun, and nothing begins if it is refused"):
+    val world = AclWorld()
+    world.grant(Permission.Write)
+    for acl <- Seq("public-read", "authenticated-read") do
+      val answer = world.request("POST", "/bucket/up", "uploads", Seq("x-amz-acl" -> acl), who = Some(Other))
+      assert(refusal(answer) == (403, Some("AccessDenied")), acl)
+    val listed = Await.result(world.backend.listMultipartUploads(ListUploadsRequest(Always, "bucket")), 5.seconds)
+    assert(listed.uploads.isEmpty)
+    val id = begin(world, "up", FullControl, Other)
+    finish(world, "up", id, Other)
+    assert(world.info("bucket", "up").get.acl == ObjectAcl(bucketOwnerFullControl = true))
+
+  test("ListParts and ListMultipartUploads show the owner by the Object Ownership, and the initiator as it is"):
+    val world = AclWorld()
+    world.grant(Permission.Write)
+    val full = begin(world, "full", FullControl, Other)
+    val plain = begin(world, "plain", Nil, Other)
+    for (ownership, ofFull, ofPlain) <- ShownOwners do
+      world.own(ownership)
+      val uploads = elements(ok(world.request("GET", "/bucket", "uploads")), "Upload")
+      val parts = for (key, id) <- Seq("full" -> full, "plain" -> plain) yield
+        ok(world.request("GET", s"/bucket/$key", s"uploadId=$id", who = Some(Other)))
+      for shown <- Seq(uploads, parts) do
+        assert(shown.map(nested(_, "Owner", "ID").get) == Seq(ofFull, ofPlain).map(_.toString), ownership)
+        assert(shown.map(nested(_, "Initiator", "ID").get).forall(_ == Other.account.toString), ownership)

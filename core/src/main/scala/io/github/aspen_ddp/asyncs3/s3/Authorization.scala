@@ -146,12 +146,9 @@ object Authorization:
     val isPrivate = asked match
       case AskedAcl.Served(acl) => acl.canned == CannedAcl.Private && (onObject || !acl.bucketOwnerFullControl)
       case AskedAcl.Unserved(_, _) => false
-    val isPublic = asked match
-      case AskedAcl.Served(acl) => acl.canned != CannedAcl.Private
-      case AskedAcl.Unserved(_, public) => public
     if !access.aclsEnabled && !isPrivate then
       Left(S3Error.AccessControlListNotSupported())
-    else if isPublic && access.block.exists(_.blockPublicAcls) then
+    else if asked.isPublic && access.block.exists(_.blockPublicAcls) then
       Left(S3Error.AccessDenied(
         "Access Denied: the bucket's public access block setting BlockPublicAcls refuses public ACLs"))
     else
@@ -159,8 +156,8 @@ object Authorization:
         case AskedAcl.Unserved(what, _) => Left(S3Error.NotImplemented(s"$what is not implemented"))
         case AskedAcl.Served(_) => Right(())
 
-  /** Whether a bucket or an object of it may be given `acl`. A backend calls it on the access its change replaces.
-    * `Private` is always taken.
+  /** Whether a bucket or an object of it may be given `acl`. A backend calls it on the access that its change of a
+    * bucket's ACL replaces. `Private` is always taken.
     */
   def takesAcl(access: BucketAccess, acl: CannedAcl): Either[S3Error, Unit] =
     takesAsked(access, AskedAcl.Served(ObjectAcl(acl)), onObject = false)
@@ -200,12 +197,14 @@ object Authorization:
       ownedBy(expectedOwners)(access).flatMap: _ =>
         Either.cond(actions.forall(allows(requester, _, access, key, prefix)), (), S3Error.AccessDenied())
 
-  /** What a write with `precondition` is checked for. As on AWS, `If-Match` needs `s3:GetObject` too, since its outcome
-    * tells of the object there; `If-None-Match` does not.
+  /** What a write with `precondition` that asks for an ACL is checked for. As on AWS, `If-Match` needs `s3:GetObject`
+    * too, since its outcome tells of the object there; `If-None-Match` does not. A public ACL needs `s3:PutObjectAcl`.
     */
-  def writing(precondition: Option[WritePrecondition]): Seq[S3Action] = precondition match
-    case Some(WritePrecondition.IfMatch(_)) => Seq(S3Action.PutObject, S3Action.GetObject)
-    case Some(WritePrecondition.IfNoneMatch) | None => Seq(S3Action.PutObject)
+  def writing(precondition: Option[WritePrecondition], asked: Option[AskedAcl]): Seq[S3Action] =
+    val reads = precondition match
+      case Some(WritePrecondition.IfMatch(_)) => Some(S3Action.GetObject)
+      case Some(WritePrecondition.IfNoneMatch) | None => None
+    Seq(S3Action.PutObject) ++ reads ++ Option.when(asked.exists(_.isPublic))(S3Action.PutObjectAcl)
 
   /** What a delete with `condition` is checked for. As on AWS, an ETag to match needs `s3:GetObject` too, and `*` does
     * not. AWS does not say what a size or a date needs; they tell as much as an ETag, so they need the same.
@@ -217,7 +216,7 @@ object Authorization:
       Seq(S3Action.DeleteObject)
 
   /** The check of the bucket's owner alone: that each of `expectedOwners` is its id. */
-  private def ownedBy(expectedOwners: Seq[String]): Authorize =
+  private[s3] def ownedBy(expectedOwners: Seq[String]): Authorize =
     access => Either.cond(expectedOwners.forall(_ == access.owner.toString), (), S3Error.AccessDenied())
 
   /** The check that the requester may perform every one of `actions` on the request's bucket or object, whose owner
@@ -229,6 +228,15 @@ object Authorization:
       case Resource.Object(name, key) => (name, Some(key))
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
     authorizeAll(context.requester, actions, bucket, key, expectedOwners(request))
+
+  /** The check of a write of the request's object: the requester's rights, then the ACL asked for. */
+  private[s3] def ofWrite(request: S3Request, context: RequestContext, precondition: Option[WritePrecondition],
+    asked: Option[AskedAcl]): Authorize =
+    alsoTaking(ofRequest(request, context, writing(precondition, asked)*), asked, onObject = true)
+
+  /** `rights`, then whether the ACL asked for, if any, may be set (`takesAsked`), on the same access. */
+  private[s3] def alsoTaking(rights: Authorize, asked: Option[AskedAcl], onObject: Boolean): Authorize =
+    access => rights(access).flatMap(_ => asked.fold(Right(()))(takesAsked(access, _, onObject)))
 
   /** `x-amz-expected-bucket-owner`'s check alone, where the requester's rights are checked later. */
   private[s3] def ofExpectedOwner(request: S3Request): Authorize = ownedBy(expectedOwners(request))

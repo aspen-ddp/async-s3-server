@@ -33,13 +33,16 @@ object JudgedBackend:
   /** Everyone may read every object, and list nothing. */
   val ReadOnly: BucketAccess = public(PublicRules(read = ReadAll))
 
+  /** Everyone may read and list every object. */
+  val Listed: BucketAccess = public(PublicRules(read = ReadAll, listAll = true))
+
   /** What gives `account` every object of a bucket, by name, and whether it is then told that `missing` is missing. */
   def readers(account: AccountId, missing: String): Seq[(String, BucketAccess, Boolean)] = Seq(
     ("owner", BucketAccess(account), true),
     ("read grant", BucketAccess(Someone, Map(account -> Set(Permission.Read))), true),
     ("read by everyone", ReadOnly, false),
     ("write grant, read by everyone", ReadOnly.copy(grants = Map(account -> Set(Permission.Write))), false),
-    ("listing of all", public(PublicRules(read = ReadAll, listAll = true)), true),
+    ("listing of all", Listed, true),
     ("listing of the key's prefix",
       public(PublicRules(read = ReadAll, listPrefixes = Vector(KeyPattern(missing.dropRight(1), prefix = true)))),
       true),

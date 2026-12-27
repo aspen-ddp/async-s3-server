@@ -12,6 +12,11 @@ enum AskedAcl:
     */
   case Unserved(what: String, public: Boolean)
 
+  /** Whether it asks to let everyone, or every account, in. */
+  def isPublic: Boolean = this match
+    case Served(acl) => acl.canned != CannedAcl.Private
+    case Unserved(_, public) => public
+
 /** The ACL headers a write, or a PUT of an ACL, may carry: `x-amz-acl` and `x-amz-grant-*`. */
 object AclHeaders:
   private val Acl = "x-amz-acl"
@@ -51,18 +56,13 @@ object AclHeaders:
         case BucketOwnerFullControl if onObject => AskedAcl.Served(ObjectAcl(bucketOwnerFullControl = true))
         case other => unserved(other)
 
+  /** The ACL a write stores: private without one. What is not served is refused by the write's `authorize`
+    * (`Authorization.ofWrite`), before anything is stored; it counts as private here.
+    */
+  def toStore(asked: Option[AskedAcl]): ObjectAcl = asked match
+    case Some(AskedAcl.Served(acl)) => acl
+    case Some(AskedAcl.Unserved(_, _)) | None => ObjectAcl()
+
   /** The name of the first `x-amz-grant-*` header, in lower case. */
   private def grantHeader(headers: Headers): Option[String] =
     headers.entries.map((name, _) => name.toLowerCase(Locale.ROOT)).find(_.startsWith(GrantPrefix))
-
-  /** Accepts `x-amz-acl: private`, and on an object `bucket-owner-full-control`, which is true of every object here.
-    * A value that is no canned ACL is `InvalidArgument`; another canned one, or any `x-amz-grant-*` header, is
-    * `AccessControlListNotSupported`. Every value of a repeated header counts.
-    */
-  def check(headers: Headers, onObject: Boolean): Either[S3Error, Unit] =
-    val values = headers.getAll(Acl).map(_.trim)
-    val accepted = if onObject then Set("private", BucketOwnerFullControl) else Set("private")
-    values.find(!CannedAcls(_)) match
-      case Some(unknown) => Left(S3Error.InvalidArgument(s"Unknown $Acl", Some(Acl -> unknown)))
-      case None => Either.cond(grantHeader(headers).isEmpty && values.forall(accepted), (),
-        S3Error.AccessControlListNotSupported())

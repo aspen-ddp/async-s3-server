@@ -2,9 +2,9 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.storage.*
-import scala.concurrent.Future
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import java.nio.charset.StandardCharsets.UTF_8
+import scala.concurrent.Future
 
 /** GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy and GetBucketPolicyStatus: the bucket owner's alone. */
 class PolicyOperationsSuite extends PublicAccessTesting:

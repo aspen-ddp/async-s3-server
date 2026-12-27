@@ -78,7 +78,8 @@ final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksum
 
 /** An object's metadata. `etag` has no quotes: 32 lowercase hex digits, or `<hex>-<parts>` for a multipart object.
   * `lastModified` is kept to the millisecond. `partsCount` is set for multipart objects. `versionId` is `None`
-  * until versioning (Phase 3).
+  * until versioning (Phase 3). `owner` is the account that wrote the object, whoever is shown as its owner. `acl` is
+  * what the core judges a read on; a stored one that a backend does not know, or finds damaged, is `ObjectAcl()`.
   */
 final case class ObjectInfo(
   key: String,
@@ -89,7 +90,8 @@ final case class ObjectInfo(
   metadata: ObjectMetadata = ObjectMetadata(),
   checksum: Option[Checksum] = None,
   partsCount: Option[Int] = None,
-  versionId: Option[String] = None)
+  versionId: Option[String] = None,
+  acl: ObjectAcl = ObjectAcl())
 
 /** Bytes `first` to `last` inclusive, within the object (`0 <= first <= last < size`). */
 final case class ByteRange(first: Long, last: Long):
@@ -152,6 +154,9 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
   * With a `precondition`, the object is replaced only if `WritePrecondition.check` passes on the object it replaces
   * at the moment of the commit; otherwise the call fails with the check's error and changes nothing. A backend may
   * also fail so before reading `body`, which it then cancels.
+  *
+  * The object's ACL is `acl`, whatever the one it replaces had. `authorize` has judged it: a write that passed stores
+  * it, though the bucket's settings change under it.
   */
 final case class PutObjectRequest(
   authorize: Authorize,
@@ -162,7 +167,8 @@ final case class PutObjectRequest(
   digests: Future[BodyDigests],
   owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
-  precondition: Option[WritePrecondition] = None)
+  precondition: Option[WritePrecondition] = None,
+  acl: ObjectAcl = ObjectAcl())
 
 /** A CopyObject: `key` of `bucket` becomes a copy of `source`, replacing any object there. There is no body; the
   * backend copies, ideally without moving data, and whatever later happens to the source or the copy leaves the
@@ -170,12 +176,14 @@ final case class PutObjectRequest(
   *
   * The copy has the source's content, size, ETag, checksum, parts count and part boundaries, so `partNumber` reads
   * work on a copy of a multipart object as on the source. Its owner is `owner`, its last-modified the time of the
-  * copy, and its metadata `metadata` (`x-amz-metadata-directive: REPLACE`) or, with `None` (`COPY`), the source's.
+  * copy, and its metadata `metadata` (`x-amz-metadata-directive: REPLACE`) or, with `None` (`COPY`), the source's. Its
+  * ACL is `acl`, never the source's, onto itself too.
   * The source may be in another bucket, or be `key` itself (the core refuses that without new metadata).
   *
-  * `selectSource` judges the source (the `x-amz-copy-source-if-*` conditions and what else depends on the source):
-  * it sees the info of exactly what is then copied, from one snapshot, and its `Left` fails the call. A backend that
-  * retries may call it again, on the source as it then is. `precondition` is on the object replaced, as for
+  * `selectSource` judges the source (whether its ACL lets the requester read it, the `x-amz-copy-source-if-*`
+  * conditions and what else depends on the source): it must be called, sees the info of exactly what is then copied,
+  * from one snapshot, and its `Left` fails the call. A backend that retries calls it again, on the source as it then
+  * is. `precondition` is on the object replaced, as for
   * `PutObjectRequest`, and is judged last: a missing source, then `selectSource`, fail the call before it. A missing
   * source is `NoSuchBucket` or `NoSuchKey`, a missing target bucket `NoSuchBucket`; a call that fails for any of these
   * changes nothing.
@@ -192,15 +200,18 @@ final case class CopyObjectRequest(
   owner: AccountId,
   metadata: Option[ObjectMetadata] = None,
   selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
-  precondition: Option[WritePrecondition] = None)
+  precondition: Option[WritePrecondition] = None,
+  acl: ObjectAcl = ObjectAcl())
 
 /** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
-  * fail (precondition, `304`, `InvalidRange`), `Right(range)` to serve that range or, with `None`, all of it. A
-  * range not within the object (`0 <= first <= last < size`) fails `InvalidRange` rather than serving a short body.
+  * fail (its ACL does not let the requester read it, precondition, `304`, `InvalidRange`), `Right(range)` to serve that
+  * range or, with `None`, all of it. A range not within the object (`0 <= first <= last < size`) fails `InvalidRange`
+  * rather than serving a short body.
   * With `partNumber` (the core never sends a range with it), `select` decides the conditions only, then the backend
   * serves that part: of a multipart object, the part's bytes as `range`; of any other object, part 1 is the whole
   * object (`range = None`). A part past the count → `InvalidPart`; a zero-length part → `InvalidRange` (no
-  * `ByteRange` is empty).
+  * `ByteRange` is empty). A backend must call `select` before it fails for anything about the object or serves it:
+  * `authorize` may have passed only because the object's ACL is yet to be judged.
   */
 final case class GetObjectRequest(
   authorize: Authorize,
@@ -210,7 +221,15 @@ final case class GetObjectRequest(
   versionId: Option[String] = None,
   partNumber: Option[Int] = None)
 
+/** A HeadObject, which answers the object's info. As `authorize` may have passed only because the object's ACL is yet
+  * to be judged, the core judges that info before it shows any of it.
+  */
 final case class HeadObjectRequest(authorize: Authorize, bucket: String, key: String, versionId: Option[String] = None)
+
+/** A PutObjectAcl: the object's `acl.canned` becomes `acl`, and all else of it stays, `acl.bucketOwnerFullControl`,
+  * ETag and last-modified included. `authorize` also judges whether the object may be given `acl`.
+  */
+final case class PutObjectAclRequest(authorize: Authorize, bucket: String, key: String, acl: CannedAcl)
 
 /** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
   * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
@@ -256,6 +275,7 @@ final case class ListObjectsResult(
   truncated: Boolean,
   nextAfter: Option[String])
 
+/** `owner` is the account that began the upload, and `acl` the completed object's. */
 final case class UploadInfo(
   key: String,
   uploadId: String,
@@ -263,9 +283,13 @@ final case class UploadInfo(
   owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
-  checksumType: Option[ChecksumType] = None)
+  checksumType: Option[ChecksumType] = None,
+  acl: ObjectAcl = ObjectAcl())
 
-/** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. */
+/** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. `acl`, which
+  * `authorize` has judged, is kept with the upload, and the completed object gets it, whatever the bucket's settings
+  * are by then.
+  */
 final case class CreateUploadRequest(
   authorize: Authorize,
   bucket: String,
@@ -273,7 +297,8 @@ final case class CreateUploadRequest(
   owner: AccountId,
   metadata: ObjectMetadata = ObjectMetadata(),
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
-  checksumType: Option[ChecksumType] = None)
+  checksumType: Option[ChecksumType] = None,
+  acl: ObjectAcl = ObjectAcl())
 
 /** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. The backend checks that the upload
   * exists (`NoSuchUpload`, also for an upload of another key) before reading the body, and again when it commits
@@ -507,6 +532,11 @@ trait StorageBackend:
     Future.failed(S3Error.NotImplemented("CopyObject is not implemented"))
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
+  /** See `PutObjectAclRequest`. It fails `NoSuchBucket` or `NoSuchKey`. The default refuses it, so backends need not
+    * implement it.
+    */
+  def putObjectAcl(request: PutObjectAclRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutObjectAcl is not implemented"))
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
     * mention. An identifier that `authorize` refuses, or else whose condition fails, has that error as its result and

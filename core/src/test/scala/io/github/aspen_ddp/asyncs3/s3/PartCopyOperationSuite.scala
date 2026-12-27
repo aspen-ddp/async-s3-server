@@ -4,16 +4,16 @@ import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, CopySource, CreateBucketRequest, CreateUploadRequest,
-  InMemoryBackend, ListPartsRequest, ObjectInfo, PartInfo, PutObjectRequest}
+  InMemoryBackend, ListPartsRequest, ObjectInfo, PartInfo, PutObjectRequest, StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
-import scala.concurrent.{Await, Future}
+import scala.concurrent.{Await, ExecutionContext, Future}
 
 /** UploadPartCopy, and the empty GetObjectTagging that AWS CLI 2 needs before one. */
-class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
+class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val GiB5 = 5L << 30
   private val Source = ObjectInfo("k", 11, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"))
@@ -22,10 +22,11 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
   private val Before = "Sun, 06 Dec 2026 08:09:09 GMT"
   private val At = "Sun, 06 Dec 2026 08:09:10 GMT"
 
-  /** Its copy judges `select` on `source`, and answers `Part`. */
+  /** Its copy checks the source's bucket, judges `select` on `source`, and answers `Part`. */
   private def stub(source: ObjectInfo = Source): PartCopyStubBackend =
     PartCopyStubBackend(InMemoryBackend(clock)): request =>
-      request.select(source).fold(Future.failed, _ => Future.successful(Part))
+      request.authorizeSource(JudgedBackend.Listed).flatMap(_ => request.select(source))
+        .fold(Future.failed, _ => Future.successful(Part))
 
   private def copy(backend: PartCopyStubBackend, headers: Seq[(String, String)] = Nil, from: String = "/src/k",
     query: String = "partNumber=3&uploadId=u"): (HttpResponse, Array[Byte]) =
@@ -185,3 +186,38 @@ class PartCopyOperationSuite extends AnyFunSuite with HandlerTesting:
       assert(code(body).contains(if told then "NoSuchKey" else "AccessDenied"), name)
       val (gone, goneBody) = ask("/b/missing", "none")
       assert(gone.status == 404 && code(goneBody).contains("NoSuchUpload"), name)
+
+  /** `Other` begins an upload of `/target/dst`. */
+  private def begin(world: AclWorld): String =
+    await(world.backend.createMultipartUpload(CreateUploadRequest(Always, "target", "dst", Other.account))).uploadId
+
+  private def copyPart(world: AclWorld, upload: String, key: String, headers: (String, String)*) =
+    world.request("PUT", "/target/dst", s"partNumber=1&uploadId=$upload",
+      ("x-amz-copy-source" -> s"/bucket/$key") +: headers, who = Some(Other))
+
+  private def partsOf(world: AclWorld, upload: String): Vector[PartInfo] =
+    await(world.backend.listParts(ListPartsRequest(Always, "target", "dst", upload))).parts
+
+  test("a part is copied from what its object's ACL gives; a private source tells no more than a missing one"):
+    for (key, who, allowed) <- ByAcl if who.isDefined do
+      val world = AclWorld()
+      val upload = begin(world)
+      assert(copyPart(world, upload, key)._1.status == (if allowed then 200 else 403), key)
+      assert(partsOf(world, upload).size == (if allowed then 1 else 0), key)
+    val world = AclWorld()
+    val upload = begin(world)
+    val etag = world.info("bucket", "private").get.etag
+    for
+      key <- Seq("private", "missing")
+      headers <- Seq(Nil, Seq("x-amz-copy-source-if-none-match" -> etag), Seq("x-amz-copy-source-if-match" -> "no"),
+        Seq(range("bytes=100-200")))
+    do
+      assert(refusal(copyPart(world, upload, key, headers*)) == (403, Some("AccessDenied")), s"$key $headers")
+
+  test("a part copied by a backend that never called select is not answered as copied"):
+    class Unasked(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{uploadPartCopy as _, *}
+      override def uploadPartCopy(request: UploadPartCopyRequest)(using ExecutionContext): Future[PartInfo] =
+        inner.uploadPartCopy(request.copy(select = _ => Right(None)))
+    val world = AclWorld(Unasked(_))
+    assert(refusal(copyPart(world, begin(world), "public")) == (403, Some("AccessDenied")))

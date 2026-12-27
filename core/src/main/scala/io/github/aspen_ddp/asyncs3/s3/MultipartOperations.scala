@@ -3,9 +3,9 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, Checksum, ChecksumType, CompleteUploadRequest,
-  CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart, ObjectInfo, StorageBackend,
-  UploadInfo, UploadPartRequest}
+import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, BucketAccess, Checksum, ChecksumType,
+  CompleteUploadRequest, CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart,
+  ObjectInfo, StorageBackend, UploadInfo, UploadPartRequest}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
@@ -28,17 +28,18 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     val checked =
       for
         _ <- ObjectHeaders.refused(headers).toLeft(())
-        _ <- AclHeaders.check(headers, onObject = true)
+        acl <- AclHeaders.parse(headers, onObject = true)
         metadata <- ObjectHeaders.metadata(headers)
         checksum <- checksumConfig(headers)
-      yield (metadata, checksum)
+      yield (acl, metadata, checksum)
     checked match
       case Left(error) => Future.failed(error)
-      case Right((metadata, checksum)) =>
-        val authorize = Authorization.ofRequest(request, context, S3Action.PutObject)
+      case Right((acl, metadata, checksum)) =>
+        // The ACL is judged here alone: the completed object gets it whatever the bucket's settings are by then.
+        val authorize = Authorization.ofWrite(request, context, None, acl)
         backend
           .createMultipartUpload(CreateUploadRequest(authorize, bucket, key, context.account, metadata,
-            checksum.map(_._1), checksum.map(_._2)))
+            checksum.map(_._1), checksum.map(_._2), AclHeaders.toStore(acl)))
           .map: upload =>
             val w = XmlWriter()
             w.open("InitiateMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -90,7 +91,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
           objectSize <- parseObjectSize(headers)
           checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(Authorization.ofRequest(request, context, Authorization.writing(precondition)*),
+        yield CompleteUploadRequest(Authorization.ofWrite(request, context, precondition, None),
           bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
       info <- backend.completeMultipartUpload(parsed)
@@ -118,15 +119,16 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     parsed match
       case Left(error) => Future.failed(error)
       case Right((maxParts, marker)) =>
-        val authorize = Authorization.ofRequest(request, context, S3Action.ListMultipartUploadParts)
-        backend.listParts(ListPartsRequest(authorize, bucket, key, uploadIdOf(request), marker, maxParts)).map: r =>
+        val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.ListMultipartUploadParts))
+        val list = ListPartsRequest(seen.authorize, bucket, key, uploadIdOf(request), marker, maxParts)
+        backend.listParts(list).map: r =>
           val w = XmlWriter()
           w.open("ListPartsResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Bucket", bucket).leaf("Key", key).leaf("UploadId", r.upload.uploadId)
           w.leaf("PartNumberMarker", marker.getOrElse(0).toString)
           r.parts.lastOption.foreach(p => w.leaf("NextPartNumberMarker", p.partNumber.toString))
           w.leaf("MaxParts", maxParts.toString).leaf("IsTruncated", r.truncated.toString)
-          people(w, r.upload.owner)
+          people(w, r.upload, seen.last)
           w.leaf("StorageClass", "STANDARD")
           checksumConfig(w, r.upload)
           for p <- r.parts do
@@ -157,11 +159,12 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
         val keyMarker = q.get("key-marker").filter(_.nonEmpty)
         // AWS ignores upload-id-marker without key-marker.
         val uploadIdMarker = keyMarker.flatMap(_ => q.get("upload-id-marker").filter(_.nonEmpty))
-        val authorize = Authorization.ofRequest(request, context, S3Action.ListBucketMultipartUploads)
+        val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.ListBucketMultipartUploads))
         backend
-          .listMultipartUploads(ListUploadsRequest(authorize, bucket, prefix, delimiter, keyMarker, uploadIdMarker,
-            maxUploads))
+          .listMultipartUploads(ListUploadsRequest(seen.authorize, bucket, prefix, delimiter, keyMarker,
+            uploadIdMarker, maxUploads))
           .map: r =>
+            val access = seen.last
             val w = ListOperations.Writer(urlEncoded)
             w.open("ListMultipartUploadsResult", "xmlns" -> XmlWriter.S3Namespace)
             w.leaf("Bucket", bucket)
@@ -176,7 +179,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
             for u <- r.uploads do
               w.open("Upload")
               w.encoded("Key", u.key).leaf("UploadId", u.uploadId)
-              people(w.xml, u.owner)
+              people(w.xml, u, access)
               w.leaf("StorageClass", "STANDARD")
               w.leaf("Initiated", BucketOperations.IsoDate.format(u.initiated))
               for (alg, kind) <- u.checksumAlgorithm.zip(Multipart.checksumType(u)) do
@@ -218,10 +221,13 @@ object MultipartOperations:
         case ChecksumType.FullObject => c.base64
       w.leaf("Checksum" + c.algorithm.name, value).leaf("ChecksumType", typeName(c.checksumType))
 
-  private def people(w: XmlWriter, owner: AccountId): Unit =
-    val id = owner.toString
-    w.open("Initiator").leaf("ID", id).leaf("DisplayName", id).close()
-    w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
+  /** The upload's initiator, the account that began it, and the owner shown, in a bucket whose access is `access`. */
+  private def people(w: XmlWriter, upload: UploadInfo, access: BucketAccess): Unit =
+    def person(role: String, account: AccountId): Unit =
+      val id = account.toString
+      w.open(role).leaf("ID", id).leaf("DisplayName", id).close()
+    person("Initiator", upload.owner)
+    person("Owner", Authorization.shownOwner(access, upload.owner, upload.acl))
 
   private def checksumConfig(w: XmlWriter, upload: UploadInfo): Unit =
     for (alg, kind) <- upload.checksumAlgorithm.zip(Multipart.checksumType(upload)) do

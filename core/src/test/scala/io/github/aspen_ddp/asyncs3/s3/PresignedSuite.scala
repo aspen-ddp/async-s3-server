@@ -3,7 +3,8 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, CreateBucketRequest, DeletePublicAccessBlockRequest,
+  InMemoryBackend, ObjectOwnership}
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -99,6 +100,22 @@ class PresignedSuite extends AnyFunSuite with HandlerTesting:
         val (r, body) = send(h, request)
         assert(r.status == 400 && code(body).contains("AccessControlListNotSupported"), name)
       assert(get(h, "/b/k")._1.status == 404, name)
+
+  test("an owner's presigned PUT with a public ACL in its URL makes a public object"):
+    val inner = InMemoryBackend(clock)
+    val unblocked =
+      for
+        _ <- inner.createBucket(CreateBucketRequest("b", Creds.account, ObjectOwnership.ObjectWriter))
+        _ <- inner.deletePublicAccessBlock(DeletePublicAccessBlockRequest(Authorize.Always, "b"))
+      yield ()
+    Await.result(unblocked, 5.seconds)
+    val h = new S3Handler(S3Config(), provider, inner, clock)
+    assert(put(h, "/b/k", "x-amz-acl=public-read")._1.status == 200)
+    assert(put(h, "/b/closed")._1.status == 200)
+    def unsigned(path: String) = send(h, HttpRequest("GET", path, "", Headers("Host" -> "x"), ByteStream.empty))
+    val (r, body) = unsigned("/b/k")
+    assert(r.status == 200 && text(body) == "hello")
+    assert(unsigned("/b/closed")._1.status == 403)
 
   test("tagging in the URL is refused as the header is"):
     val h = handler()

@@ -1,27 +1,50 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.Requester
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
-/** One request's read of the object `key` of a bucket, which `check` must allow. It keeps from a requester who may read
-  * but not list that the key is missing, as S3 does: they get `AccessDenied`. That is judged on the access the read
-  * itself was, so the backend is given `authorize` in place of `check`.
+/** One request's read of the object `key` of a bucket, whose owner must be each of `expectedOwners`. Where only the
+  * object's ACL can allow it, the backend is let pass (`authorize`), and the object's info is judged as soon as it is
+  * known (`found`): whoever reads through this must do so before anything else is done with the info, and must not
+  * answer unless `isJudged`.
+  *
+  * It keeps from a requester who may read but not list that the key is missing, as S3 does: they get `AccessDenied`,
+  * as for an object they may not read. That is judged on the access the read itself was.
   */
-private[s3] final class JudgedRead(requester: Requester, key: String, check: Authorize):
-  /** The access `check` last passed. The backend may call from any thread. */
+private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String]):
+  // All volatile, as the backend may call from any thread.
+  /** The access `authorize` last passed, `None` once it has refused one since. */
   @volatile private var passed: Option[BucketAccess] = None
+  @volatile private var judged = false
   @volatile private var exists = false
 
-  /** `check`, remembering the access it last passed. */
+  /** Passes an access that allows the read, and one that leaves it to the object's ACL. */
   val authorize: Authorize = access =>
-    val result = check(access)
-    if result.isRight then passed = Some(access)
-    result
+    val reading = Authorization.ownedBy(expectedOwners)(access)
+      .map(_ => Authorization.reading(requester, access, key))
+      .getOrElse(ReadAccess.Refused)
+    judged = reading == ReadAccess.Allowed
+    passed = Option.when(reading != ReadAccess.Refused)(access)
+    Either.cond(passed.isDefined, (), S3Error.AccessDenied())
 
-  /** The object was there: a `NoSuchKey` after this is not of `key`, but of what a copy was to replace. */
-  def found(): Unit = exists = true
+  /** The object was there, with `info`: `AccessDenied` unless the access last passed allows reading it. A `NoSuchKey`
+    * after this is not of `key`, but of what a copy was to replace.
+    */
+  def found(info: ObjectInfo): Either[S3Error, Unit] =
+    judged = passed.exists: access =>
+      Authorization.reading(requester, access, key) match
+        case ReadAccess.Allowed => true
+        case ReadAccess.ByObjectAcl => Authorization.objectAclAllows(requester, access, info.acl)
+        case ReadAccess.Refused => false
+    if judged then exists = true
+    Either.cond(judged, (), S3Error.AccessDenied())
+
+  /** Whether the read is allowed. It is not while it is the object's ACL that decides, and the info has not been
+    * `found` since the access was passed.
+    */
+  def isJudged: Boolean = judged
 
   /** `read`, whose `NoSuchKey`, thrown or not, becomes `AccessDenied` for a requester who may not list `key`. */
   def hiding[T](read: => Future[T])(using ExecutionContext): Future[T] =

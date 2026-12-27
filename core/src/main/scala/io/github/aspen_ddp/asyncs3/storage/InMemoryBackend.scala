@@ -134,6 +134,11 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     orThrow(Authorization.takesAcl(b.access, request.acl))
     b.acl = request.acl
 
+  override def putObjectAcl(request: PutObjectAclRequest): Future[Unit] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    val obj = stored(b, request.key)
+    b.objects(request.key) = obj.copy(info = obj.info.copy(acl = obj.info.acl.copy(canned = request.acl)))
+
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")
 
@@ -175,7 +180,8 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       lastModified = clock.instant().truncatedTo(ChronoUnit.MILLIS),
       owner = request.owner,
       metadata = request.metadata,
-      checksum = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d))))
+      checksum = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d))),
+      acl = request.acl)
     b.objects(request.key) = StoredObject(info, chunks)
     info
 
@@ -188,7 +194,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     orThrow(request.selectSource(source.info))
     checkPrecondition(b, request.key, request.precondition)
     val info = source.info.copy(key = request.key, lastModified = now(), owner = request.owner,
-      metadata = request.metadata.getOrElse(source.info.metadata))
+      metadata = request.metadata.getOrElse(source.info.metadata), acl = request.acl)
     b.objects(request.key) = source.copy(info = info)
     info
 
@@ -267,7 +273,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     // A counter first, so ids sort by creation; then randomness, so ids are not guessable from one another.
     val id = f"$uploadCount%016x${java.util.concurrent.ThreadLocalRandom.current().nextLong()}%016x"
     val info = UploadInfo(request.key, id, now(), request.owner, request.metadata, request.checksumAlgorithm,
-      request.checksumType)
+      request.checksumType, request.acl)
     b.uploads(id) = Upload(info)
     info
 
@@ -306,7 +312,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
         checkPrecondition(b, request.key, request.precondition)
         val info = ObjectInfo(request.key, c.size, c.etag, now(), up.info.owner, up.info.metadata, c.checksum,
-          Some(c.parts.size))
+          Some(c.parts.size), acl = up.info.acl)
         val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)
         b.objects(request.key) = StoredObject(info, chunks, c.parts.map(_.size), c.parts.map(_.checksum))
         b.uploads.remove(request.uploadId)

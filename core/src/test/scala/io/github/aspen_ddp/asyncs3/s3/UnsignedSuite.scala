@@ -126,6 +126,24 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       assert(world.ask(unsigned("GET", "/private", "uploads"))._1.status == 403, acl)
       assert(world.ask(signed("GET", "/private", "uploads", creds = Other))._1.status == 403, acl)
 
+  test("an object is read by its ACL as by a policy, and only where ACLs count"):
+    val world = World()
+    world.setAcl("private", CannedAcl.Private)
+    val open = signed("PUT", "/private/open", headers = Headers("x-amz-acl" -> "public-read", "Content-Length" -> "0"))
+    assert(world.ask(open)._1.status == 200)
+    for method <- Seq("GET", "HEAD") do
+      val same = content(world.ask(signed(method, "/private/open")))
+      assert(content(world.ask(unsigned(method, "/private/open"))) == same && same._1 == 200, method)
+      for path <- Seq("/private/k", "/private/missing") do
+        val request = unsigned(method, path)
+        assertError(request, world.ask(request), 403, "AccessDenied")
+    world.block("private", PublicAccessBlock(ignorePublicAcls = true))
+    // What cannot be given by an ACL costs no more than the one call that checks the bucket.
+    world.calls = Vector.empty
+    val ignored = unsigned("GET", "/private/open")
+    assertError(ignored, world.ask(ignored), 403, "AccessDenied")
+    assert(world.calls == Vector("getObject"))
+
   test("ranges, conditions and parts are as for a signed request"):
     val world = World()
     val etag = world.ask(unsigned("HEAD", "/bucket/k"))._1.headers.get("ETag").get
@@ -212,6 +230,22 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     assert(operations.collect { case Right(o) => o }.toSet == Operation.values.toSet -- Authorization.Unsigned)
     val world = World()
     for i <- operations.indices do assertUntouched(world, refused(_)(i))
+
+  test("a public bucket and object ACL gives an account no other operation"):
+    val world = World()
+    world.setAcl("bucket", CannedAcl.PublicRead)
+    val open = signed("PUT", "/bucket/k", "acl", headers = Headers("x-amz-acl" -> "public-read"))
+    assert(world.ask(open)._1.status == 200)
+    // The policy gives nothing, so that only the ACLs do.
+    world.block("bucket", PublicAccessBlock(restrictPublicBuckets = true))
+    assert(world.ask(signed("GET", "/bucket/k", creds = Other))._1.status == 200)
+    // Every account's, or judged after a body that these requests lack.
+    val others = Set(Operation.ListBuckets, Operation.CreateBucket, Operation.DeleteObjects,
+      Operation.CompleteMultipartUpload)
+    for request <- refused(ByteStream.empty) if !Router.route(request).exists(r => others(r.operation)) do
+      val headers = Headers(request.headers.entries.filterNot(_._1 == "Host")*)
+      val sent = signed(request.method, request.rawPath, request.rawQuery, headers = headers, creds = Other)
+      assertError(sent, world.ask(sent), 403, "AccessDenied")
 
   test("what does not route is AccessDenied"):
     val world = World()

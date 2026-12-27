@@ -3,16 +3,15 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, CopySource, CreateBucketRequest,
-  InMemoryBackend, ObjectInfo, ObjectMetadata, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
-import scala.concurrent.Await
+import scala.concurrent.{Await, Future}
 import scala.concurrent.duration.*
 
-class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
+class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val Source = ObjectInfo("k", 3, "abc", Instant.parse("2026-12-06T08:09:10.500Z"), AccountId.hashOf("o"),
     checksum = Some(Checksum(ChecksumAlgorithm.CRC32, "AAAAAA==")))
@@ -241,3 +240,59 @@ class CopyOperationSuite extends AnyFunSuite with HandlerTesting:
     val backend = JudgedBackend(stored(), JudgedBackend.ReadOnly)
     val (r, body) = copyIn(backend, "/src/k", "/dst-bucket/k", "If-Match" -> "*")
     assert(r.status == 404 && code(body).contains("NoSuchKey"))
+
+  private def copyAs(world: AclWorld, key: String, headers: (String, String)*): (HttpResponse, Array[Byte]) =
+    world.request("PUT", "/target/dst", headers = ("x-amz-copy-source" -> s"/bucket/$key") +: headers,
+      who = Some(Other))
+
+  test("what an object's ACL gives may be copied, and the copy is private"):
+    for (key, who, allowed) <- ByAcl if who.isDefined do
+      val world = AclWorld()
+      assert(copyAs(world, key)._1.status == (if allowed then 200 else 403), key)
+      assert(world.info("target", "dst").map(_.acl) == Option.when(allowed)(ObjectAcl()), key)
+
+  test("a private source tells no more than a missing one, until the bucket's ACL lets its keys be listed"):
+    val world = AclWorld()
+    val etag = world.info("bucket", "private").get.etag
+    for
+      key <- Seq("private", "missing")
+      headers <- Seq(Nil, Seq("x-amz-copy-source-if-none-match" -> etag), Seq("x-amz-copy-source-if-match" -> "no"),
+        Seq("x-amz-checksum-algorithm" -> "SHA1"))
+    do assert(refusal(copyAs(world, key, headers*)) == (403, Some("AccessDenied")), s"$key $headers")
+    world.setBucketAcl(CannedAcl.AuthenticatedRead)
+    assert(refusal(copyAs(world, "private")) == (403, Some("AccessDenied")))
+    assert(refusal(copyAs(world, "missing")) == (404, Some("NoSuchKey")))
+    assert(world.info("target", "dst").isEmpty)
+
+  test("a source that turns private between two attempts is refused at the second"):
+    @volatile var shown = Vector.empty[Boolean]
+    /** Its first attempt finds that something changed after `selectSource`. */
+    class Retrying(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{copyObject as _, *}
+      override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
+        val from = request.source
+        val recorded = request.copy(selectSource = info =>
+          val judged = request.selectSource(info)
+          shown :+= judged.isRight
+          judged)
+        for
+          first <- inner.headObject(HeadObjectRequest(request.authorizeSource, from.bucket, from.key))
+          _ <- recorded.selectSource(first).fold(Future.failed, Future.successful)
+          _ <- inner.putObjectAcl(PutObjectAclRequest(Authorize.Always, from.bucket, from.key, CannedAcl.Private))
+          copied <- inner.copyObject(recorded)
+        yield copied
+    val world = AclWorld(Retrying(_))
+    assert(refusal(copyAs(world, "public")) == (403, Some("AccessDenied")))
+    assert(shown == Vector(true, false))
+    assert(world.info("target", "dst").isEmpty)
+
+  test("a copy by a backend that never called selectSource is not answered as copied"):
+    class Unasked(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{copyObject as _, *}
+      override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
+        inner.copyObject(request.copy(selectSource = _ => Right(())))
+    val world = AclWorld(Unasked(_))
+    assert(refusal(copyAs(world, "public")) == (403, Some("AccessDenied")))
+    // The owner's right does not depend on the info
+    val own = world.request("PUT", "/bucket/dst", headers = Seq("x-amz-copy-source" -> "/bucket/private"))
+    assert(own._1.status == 200)

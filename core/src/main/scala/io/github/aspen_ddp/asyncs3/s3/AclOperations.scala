@@ -2,15 +2,14 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.http.HttpResponse
-import io.github.aspen_ddp.asyncs3.storage.{CannedAcl, HeadBucketRequest, HeadObjectRequest, ObjectAcl,
-  PutBucketAclRequest, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, HeadBucketRequest, HeadObjectRequest, ObjectAcl,
+  PutBucketAclRequest, PutObjectAclRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
 import scala.concurrent.{ExecutionContext, Future}
 
 /** GetBucketAcl, PutBucketAcl, GetObjectAcl and PutObjectAcl, for the bucket's owner alone. An ACL is its resource's
-  * owner (an object's is the account that wrote it) with `FULL_CONTROL`, and for a public one a group's `READ`. A
-  * bucket's may be set to `private`, `public-read` or `authenticated-read`; a PUT of an object's changes nothing, and
-  * succeeds only if it asks for what the object has.
+  * owner (an object's as `Authorization.shownOwner` has it) with `FULL_CONTROL`, and for a public one a group's `READ`.
+  * It may be set to `private`, `public-read` or `authenticated-read`.
   */
 final class AclOperations(backend: StorageBackend)(using ExecutionContext):
   import AclOperations.*
@@ -20,12 +19,17 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
     val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.GetBucketAcl))
     backend.headBucket(HeadBucketRequest(seen.authorize, bucketOf(request))).map: info =>
       val access = seen.last
-      describe(info.owner, if access.aclsEnabled then access.acl else CannedAcl.Private)
+      describe(info.owner, access, access.acl)
 
   def getObjectAcl(request: S3Request, context: RequestContext): Future[HttpResponse] =
     ObjectOperations.versionCheck(request.query) match
       case Left(error) => Future.failed(error)
-      case Right(_) => objectOwner(request, context, S3Action.GetObjectAcl).map(describe(_, CannedAcl.Private))
+      case Right(_) =>
+        val (bucket, key) = objectOf(request)
+        val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.GetObjectAcl))
+        backend.headObject(HeadObjectRequest(seen.authorize, bucket, key)).map: info =>
+          val access = seen.last
+          describe(Authorization.shownOwner(access, info.owner, info.acl), access, info.acl.canned)
 
   /** The headers are checked first. Then the bucket is, with the requester's right and with what a header asks for;
     * then the body is read. The backend judges both again as it takes the ACL.
@@ -35,46 +39,59 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
     AclHeaders.parse(request.http.headers, onObject = false) match
       case Left(error) => Future.failed(error)
       case Right(header) =>
-        val authorize = Authorization.ofRequest(request, context, S3Action.PutBucketAcl)
-        val seen = SeenAccess(authorize)
+        val rights = Authorization.ofRequest(request, context, S3Action.PutBucketAcl)
+        val seen = SeenAccess(Authorization.alsoTaking(rights, header, onObject = false))
         for
           info <- backend.headBucket(HeadBucketRequest(seen.authorize, name))
-          access = seen.last
-          takes = (asked: AskedAcl) => Authorization.takesAsked(access, asked, onObject = false).map(_ => asked)
-          _ <- header.fold(Right(()))(takes).fold(Future.failed, Future.successful)
-          body <- SmallBody.read(request, context, MaxAclBytes, S3Error.MalformedACLError())
-          asked <- header.fold(parse(body, info.owner).flatMap(takes))(alone(body, _))
-            .fold(Future.failed, Future.successful)
-          _ <- backend.putBucketAcl(PutBucketAclRequest(authorize, name, canned(asked)))
+          acl <- askedAcl(request, context, header, info.owner, seen.last, onObject = false)
+          _ <- backend.putBucketAcl(PutBucketAclRequest(rights, name, acl))
         yield HttpResponse(200)
 
-  /** The headers are checked first, then the object is read (and the requester's right with it), then the body. */
+  /** As for a bucket: the headers are checked first, then the object is read, with the requester's right and with what
+    * a header asks for, then the body. The backend's change is checked for both again.
+    */
   def putObjectAcl(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    ObjectOperations.versionCheck(request.query) match
+    val checked = ObjectOperations.versionCheck(request.query)
+      .flatMap(_ => AclHeaders.parse(request.http.headers, onObject = true))
+    checked match
       case Left(error) => Future.failed(error)
-      case Right(_) =>
-        val headers = request.http.headers
-        AclHeaders.check(headers, onObject = true) match
-          case Left(error) => Future.failed(error)
-          case Right(()) =>
-            for
-              owner <- objectOwner(request, context, S3Action.PutObjectAcl)
-              body <- SmallBody.read(request, context, MaxAclBytes, S3Error.MalformedACLError())
-              _ <- judgeObject(headers.contains("x-amz-acl"), body, owner).fold(Future.failed, Future.successful)
-            yield HttpResponse(200)
+      case Right(header) =>
+        val (bucket, key) = objectOf(request)
+        val rights = Authorization.ofRequest(request, context, S3Action.PutObjectAcl)
+        val seen = SeenAccess(Authorization.alsoTaking(rights, header, onObject = true))
+        for
+          info <- backend.headObject(HeadObjectRequest(seen.authorize, bucket, key))
+          owner = Authorization.shownOwner(seen.last, info.owner, info.acl)
+          acl <- askedAcl(request, context, header, owner, seen.last, onObject = true)
+          // A PUT of the ACL does not change whether the object was written with bucket-owner-full-control.
+          taking = Authorization.alsoTaking(rights, Some(AskedAcl.Served(ObjectAcl(acl))), onObject = true)
+          _ <- backend.putObjectAcl(PutObjectAclRequest(taking, bucket, key, acl))
+        yield HttpResponse(200)
+
+  /** The ACL that a PUT asks for: by `header`, already judged on `access`, or else by its body, which is judged here,
+    * for a resource whose owner shown is `owner`. The body is read either way, as there may be only one of them.
+    */
+  private def askedAcl(request: S3Request, context: RequestContext, header: Option[AskedAcl], owner: AccountId,
+    access: BucketAccess, onObject: Boolean): Future[CannedAcl] =
+    SmallBody.read(request, context, MaxAclBytes, S3Error.MalformedACLError()).flatMap: body =>
+      val asked = header match
+        case Some(acl) => alone(body, acl)
+        case None => parse(body, owner).flatMap(acl => Authorization.takesAsked(access, acl, onObject).map(_ => acl))
+      asked.map(canned).fold(Future.failed, Future.successful)
 
   private def bucketOf(request: S3Request): String = request.resource match
     case Resource.Bucket(name) => name
     case other => throw IllegalArgumentException(s"not a bucket: $other")
 
-  /** The owner of the request's object, which the requester must be allowed `action` on. */
-  private def objectOwner(request: S3Request, context: RequestContext, action: S3Action): Future[AccountId] =
-    val (bucket, key) = request.resource match
-      case Resource.Object(bucket, key) => (bucket, key)
-      case other => throw IllegalArgumentException(s"not an object: $other")
-    backend.headObject(HeadObjectRequest(Authorization.ofRequest(request, context, action), bucket, key)).map(_.owner)
+  private def objectOf(request: S3Request): (String, String) = request.resource match
+    case Resource.Object(bucket, key) => (bucket, key)
+    case other => throw IllegalArgumentException(s"not an object: $other")
 
-  private def describe(owner: AccountId, acl: CannedAcl): HttpResponse =
+  /** The document of `stored`, the ACL of something in a bucket whose access is `access`. While ACLs are off it is the
+    * owner alone.
+    */
+  private def describe(owner: AccountId, access: BucketAccess, stored: CannedAcl): HttpResponse =
+    val acl = if access.aclsEnabled then stored else CannedAcl.Private
     val id = owner.toString
     val w = XmlWriter()
     w.open("AccessControlPolicy", "xmlns" -> XmlWriter.S3Namespace)
@@ -99,6 +116,9 @@ object AclOperations:
   /** The most PutBucketAcl or PutObjectAcl body read. */
   val MaxAclBytes: Long = 64L << 10
 
+  /** The most characters of one thing a body names that an error repeats. */
+  private val MaxNamed = 100
+
   private val CanonicalUser = "CanonicalUser"
   private val Group = "Group"
   private val FullControl = "FULL_CONTROL"
@@ -122,16 +142,6 @@ object AclOperations:
   private def canned(asked: AskedAcl): CannedAcl = asked match
     case AskedAcl.Served(acl) => acl.canned
     case AskedAcl.Unserved(what, _) => throw IllegalStateException(s"$what was not refused")
-
-  /** A PUT of an object's ACL asks for what the object of `owner` has: by `x-amz-acl` (`header`, already checked) with
-    * no body, or by a body alone.
-    */
-  private def judgeObject(header: Boolean, body: Array[Byte], owner: AccountId): Either[S3Error, Unit] =
-    if header then
-      alone(body, AskedAcl.Served(ObjectAcl())).map(_ => ())
-    else
-      parse(body, owner).flatMap: asked =>
-        Either.cond(asked == AskedAcl.Served(ObjectAcl()), (), S3Error.AccessControlListNotSupported())
 
   /** A grant of a body: the owner's `FULL_CONTROL`, a group's `READ` as a served ACL has it, or another, named by
     * `what`.
@@ -162,7 +172,7 @@ object AclOperations:
       Left(S3Error.MalformedACLError())
     else
       val grants = elements.map(grantOf(_, owner))
-      val otherOwner = texts(root.childrenNamed("Owner"), "ID").find(_ != owner).map(id => s"the Owner $id")
+      val otherOwner = texts(root.childrenNamed("Owner"), "ID").find(_ != owner).map(id => s"the Owner ${brief(id)}")
       val ownerGrants = grants.count(_ == Grant.Owners)
       val groups = grants.collect { case Grant.Public(acl) => acl }
       val unserved = otherOwner
@@ -184,9 +194,9 @@ object AclOperations:
     val permissions = grant.childrenNamed("Permission").map(_.text.trim)
     val ids = texts(grantees, "ID")
     val uris = texts(grantees, "URI")
-    val email = grantees.exists(_.child("EmailAddress").isDefined)
+    val emails = texts(grantees, "EmailAddress")
     def typed(name: String) = grantees.flatMap(_.xsiType).forall(_.trim.split(":", 2).last == name)
-    val single = grantees.size == 1 && !email
+    val single = grantees.size == 1 && emails.isEmpty
     val isOwner = single && uris.isEmpty && ids == Vector(owner) && typed(CanonicalUser)
     val group = Option.when(single && ids.isEmpty && uris.size == 1 && typed(Group))(uris.head).flatMap:
       case AllUsers => Some(CannedAcl.PublicRead)
@@ -196,4 +206,9 @@ object AclOperations:
       case Some(acl) if permissions == Vector(Read) => Grant.Public(acl)
       case _ if isOwner && permissions == Vector(FullControl) => Grant.Owners
       case _ =>
-        Grant.Other(s"a grant of ${permissions.mkString(", ")} to ${(uris ++ ids).mkString(", ")}")
+        val named = (uris ++ ids ++ emails).mkString(", ")
+        Grant.Other(s"a grant of ${brief(permissions.mkString(", "))} to ${brief(named)}")
+
+  /** `text`, a client's, cut short enough for an error's message. */
+  private def brief(text: String): String =
+    if text.length <= MaxNamed then text else text.take(MaxNamed) + "..."

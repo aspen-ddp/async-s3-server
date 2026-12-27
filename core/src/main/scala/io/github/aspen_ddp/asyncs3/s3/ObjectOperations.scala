@@ -2,8 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.Anonymous
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest, HeadObjectRequest,
-  ObjectInfo, PutObjectRequest, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest,
+  HeadObjectRequest, ObjectData, ObjectInfo, PutObjectRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import scala.concurrent.{ExecutionContext, Future}
 
@@ -23,19 +23,19 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         length <- context.contentLength.toRight(S3Error.MissingContentLength())
         _ <- Either.cond(length <= MaxPutBytes, (), S3Error.EntityTooLarge(length, MaxPutBytes))
         _ <- ObjectHeaders.refused(headers).toLeft(())
-        _ <- AclHeaders.check(headers, onObject = true)
+        acl <- AclHeaders.parse(headers, onObject = true)
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- ObjectHeaders.metadata(headers)
-      yield (length, precondition, metadata)
+      yield (length, acl, precondition, metadata)
     checked match
       case Left(error) =>
         request.http.body.cancel()
         Future.failed(error)
-      case Right((length, precondition, metadata)) =>
-        val authorize = Authorization.ofRequest(request, context, Authorization.writing(precondition)*)
+      case Right((length, acl, precondition, metadata)) =>
+        val authorize = Authorization.ofWrite(request, context, precondition, acl)
         backend
           .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
-            context.account, metadata, precondition))
+            context.account, metadata, precondition, AclHeaders.toStore(acl)))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
             HttpResponse(200, Headers((("ETag" -> s"\"${info.etag}\"") +: checksum).toVector))
@@ -49,22 +49,30 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
           HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber, data.partChecksum), data.body,
             Some(length))
 
-  /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. */
-  private def getPart(request: S3Request, context: RequestContext, partNumber: Option[Int]) =
+  /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. The object's info is
+    * judged before either; what a backend answers without having had it judged is refused, its body cancelled.
+    */
+  private def getPart(request: S3Request, context: RequestContext, partNumber: Option[Int]): Future[ObjectData] =
     val (bucket, key) = objectOf(request)
     val headers = request.http.headers
     val read = judgedRead(request, context)
     def chooser(info: ObjectInfo): Either[S3Error, Option[ByteRange]] =
-      read.found()
-      partNumber match
-        case None => select(headers, info)
-        case Some(_) => Preconditions.check(headers, info).map(_ => None)
+      read.found(info).flatMap: _ =>
+        partNumber match
+          case None => select(headers, info)
+          case Some(_) => Preconditions.check(headers, info).map(_ => None)
     read.hiding(backend.getObject(GetObjectRequest(read.authorize, bucket, key, chooser, partNumber = partNumber)))
+      .flatMap: data =>
+        if read.isJudged then
+          Future.successful(data)
+        else
+          data.body.cancel()
+          Future.failed(S3Error.AccessDenied())
 
   /** The read of the request's object, for GetObject and HeadObject. */
   private def judgedRead(request: S3Request, context: RequestContext): JudgedRead =
     val (_, key) = objectOf(request)
-    JudgedRead(context.requester, key, Authorization.ofRequest(request, context, S3Action.GetObject))
+    JudgedRead(context.requester, key, Authorization.expectedOwners(request))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     readChecks(request, context) match
@@ -80,7 +88,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         val (bucket, key) = objectOf(request)
         val read = judgedRead(request, context)
         read.hiding(backend.headObject(HeadObjectRequest(read.authorize, bucket, key))).flatMap: info =>
-          select(request.http.headers, info) match
+          read.found(info).flatMap(_ => select(request.http.headers, info)) match
             case Left(error) => Future.failed(error)
             case Right(range) =>
               val length = range.fold(info.size)(_.length)

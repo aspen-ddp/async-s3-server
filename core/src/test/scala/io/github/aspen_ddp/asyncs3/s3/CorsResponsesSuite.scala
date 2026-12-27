@@ -46,7 +46,13 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
           synchronized:
             calls :+= method.getName
           answers.get(method.getName) match
-            case Some(answer) => answer()
+            case Some(answer) =>
+              // A read is checked all the same: one that no backend checked is not answered.
+              arguments(0) match
+                case r: GetObjectRequest => r.authorize(BucketAccess(Creds.account))
+                case r: UploadPartCopyRequest => r.authorizeSource(BucketAccess(Creds.account))
+                case _ => ()
+              answer()
             case None =>
               try method.invoke(inner, arguments*)
               catch case e: InvocationTargetException => throw e.getCause).asInstanceOf[StorageBackend]

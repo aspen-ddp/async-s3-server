@@ -1,15 +1,18 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
-import io.github.aspen_ddp.asyncs3.s3.{Authorization, S3Action, S3Error}
+import io.github.aspen_ddp.asyncs3.http.ByteStream
+import io.github.aspen_ddp.asyncs3.s3.{Authorization, ReadAccess, S3Action, S3Error}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.{Future, Promise}
 import scala.util.{Failure, Success, Try}
 
 /** A bucket's Object Ownership setting and its ACL: kept, replaced and deleted with their bucket, and part of the
-  * access that every other call is checked on.
+  * access that every other call is checked on. And the ACL of an object: kept as its write gave it, until PutObjectAcl
+  * changes it alone, and part of the info that every read is judged on.
   */
 trait AclConformance extends ConformanceSupport:
   import ObjectOwnership.{BucketOwnerEnforced, ObjectWriter}
@@ -248,3 +251,210 @@ trait AclConformance extends ConformanceSupport:
           case Failure(_: S3Error.AccessDenied) => assert(last == CannedAcl.Private, clue)
           case Failure(e) => if !uncertain(put) then fail(clue, e)
     oneAfterAnother(1 to 20)(_ => round()).map(_ => succeed)
+
+  private val Changed = ObjectMetadata(contentType = Some("text/changed"))
+  private val Described = ObjectMetadata(contentType = Some("text/plain"), user = Vector("colour" -> "blue"))
+
+  private def put(bucket: String, key: String, acl: ObjectAcl = ObjectAcl()): Future[ObjectInfo] =
+    val data = bytes(key)
+    backend.putObject(PutObjectRequest(Always, bucket, key, data.length.toLong, ByteStream(data),
+      Future.successful(digestsOf(data)), ObjectOwner, Described, acl = acl))
+
+  private def head(bucket: String, key: String): Future[ObjectInfo] =
+    backend.headObject(HeadObjectRequest(Always, bucket, key))
+
+  private def copy(bucket: String, from: String, to: String, acl: ObjectAcl = ObjectAcl(),
+    metadata: Option[ObjectMetadata] = None): Future[ObjectInfo] =
+    backend.copyObject(CopyObjectRequest(Always, Always, bucket, to, CopySource(bucket, from), ObjectOwner, metadata,
+      acl = acl))
+
+  /** Uploads `key` in one part. */
+  private def upload(bucket: String, key: String, acl: ObjectAcl = ObjectAcl()): Future[ObjectInfo] =
+    val data = bytes(key)
+    for
+      begun <- backend.createMultipartUpload(CreateUploadRequest(Always, bucket, key, ObjectOwner, acl = acl))
+      part <- backend.uploadPart(UploadPartRequest(Always, bucket, key, begun.uploadId, 1, data.length.toLong,
+        ByteStream(data), Future.successful(digestsOf(data))))
+      listed <- backend.listParts(ListPartsRequest(Always, bucket, key, begun.uploadId))
+      uploads <- backend.listMultipartUploads(ListUploadsRequest(Always, bucket, prefix = key))
+      info <- backend.completeMultipartUpload(CompleteUploadRequest(Always, bucket, key, begun.uploadId,
+        Vector(CompletedPart(1, part.etag))))
+    yield
+      assert(begun.acl == acl && listed.upload.acl == acl && uploads.uploads.map(_.acl) == Vector(acl))
+      info
+
+  private def putObjectAcl(bucket: String, key: String, acl: CannedAcl, authorize: Authorize = Always): Future[Unit] =
+    backend.putObjectAcl(PutObjectAclRequest(authorize, bucket, key, acl))
+
+  /** One read of `key` by `who`, checked as the core does: on the bucket's access, and where that leaves it to the
+    * object's ACL, on the info.
+    */
+  private final class Reading(who: Requester, key: String):
+    @volatile private var passed = Option.empty[BucketAccess]
+
+    val authorize: Authorize = access =>
+      passed = Some(access)
+      Either.cond(Authorization.reading(who, access, key) != ReadAccess.Refused, (), S3Error.AccessDenied())
+
+    def judge(info: ObjectInfo): Either[S3Error, Unit] =
+      val allowed = passed.exists: access =>
+        Authorization.reading(who, access, key) == ReadAccess.Allowed ||
+          Authorization.objectAclAllows(who, access, info.acl)
+      Either.cond(allowed, (), S3Error.AccessDenied())
+
+  private def read(who: Requester, bucket: String, key: String): Future[String] =
+    val reading = Reading(who, key)
+    backend.getObject(GetObjectRequest(reading.authorize, bucket, key, reading.judge(_).map(_ => None)))
+      .flatMap(bodyOf).map(String(_, UTF_8))
+
+  /** Whether an unsigned request, and one of an account without a grant, may read `key`. */
+  private def readers(bucket: String, key: String): Future[(Boolean, Boolean)] =
+    def may(who: Requester): Future[Boolean] = read(who, bucket, key).map(_ => true).recover:
+      case _: S3Error.AccessDenied => false
+    for
+      account <- newAccount()
+      unsigned <- may(Anonymous)
+      signed <- may(account)
+    yield (unsigned, signed)
+
+  private val Acls = for canned <- CannedAcl.values.toSeq; full <- Seq(false, true) yield ObjectAcl(canned, full)
+
+  conformance("each kind of write gives its object the ACL it asks for, and without one takes over none"):
+    val writes: Seq[(String, (String, ObjectAcl) => Future[ObjectInfo])] = Seq(
+      "put" -> (put(_, "new", _)),
+      "copy" -> (copy(_, "source", "new", _)),
+      "upload" -> (upload(_, "new", _)))
+    for
+      bucket <- aclBucket()
+      _ <- put(bucket, "source", ObjectAcl(CannedAcl.PublicRead, true))
+      made <- oneAfterAnother(for write <- writes; acl <- Acls yield (write, acl)): (write, acl) =>
+        val (name, run) = write
+        for
+          answered <- run(bucket, acl)
+          stored <- head(bucket, "new")
+          data <- backend.getObject(GetObjectRequest(Always, bucket, "new"))
+          _ = data.body.cancel()
+          listed <- backend.listObjects(ListObjectsRequest(Always, bucket, prefix = "new"))
+          _ <- run(bucket, ObjectAcl())
+          after <- head(bucket, "new")
+        yield
+          assert(answered.acl == acl && stored.acl == acl && data.info.acl == acl, name)
+          assert(listed.objects.map(_.acl) == Vector(acl), name)
+          assert(after.acl == ObjectAcl(), name)
+      source <- head(bucket, "source")
+    yield
+      assert(made.size == writes.size * Acls.size)
+      assert(source.acl == ObjectAcl(CannedAcl.PublicRead, true))
+
+  conformance("a copy onto itself does not keep the object's ACL"):
+    for
+      bucket <- aclBucket()
+      _ <- put(bucket, "o", ObjectAcl(CannedAcl.PublicRead, true))
+      _ <- copy(bucket, "o", "o", metadata = Some(Changed))
+      reset <- head(bucket, "o")
+      _ <- copy(bucket, "o", "o", ObjectAcl(CannedAcl.AuthenticatedRead), Some(Described))
+      set <- head(bucket, "o")
+    yield assert((reset.acl, set.acl) == (ObjectAcl(), ObjectAcl(CannedAcl.AuthenticatedRead)))
+
+  conformance("putObjectAcl changes an object's canned ACL alone, and not that of its copies"):
+    val writes: Seq[(String, (String, ObjectAcl) => Future[ObjectInfo])] =
+      Seq("put" -> (put(_, "put", _)), "uploaded" -> (upload(_, "uploaded", _)))
+    for
+      bucket <- aclBucket()
+      _ <- oneAfterAnother(for write <- writes; full <- Seq(false, true) yield (write, full)): (write, full) =>
+        val (key, run) = write
+        for
+          _ <- run(bucket, ObjectAcl(bucketOwnerFullControl = full))
+          before <- head(bucket, key)
+          _ <- copy(bucket, key, "copy", ObjectAcl(CannedAcl.AuthenticatedRead))
+          _ <- oneAfterAnother(CannedAcl.values.toSeq ++ CannedAcl.values.reverse): acl =>
+            for
+              _ <- putObjectAcl(bucket, key, acl)
+              after <- head(bucket, key)
+              text <- content(bucket, key)
+              copied <- head(bucket, "copy")
+            yield
+              assert(after == before.copy(acl = ObjectAcl(acl, full)), key)
+              assert(text == key)
+              assert(copied.acl == ObjectAcl(CannedAcl.AuthenticatedRead), key)
+        yield ()
+    yield succeed
+
+  conformance("reading by an object's ACL stops at the next request after private, ignoring and turning off"):
+    for
+      bucket <- aclBucket()
+      _ <- put(bucket, "o", ObjectAcl(CannedAcl.PublicRead))
+      _ <- put(bucket, "p")
+      public <- readers(bucket, "o")
+      neighbour <- readers(bucket, "p")
+      _ <- putObjectAcl(bucket, "o", CannedAcl.AuthenticatedRead)
+      accounts <- readers(bucket, "o")
+      _ <- putObjectAcl(bucket, "o", CannedAcl.Private)
+      closed <- readers(bucket, "o")
+      _ <- putObjectAcl(bucket, "o", CannedAcl.PublicRead)
+      _ <- putBlock(bucket, PublicAccessBlock(ignorePublicAcls = true))
+      ignored <- readers(bucket, "o")
+      _ <- putBlock(bucket, PublicAccessBlock(blockPublicAcls = true))
+      blocked <- readers(bucket, "o")
+      _ <- own(bucket, BucketOwnerEnforced)
+      off <- readers(bucket, "o")
+      _ <- own(bucket, ObjectWriter)
+      on <- readers(bucket, "o")
+      // Closed while ACLs were off, it is not public once they are on
+      _ <- own(bucket, BucketOwnerEnforced)
+      _ <- putObjectAcl(bucket, "o", CannedAcl.Private)
+      _ <- own(bucket, ObjectWriter)
+      closedWhileOff <- readers(bucket, "o")
+    yield
+      assert((public, accounts) == ((true, true), (false, true)))
+      assert(Seq(neighbour, closed, ignored, off, closedWhileOff).forall(_ == (false, false)))
+      assert((blocked, on) == ((true, true), (true, true)))
+
+  conformance("another account copies a public object, whole and in part, and no private one"):
+    for
+      bucket <- aclBucket()
+      reader <- newAccount()
+      target = uniqueBucket()
+      _ <- backend.createBucket(CreateBucketRequest(target, reader))
+      _ <- put(bucket, "open", ObjectAcl(CannedAcl.PublicRead))
+      _ <- put(bucket, "closed")
+      begun <- backend.createMultipartUpload(CreateUploadRequest(Always, target, "parts", reader))
+      whole = (key: String) =>
+        val reading = Reading(reader, key)
+        backend.copyObject(CopyObjectRequest(Always, reading.authorize, target, "whole", CopySource(bucket, key),
+          reader, selectSource = reading.judge))
+      part = (key: String) =>
+        val reading = Reading(reader, key)
+        backend.uploadPartCopy(UploadPartCopyRequest(Always, reading.authorize, target, "parts", begun.uploadId, 1,
+          CopySource(bucket, key), reading.judge(_).map(_ => Some(ByteRange(1, 2)))))
+      _ <- denied(whole("closed"))
+      _ <- denied(part("closed"))
+      _ <- failure[S3Error.NoSuchKey](head(target, "whole"))
+      copied <- whole("open")
+      text <- content(target, "whole")
+      partCopied <- part("open")
+      _ <- backend.completeMultipartUpload(CompleteUploadRequest(Always, target, "parts", begun.uploadId,
+        Vector(CompletedPart(1, partCopied.etag))))
+      partText <- content(target, "parts")
+    yield
+      assert(copied.acl == ObjectAcl())
+      assert((text, partText) == ("open", "pe"))
+
+  conformance("putObjectAcl is checked before it does anything, and of a missing object or bucket fails"):
+    val refuse: Authorize = _ => Left(S3Error.AccessDenied())
+    val missing = uniqueBucket()
+    for
+      bucket <- aclBucket()
+      _ <- put(bucket, "o", ObjectAcl(CannedAcl.PublicRead))
+      _ <- denied(putObjectAcl(bucket, "o", CannedAcl.Private, refuse))
+      _ <- denied(putObjectAcl(bucket, "none", CannedAcl.Private, refuse))
+      kept <- head(bucket, "o")
+      // The check judges the ACL too, on the bucket as it is
+      _ <- putBlock(bucket, PublicAccessBlock(blockPublicAcls = true))
+      _ <- denied(putObjectAcl(bucket, "o", CannedAcl.AuthenticatedRead,
+        Authorization.takesAcl(_, CannedAcl.AuthenticatedRead)))
+      still <- head(bucket, "o")
+      _ <- failure[S3Error.NoSuchKey](putObjectAcl(bucket, "none", CannedAcl.Private))
+      _ <- failure[S3Error.NoSuchKey](head(bucket, "none"))
+      _ <- failure[S3Error.NoSuchBucket](putObjectAcl(missing, "o", CannedAcl.Private))
+    yield assert((kept.acl, still.acl) == (ObjectAcl(CannedAcl.PublicRead), ObjectAcl(CannedAcl.PublicRead)))

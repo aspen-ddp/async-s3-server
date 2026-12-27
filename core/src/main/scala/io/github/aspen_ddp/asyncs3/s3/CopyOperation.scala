@@ -23,7 +23,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     val checked =
       for
         _ <- ObjectHeaders.refused(headers).orElse(refused(headers)).toLeft(())
-        _ <- AclHeaders.check(headers, onObject = true)
+        acl <- AclHeaders.parse(headers, onObject = true)
         _ <- checkTaggingDirective(headers)
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)
@@ -33,15 +33,13 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
             "object's metadata."))
         read = sourceRead(headers, context, source)
       yield read -> CopyObjectRequest(
-        Authorization.ofRequest(request, context, Authorization.writing(precondition)*), read.authorize, bucket, key,
+        Authorization.ofWrite(request, context, precondition, acl), read.authorize, bucket, key,
         source, context.account, metadata,
-        info =>
-          read.found()
-          selectSource(headers, info),
-        precondition)
+        info => read.found(info).flatMap(_ => selectSource(headers, info)),
+        precondition, AclHeaders.toStore(acl))
     checked match
       case Left(error) => Future.failed(error)
-      case Right((read, copy)) => read.hiding(backend.copyObject(copy)).map(result)
+      case Right((read, copy)) => copied(read, backend.copyObject(copy)).map(result)
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
@@ -55,20 +53,23 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         read = sourceRead(headers, context, source)
       yield read -> UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject), read.authorize,
         bucket, key, request.query.get("uploadId").getOrElse(""), partNumber, source,
-        info =>
-          read.found()
-          selectPart(headers, range, info))
+        info => read.found(info).flatMap(_ => selectPart(headers, range, info)))
     checked match
       case Left(error) => Future.failed(error)
-      case Right((read, copy)) => read.hiding(backend.uploadPartCopy(copy)).map(partResult)
+      case Right((read, copy)) => copied(read, backend.uploadPartCopy(copy)).map(partResult)
+
+  /** What `copy` made of its source, if it had the source's info judged. A backend that did not has already written,
+    * but its copy is not answered as made.
+    */
+  private def copied[T](read: JudgedRead, copy: => Future[T]): Future[T] =
+    read.hiding(copy).flatMap: made =>
+      if read.isJudged then Future.successful(made) else Future.failed(S3Error.AccessDenied())
 
   /** The read of `source`, which the requester must be allowed, and whose bucket's owner must be the one
     * `x-amz-source-expected-bucket-owner` names, if sent.
     */
   private def sourceRead(headers: Headers, context: RequestContext, source: CopySource): JudgedRead =
-    JudgedRead(context.requester, source.key,
-      Authorization.authorize(context.requester, S3Action.GetObject, source.bucket, Some(source.key),
-        headers.getAll(ExpectedOwnerHeader).map(_.trim)))
+    JudgedRead(context.requester, source.key, headers.getAll(ExpectedOwnerHeader).map(_.trim))
 
   private def partResult(part: PartInfo): HttpResponse =
     val w = XmlWriter()

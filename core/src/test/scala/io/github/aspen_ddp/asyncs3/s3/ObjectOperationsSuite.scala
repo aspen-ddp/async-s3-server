@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.{SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend}
+import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
@@ -12,7 +12,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
 
-class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
+class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val LastModified = "Sun, 06 Dec 2026 08:09:10 GMT"
 
@@ -360,3 +360,108 @@ class ObjectOperationsSuite extends AnyFunSuite with HandlerTesting:
     val h = new S3Handler(S3Config(), provider, JudgedBackend(InMemoryBackend(clock), JudgedBackend.ReadOnly), clock)
     val (r, body) = get(h, "k")
     assert(r.status == 404 && code(body).contains("NoSuchBucket"))
+
+  /** Each way of reading an object: the method and the query. */
+  private val Reads = Seq("GET" -> "", "HEAD" -> "", "GET" -> "partNumber=1", "HEAD" -> "partNumber=1")
+
+  test("an object's ACL gives reading it, whole and by part"):
+    val world = AclWorld()
+    for (key, who, allowed) <- ByAcl; (method, query) <- Reads do
+      val clue = s"$method $key?$query by $who"
+      val (r, body) = world.request(method, s"/bucket/$key", query, who = who)
+      assert(r.status == (if allowed then 200 else 403), clue)
+      if method == "GET" then
+        if allowed then assert(String(body, UTF_8) == s"at $key", clue)
+        else assert(code(body).contains("AccessDenied"), clue)
+
+  test("while ACLs are off or ignored, objects' ACLs give nothing, and then again"):
+    val world = AclWorld()
+    def assertOpen(open: Boolean): Unit =
+      for (key, who, allowed) <- ByAcl; (method, query) <- Reads do
+        val (r, _) = world.request(method, s"/bucket/$key", query, who = who)
+        assert(r.status == (if open && allowed then 200 else 403), s"$open $method $key?$query by $who")
+    world.block(PublicAccessBlock(ignorePublicAcls = true))
+    assertOpen(false)
+    world.block(PublicAccessBlock(blockPublicAcls = true, restrictPublicBuckets = true))
+    assertOpen(true)
+    world.own(Some(ObjectOwnership.BucketOwnerEnforced))
+    assertOpen(false)
+    world.own(None)
+    assertOpen(true)
+
+  test("whoever an object's ACL refuses learns nothing of it, whatever the conditions, the range or the part"):
+    val world = AclWorld()
+    val etag = "\"" + world.info("bucket", "private").get.etag + "\""
+    val asked = Seq(
+      "" -> Seq("If-None-Match" -> etag),
+      "" -> Seq("If-Match" -> "\"no\""),
+      "" -> Seq("If-Modified-Since" -> LastModified),
+      "" -> Seq("Range" -> "bytes=100-200"),
+      "partNumber=1" -> Seq("If-None-Match" -> etag),
+      "partNumber=2" -> Nil)
+    def refused(key: String): Unit =
+      for who <- Seq(Some(Other), None); method <- Seq("GET", "HEAD"); (query, headers) <- asked do
+        val clue = s"$method $key?$query $headers by $who"
+        val answer = world.request(method, s"/bucket/$key", query, headers, who = who)
+        assert(refusal(answer) == (403, Option.when(method == "GET")("AccessDenied")), clue)
+        assert(!answer._1.headers.contains("ETag"), clue)
+    refused("private")
+    refused("missing")
+    world.setBucketAcl(CannedAcl.PublicRead)
+    refused("private")
+    for who <- Seq(Some(Other), None); (method, query) <- Reads do
+      assert(world.request(method, "/bucket/missing", query, who = who)._1.status == 404, s"$method $query $who")
+
+  test("a grant and ownership read whatever an object's ACL says, and only reading is an ACL's to give"):
+    val world = AclWorld()
+    for (method, query) <- Reads do
+      assert(world.request(method, "/bucket/private", query)._1.status == 200)
+    assert(world.request("GET", "/bucket/public", "tagging", who = Some(Other))._1.status == 403)
+    assert(world.request("GET", "/bucket/public", "acl", who = Some(Other))._1.status == 403)
+    world.grant(Permission.Read)
+    for (method, query) <- Reads do
+      assert(world.request(method, "/bucket/private", query, who = Some(Other))._1.status == 200)
+    // A condition that tells of the object needs the right to read it from elsewhere than its ACL.
+    world.grant(Permission.Write)
+    val any = Seq("If-Match" -> "*")
+    assert(world.request("PUT", "/bucket/public", headers = any, who = Some(Other))._1.status == 403)
+    val etag = Seq("If-Match" -> world.info("bucket", "public").get.etag)
+    assert(world.request("DELETE", "/bucket/public", headers = etag, who = Some(Other))._1.status == 403)
+
+  test("a GET whose backend did not have its info judged is AccessDenied, its body cancelled"):
+    /** Answers `stream` for every object, calling `select` if `asking`, but not heeding it. */
+    class Careless(inner: InMemoryBackend, stream: ByteStream, asking: Boolean) extends StorageBackend:
+      export inner.{getObject as _, *}
+      def getObject(request: GetObjectRequest): Future[ObjectData] =
+        inner.headObject(HeadObjectRequest(request.authorize, request.bucket, request.key)).map: info =>
+          if asking then request.select(info)
+          ObjectData(info, None, stream)
+    for (asking, key) <- Seq(false -> "public", false -> "private", true -> "private"); (method, query) <- Reads
+        if method == "GET" || query.nonEmpty do
+      val clue = s"$asking $method $key?$query"
+      val stream = Recording("secret".getBytes(UTF_8))
+      val world = AclWorld(Careless(_, stream, asking))
+      assert(world.request(method, s"/bucket/$key", query, who = None)._1.status == 403, clue)
+      assert(stream.reads.get == 0 && stream.cancelled, clue)
+    val stream = Recording("mine".getBytes(UTF_8))
+    val world = AclWorld(Careless(_, stream, asking = false))
+    assert(world.request("GET", "/bucket/private")._1.status == 200)
+
+  test("a write that asks for a public ACL needs more than a write grant, and is refused unread"):
+    val world = AclWorld()
+    world.grant(Permission.Write, Permission.Read)
+    def write(acl: String, stream: ByteStream) =
+      world.stream("PUT", "/bucket/new", "", Seq("x-amz-acl" -> acl, "Content-Length" -> "3"), stream, Some(Other))
+    for acl <- Seq("public-read", "authenticated-read", "public-read-write") do
+      val stream = Recording("abc".getBytes(UTF_8))
+      assert(refusal(write(acl, stream)) == (403, Some("AccessDenied")), acl)
+      assert(stream.reads.get == 0 && stream.cancelled && world.info("bucket", "new").isEmpty, acl)
+    for (acl, stored) <- Seq("private" -> ObjectAcl(), "bucket-owner-full-control" ->
+        ObjectAcl(bucketOwnerFullControl = true)) do
+      assert(write(acl, Recording("abc".getBytes(UTF_8)))._1.status == 200, acl)
+      assert(world.info("bucket", "new").get.acl == stored, acl)
+
+  test("an overwrite without an ACL is private"):
+    val world = AclWorld()
+    assert(world.request("PUT", "/bucket/public", body = "new")._1.status == 200)
+    assert(world.request("GET", "/bucket/public", who = None)._1.status == 403)

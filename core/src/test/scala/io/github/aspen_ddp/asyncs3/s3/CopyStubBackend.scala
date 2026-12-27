@@ -4,7 +4,8 @@ import io.github.aspen_ddp.asyncs3.storage.{CopyObjectRequest, InMemoryBackend, 
 import scala.concurrent.Future
 
 /** `inner`, but for CopyObject, which records each request and copies an object described by `source` (a `Left` is
-  * the backend's failure to find it): it judges `selectSource` on it and answers `result`.
+  * the backend's failure to find it): it checks the source's bucket as one that everyone may read and list, judges
+  * `selectSource` on it and answers `result`.
   */
 class CopyStubBackend(inner: InMemoryBackend, source: Either[S3Error, ObjectInfo], result: ObjectInfo)
     extends StorageBackend:
@@ -14,4 +15,10 @@ class CopyStubBackend(inner: InMemoryBackend, source: Either[S3Error, ObjectInfo
 
   override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
     requests :+= request
-    source.flatMap(request.selectSource).fold(Future.failed, _ => Future.successful(result))
+    val copied =
+      for
+        _ <- request.authorizeSource(JudgedBackend.Listed)
+        info <- source
+        _ <- request.selectSource(info)
+      yield result
+    copied.fold(Future.failed, Future.successful)

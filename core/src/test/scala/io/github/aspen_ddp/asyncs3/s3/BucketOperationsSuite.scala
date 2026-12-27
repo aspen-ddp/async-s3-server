@@ -327,4 +327,3 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
         assert(createWith(Ownership -> o.name, acl) == ((403, Some("AccessDenied")), None), acl)
       for acl <- acls.drop(3) do
         assert(createWith(Ownership -> o.name, acl) == ((501, Some("NotImplemented")), None), acl)
-

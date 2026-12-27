@@ -2,8 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.http.HttpResponse
-import io.github.aspen_ddp.asyncs3.storage.{ChecksumType, ListObjectsRequest, ListObjectsResult, ObjectInfo,
-  StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, ChecksumType, ListObjectsRequest, ListObjectsResult,
+  ObjectInfo, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -43,13 +43,15 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           Some("allow-unordered" -> v)))
       case _ => Right(())
 
+  /** The page, and the access of the bucket it was checked on. */
   private def fetch(request: S3Request, context: RequestContext, c: Common, after: Option[String])
-    : Future[ListObjectsResult] =
+    : Future[(ListObjectsResult, BucketAccess)] =
     val bucket = bucketName(request)
     // The prefix as sent: a policy may allow the empty one, and still refuse a listing without any.
-    val authorize = Authorization.authorize(context.requester, S3Action.ListBucket, bucket, None,
-      Authorization.expectedOwners(request), request.query.get("prefix"))
-    backend.listObjects(ListObjectsRequest(authorize, bucket, c.prefix, c.delimiter, after, c.maxKeys))
+    val seen = SeenAccess(Authorization.authorize(context.requester, S3Action.ListBucket, bucket, None,
+      Authorization.expectedOwners(request), request.query.get("prefix")))
+    backend.listObjects(ListObjectsRequest(seen.authorize, bucket, c.prefix, c.delimiter, after, c.maxKeys))
+      .map(_ -> seen.last)
 
   def listObjects(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val q = request.query
@@ -57,7 +59,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(c) =>
         val marker = q.get("marker").getOrElse("")
-        fetch(request, context, c, Some(marker).filter(_.nonEmpty)).map: r =>
+        fetch(request, context, c, Some(marker).filter(_.nonEmpty)).map: (r, access) =>
           val w = Writer(c.urlEncoded)
           w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Name", bucketName(request))
@@ -68,7 +70,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           header(w, c)
           w.leaf("IsTruncated", r.truncated.toString)
           r.nextAfter.foreach(w.encoded("NextMarker", _))
-          entries(w, r, withOwner = true)
+          entries(w, r, Some(access))
           w.close()
           S3Handler.xmlResponse(200, w.toBytes)
 
@@ -85,7 +87,7 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     parsed match
       case Left(error) => Future.failed(error)
       case Right((c, after)) =>
-        fetch(request, context, c, after).map: r =>
+        fetch(request, context, c, after).map: (r, access) =>
           val w = Writer(c.urlEncoded)
           w.open("ListBucketResult", "xmlns" -> XmlWriter.S3Namespace)
           w.leaf("Name", bucketName(request))
@@ -93,7 +95,8 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           w.leaf("MaxKeys", c.maxKeys.toString)
           header(w, c)
           w.leaf("IsTruncated", r.truncated.toString)
-          entries(w, r, withOwner = q.get("fetch-owner").exists(_.equalsIgnoreCase("true")))
+          val withOwner = q.get("fetch-owner").exists(_.equalsIgnoreCase("true"))
+          entries(w, r, Option.when(withOwner)(access))
           token.foreach(w.leaf("ContinuationToken", _))
           r.nextAfter.foreach(a => w.leaf("NextContinuationToken", encodeToken(a)))
           w.leaf("KeyCount", (r.objects.size + r.commonPrefixes.size).toString)
@@ -105,22 +108,23 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
     c.delimiter.foreach(w.encoded("Delimiter", _))
     if c.urlEncoded then w.leaf("EncodingType", "url")
 
-  private def entries(w: Writer, r: ListObjectsResult, withOwner: Boolean): Unit =
-    for o <- r.objects do contents(w, o, withOwner)
+  /** The page's objects, with their owners as `ownersBy` has them shown, if set, and its common prefixes. */
+  private def entries(w: Writer, r: ListObjectsResult, ownersBy: Option[BucketAccess]): Unit =
+    for o <- r.objects do contents(w, o, ownersBy)
     for p <- r.commonPrefixes do
       w.open("CommonPrefixes")
       w.encoded("Prefix", p)
       w.close()
 
-  private def contents(w: Writer, o: ObjectInfo, withOwner: Boolean): Unit =
+  private def contents(w: Writer, o: ObjectInfo, ownersBy: Option[BucketAccess]): Unit =
     w.open("Contents")
     w.encoded("Key", o.key)
     w.leaf("LastModified", BucketOperations.IsoDate.format(o.lastModified))
     w.leaf("ETag", "\"" + o.etag + "\"")
     w.leaf("Size", o.size.toString)
     w.leaf("StorageClass", "STANDARD")
-    if withOwner then
-      val id = o.owner.toString
+    for access <- ownersBy do
+      val id = Authorization.shownOwner(access, o.owner, o.acl).toString
       w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
     for c <- o.checksum do
       w.leaf("ChecksumAlgorithm", c.algorithm.name)
