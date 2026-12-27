@@ -8,9 +8,12 @@ import scala.util.control.NonFatal
 
 /** An element of a parsed request document. `name` is the local name (any namespace is ignored); `text` is the
   * element's own character data (text and CDATA directly inside it, concatenated, untrimmed). `xsiType` is its
-  * `xsi:type` attribute, as given; other attributes are dropped.
+  * `xsi:type` attribute, as given; the values of other attributes are dropped. `hasAttributes` says whether it has
+  * any attribute, `xsi:type` included: namespace declarations are none, nor are the hints of where a schema is
+  * (`xsi:schemaLocation`, `xsi:noNamespaceSchemaLocation`).
   */
-final case class XmlElement(name: String, children: Vector[XmlElement], text: String, xsiType: Option[String] = None):
+final case class XmlElement(name: String, children: Vector[XmlElement], text: String, xsiType: Option[String] = None,
+  hasAttributes: Boolean = false):
   def child(name: String): Option[XmlElement] = children.find(_.name == name)
   def childrenNamed(name: String): Vector[XmlElement] = children.filter(_.name == name)
 
@@ -28,6 +31,8 @@ object XmlReader:
   /** The namespace of `xsi:type` */
   val XsiNamespace: String = "http://www.w3.org/2001/XMLSchema-instance"
 
+  private val SchemaHints = Set("schemaLocation", "noNamespaceSchemaLocation")
+
   private val factory =
     val f = XMLInputFactory.newFactory()
     f.setProperty(XMLInputFactory.SUPPORT_DTD, false)
@@ -36,7 +41,7 @@ object XmlReader:
     f.setProperty(XMLInputFactory.IS_COALESCING, true)
     f
 
-  private final class Building(val name: String, val xsiType: Option[String]):
+  private final class Building(val name: String, val xsiType: Option[String], val hasAttributes: Boolean):
     val children = Vector.newBuilder[XmlElement]
     val text = new StringBuilder
 
@@ -63,10 +68,11 @@ object XmlReader:
           if root.isDefined then throw IllegalStateException("content after the root element")
           elements += 1
           if elements > maxElements then throw IllegalStateException("too many elements")
-          stack.push(Building(reader.getLocalName, Option(reader.getAttributeValue(XsiNamespace, "type"))))
+          val xsiType = Option(reader.getAttributeValue(XsiNamespace, "type"))
+          stack.push(Building(reader.getLocalName, xsiType, hasAttributes(reader)))
         case XMLStreamConstants.END_ELEMENT =>
           val b = stack.pop()
-          val e = XmlElement(b.name, b.children.result(), b.text.toString, b.xsiType)
+          val e = XmlElement(b.name, b.children.result(), b.text.toString, b.xsiType, b.hasAttributes)
           if stack.isEmpty then root = Some(e) else stack.top.children += e
         case XMLStreamConstants.CHARACTERS | XMLStreamConstants.CDATA | XMLStreamConstants.SPACE =>
           if stack.nonEmpty then stack.top.text.append(reader.getText)
@@ -75,3 +81,8 @@ object XmlReader:
           throw IllegalStateException("DTDs are not allowed")
         case _ => ()
     root.getOrElse(throw IllegalStateException("no root element"))
+
+  /** Of the start tag `reader` is at. Its namespace declarations are not counted among its attributes. */
+  private def hasAttributes(reader: XMLStreamReader): Boolean =
+    (0 until reader.getAttributeCount).exists: i =>
+      reader.getAttributeNamespace(i) != XsiNamespace || !SchemaHints(reader.getAttributeLocalName(i))

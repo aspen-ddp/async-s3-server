@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.storage.*
-import io.github.aspen_ddp.asyncs3.xml.XmlWriter
+import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
@@ -278,6 +278,26 @@ class LifecycleDocumentSuite extends AnyFunSuite:
     val a = s"<ID>a</ID>$Enabled$Everything$OneDay"
     assertCode("InvalidArgument")("twice" -> configuration(a, numbered(1), a))
     assert(configuration(a, a.replace(">a<", ">A<")).isRight)
+
+  test("an attribute, which is not read and may have been meant to narrow a rule, is MalformedXML anywhere"):
+    val tag = "<Tag><Key>k</Key><Value>v</Value></Tag>"
+    assertCode("MalformedXML")(
+      "on an empty prefix" -> filter("""<Prefix value="logs/"/>"""),
+      "on a filter" -> configuration(s"""$Enabled<Filter prefix="logs/"/>$OneDay"""),
+      "on a rule" -> parse(s"""<LifecycleConfiguration><Rule id="a">$Enabled$Everything$OneDay</Rule>""" +
+        "</LifecycleConfiguration>"),
+      "on the root" -> parse(s"""<LifecycleConfiguration prefix="logs/"><Rule>$Enabled$Everything$OneDay</Rule>""" +
+        "</LifecycleConfiguration>"),
+      "on a tag's key" -> filter(tag.replace("<Key>", """<Key prefix="logs/">""")),
+      "under And" -> filter(s"""<And><Prefix>a</Prefix>${tag.replace("<Tag>", """<Tag prefix="b">""")}</And>"""),
+      "on an action" -> configuration(s"""$Enabled$Everything<Expiration days="9"><Days>1</Days></Expiration>"""))
+
+  test("the namespace declarations and schema hints that a client writes on the root are no attributes"):
+    val result = parse(
+      s"""<LifecycleConfiguration xmlns="${XmlWriter.S3Namespace}" xmlns:xsi="${XmlReader.XsiNamespace}"
+         |  xsi:schemaLocation="${XmlWriter.S3Namespace} s3.xsd"><Rule>$Enabled$Everything$OneDay</Rule>
+         |</LifecycleConfiguration>""".stripMargin)
+    assertRule(result, LifecycleFilter())
 
   test("days below 1 are InvalidArgument"):
     assertCode("InvalidArgument")(Seq("0", "-1").flatMap(n => Seq(

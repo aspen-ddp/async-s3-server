@@ -245,6 +245,46 @@ trait LifecycleConformance extends MultipartConformance:
       assert(left.uploads.map(_.uploadId) == Vector(other.uploadId))
       assert(whole == "whole")
 
+  conformance("a run leaves an upload in progress under a rule that only expires objects"):
+    for
+      bucket <- newBucket()
+      _ <- putRules(bucket, expiring(""))
+      begun <- upload(bucket, "k")
+      sent <- part(bucket, "k", begun.uploadId, 1, bytes("part"))
+      _ <- runIn(3, bucket)
+      _ <- completeUpload(bucket, "k", begun.uploadId, sent)
+      whole <- content(bucket, "k")
+    yield assert(whole == "part")
+
+  conformance("a run leaves an upload under a disabled abort rule"):
+    val rules = LifecycleConfiguration(Vector(LifecycleRule("abort", enabled = false, LifecycleFilter(),
+      abortUploadsAfterDays = Some(1))))
+    for
+      bucket <- newBucket()
+      _ <- putRules(bucket, rules)
+      begun <- upload(bucket, "k")
+      sent <- part(bucket, "k", begun.uploadId, 1, bytes("part"))
+      _ <- runIn(3, bucket)
+      _ <- completeUpload(bucket, "k", begun.uploadId, sent)
+      whole <- content(bucket, "k")
+    yield assert(whole == "part")
+
+  conformance("a copy outlives the expired object it was copied from"):
+    val sources = Seq("inline content" -> bytes("data"), "content of several MiB" -> (mib(5, 1) ++ mib(3, 2)))
+    oneAfterAnother(sources): (name, data) =>
+      for
+        bucket <- newBucket()
+        _ <- putRules(bucket, expiring("a/"))
+        _ <- putBytes(bucket, "a/source", data)
+        _ <- copy(bucket, "a/source", "kept")
+        _ <- runIn(3, bucket)
+        keys <- keysOf(bucket)
+        read <- readObject(bucket, "kept")
+      yield
+        assert(keys == Vector("kept"), name)
+        assert(read.sameElements(data), name)
+    .map(_ => succeed)
+
   conformance("each write and read answers the object's expiration, a listing none"):
     val rules = expiring("a/")
     for

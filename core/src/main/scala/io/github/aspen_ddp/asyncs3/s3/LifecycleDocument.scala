@@ -5,12 +5,14 @@ import io.github.aspen_ddp.asyncs3.storage.{LifecycleConfiguration, LifecycleExp
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
 import java.time.temporal.ChronoUnit
 import java.time.{Instant, LocalDate, OffsetDateTime, ZoneOffset}
+import scala.annotation.tailrec
 import scala.util.Try
 
 /** The `LifecycleConfiguration` document of PutBucketLifecycleConfiguration and GetBucketLifecycleConfiguration.
   *
   * What could make a rule match more than its writer meant is refused, never passed over: text beside the elements, an
-  * element that is not known, an `And` without conditions. Ids, prefixes and tags are taken untrimmed.
+  * element that is not known, an `And` without conditions, an attribute (`<Prefix value="logs/"/>` would otherwise be
+  * the empty prefix). Ids, prefixes and tags are taken untrimmed.
   */
 private[s3] object LifecycleDocument:
 
@@ -56,6 +58,7 @@ private[s3] object LifecycleDocument:
   def parse(body: Array[Byte], newId: () => String): Either[S3Error, LifecycleConfiguration] =
     for
       root <- XmlReader.parse(body)
+      _ <- wellFormed(!hasAttributes(List(root)))
       _ <- wellFormed(root.name == Root && root.children.nonEmpty)
       _ <- checkContent(root, Set.empty, repeated = Set(Rule))
       rules <- each(root.children)(parseRule)
@@ -164,6 +167,13 @@ private[s3] object LifecycleDocument:
       days <- required(value(e, NoncurrentDays)(number))
       newerVersions <- value(e, NewerVersions)(number)
     yield NoncurrentExpiration(days, newerVersions)
+
+  /** Whether any of `elements`, or any element below one of them, has an attribute */
+  @tailrec
+  private def hasAttributes(elements: List[XmlElement]): Boolean =
+    elements match
+      case Nil => false
+      case e :: rest => e.hasAttributes || hasAttributes(e.children.toList ::: rest)
 
   /** `e` holds elements alone: each of `once` at most once, and any number of `repeated`. */
   private def checkContent(e: XmlElement, once: Set[String], repeated: Set[String] = Set.empty): Either[S3Error, Unit] =

@@ -40,6 +40,17 @@ class XmlReaderSuite extends AnyFunSuite:
     assert(XmlReader.parse("<A><B/><C/></A>".getBytes(UTF_8), maxElements = 3).isRight)
     assert(XmlReader.parse("<A><B/><C/><D/></A>".getBytes(UTF_8), maxElements = 3) == Left(S3Error.MalformedXML()))
 
+  test("an element says whether it has attributes, namespace declarations and schema hints not being any"):
+    val xsi = s"xmlns:xsi='${XmlReader.XsiNamespace}'"
+    for attributes <- Seq("", "xmlns='urn:x' xmlns:a='urn:a'", s"$xsi xsi:schemaLocation='urn:x x.xsd'",
+        s"$xsi xsi:noNamespaceSchemaLocation='x.xsd'") do
+      assert(parse(s"<A $attributes/>").map(_.hasAttributes) == Right(false), attributes)
+    for attributes <- Seq("value='x'", "xmlns:a='urn:a' a:value='x'", "xml:space='preserve'", s"$xsi xsi:type='T'",
+        s"$xsi xsi:nil='true'", "schemaLocation='x'") do
+      assert(parse(s"<A $attributes/>").map(_.hasAttributes) == Right(true), attributes)
+    val nested = parse("<A><B value='x'/></A>").toOption.get
+    assert(!nested.hasAttributes && nested.child("B").exists(_.hasAttributes))
+
   test("leafText reads a unique leaf child"):
     val a = parse("<A><B>x</B><C><D/></C><E>1</E><E>2</E></A>").toOption.get
     assert(a.leafText("B") == Right(Some("x")) && a.leafText("Z") == Right(None))

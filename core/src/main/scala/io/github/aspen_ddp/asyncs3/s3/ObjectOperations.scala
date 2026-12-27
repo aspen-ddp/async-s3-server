@@ -121,8 +121,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
 
   /** The headers of an object that `read` has found. Among them are its expiration, if it has one, and the number of
     * its tags, if it has any and the requester may read them. A part read (`partNumber`) shows `partChecksum` in
-    * checksum mode, with the object's checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows
-    * no checksum.
+    * checksum mode, with the object's checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206`
+    * shows no checksum.
     */
   private def describe(request: S3Request, read: JudgedRead, info: ObjectInfo, range: Option[ByteRange],
     partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
