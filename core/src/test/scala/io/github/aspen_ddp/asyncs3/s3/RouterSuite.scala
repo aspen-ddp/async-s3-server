@@ -40,6 +40,11 @@ class RouterSuite extends AnyFunSuite:
       ("GET", "/b", "list-type=2&cors") -> (Operation.GetBucketCors, Resource.Bucket("b")),
       ("PUT", "/b", "cors") -> (Operation.PutBucketCors, Resource.Bucket("b")),
       ("DELETE", "/b", "cors") -> (Operation.DeleteBucketCors, Resource.Bucket("b")),
+      ("GET", "/b", "lifecycle") -> (Operation.GetBucketLifecycleConfiguration, Resource.Bucket("b")),
+      ("GET", "/b", "list-type=2&lifecycle=") -> (Operation.GetBucketLifecycleConfiguration, Resource.Bucket("b")),
+      ("PUT", "/b", "lifecycle") -> (Operation.PutBucketLifecycleConfiguration, Resource.Bucket("b")),
+      ("DELETE", "/b", "lifecycle") -> (Operation.DeleteBucketLifecycle, Resource.Bucket("b")),
+      ("GET", "/b/k", "lifecycle") -> (Operation.GetObject, Resource.Object("b", "k")),
       ("GET", "/b/k", "cors") -> (Operation.GetObject, Resource.Object("b", "k")),
       ("GET", "/b", "policy") -> (Operation.GetBucketPolicy, Resource.Bucket("b")),
       ("GET", "/b", "list-type=2&policy=") -> (Operation.GetBucketPolicy, Resource.Bucket("b")),
@@ -118,7 +123,7 @@ class RouterSuite extends AnyFunSuite:
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
       route("PUT", "/b", "versioning"), route("PUT", "/b", "website"),
-      route("DELETE", "/b", "lifecycle"),
+      route("DELETE", "/b", "website"), route("POST", "/b", "lifecycle"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
@@ -139,8 +144,8 @@ class RouterSuite extends AnyFunSuite:
         "DELETE" -> "cors&lifecycle") do
       assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
 
-  test("the policy, block and ownership subresources are served beside no other, for their methods only"):
-    val names = Seq("policy", "policyStatus", "publicAccessBlock", "ownershipControls")
+  test("the policy, block, ownership and lifecycle subresources are served beside no other, for their methods only"):
+    val names = Seq("policy", "policyStatus", "publicAccessBlock", "ownershipControls", "lifecycle")
     val methods = Seq("GET", "HEAD", "PUT", "POST", "DELETE")
     val served = names.map(n => n -> (if n == "policyStatus" then Set("GET") else Set("GET", "PUT", "DELETE"))).toMap
     def refused(method: String, query: String) =

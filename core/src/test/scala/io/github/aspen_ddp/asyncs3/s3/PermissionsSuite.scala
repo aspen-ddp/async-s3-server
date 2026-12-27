@@ -46,6 +46,9 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
     .toMap
     private val rules = CorsConfiguration(Vector(CorsRule(Vector("GET"), Vector("*"))))
     await(backend.putBucketCors(PutBucketCorsRequest(Authorize.Always, "bucket", rules)))
+    private val lifecycle = LifecycleConfiguration(Vector(LifecycleRule("old", enabled = true, LifecycleFilter(),
+      Some(LifecycleExpiration.Days(1)))))
+    await(backend.putBucketLifecycle(PutBucketLifecycleRequest(Authorize.Always, "bucket", lifecycle)))
     // A policy that allows none of the operations below, in a bucket that would take another.
     private val policy = BucketPolicy("{}", PublicRules(read = Vector(KeyPattern("elsewhere/", prefix = true))))
     await(backend.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, "bucket", PublicAccessBlock())))
@@ -76,10 +79,11 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
           await(backend.listParts(ListPartsRequest(Authorize.Always, bucket.name, u.key, u.uploadId)))
         objects = await(backend.listObjects(ListObjectsRequest(Authorize.Always, bucket.name)))
         cors = await(backend.getBucketCors(GetBucketCorsRequest(Authorize.Always, bucket.name)))
+        lifecycle = await(backend.getBucketLifecycle(GetBucketLifecycleRequest(Authorize.Always, bucket.name)))
         policy = await(backend.getBucketPolicy(GetBucketPolicyRequest(Authorize.Always, bucket.name)))
         block = await(backend.getPublicAccessBlock(GetPublicAccessBlockRequest(Authorize.Always, bucket.name)))
         ownership = await(backend.getBucketOwnership(GetBucketOwnershipRequest(Authorize.Always, bucket.name)))
-      yield (bucket, objects, parts, cors, policy, block, ownership)
+      yield (bucket, objects, parts, cors, lifecycle, policy, block, ownership)
 
     /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
       * and an upload that do not exist in it.
@@ -95,6 +99,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
       val fromBucket = Seq("x-amz-copy-source" -> s"/$bucket/$k")
       val cors = "<CORSConfiguration><CORSRule><AllowedMethod>PUT</AllowedMethod>" +
         "<AllowedOrigin>*</AllowedOrigin></CORSRule></CORSConfiguration>"
+      val lifecycle = "<LifecycleConfiguration><Rule><Prefix/><Status>Enabled</Status>" +
+        "<Expiration><Days>2</Days></Expiration></Rule></LifecycleConfiguration>"
       val policy = """{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:ListBucket",""" +
         s""""Resource":"arn:aws:s3:::$bucket"}}"""
       Seq(
@@ -110,6 +116,9 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("GetBucketCors", false, false, "GET", s"/$bucket", "cors"),
         Op("PutBucketCors", false, false, "PUT", s"/$bucket", "cors", body = cors),
         Op("DeleteBucketCors", false, false, "DELETE", s"/$bucket", "cors", allowed = 204),
+        Op("GetBucketLifecycleConfiguration", false, false, "GET", s"/$bucket", "lifecycle"),
+        Op("PutBucketLifecycleConfiguration", false, false, "PUT", s"/$bucket", "lifecycle", body = lifecycle),
+        Op("DeleteBucketLifecycle", false, false, "DELETE", s"/$bucket", "lifecycle", allowed = 204),
         Op("GetBucketPolicy", false, false, "GET", s"/$bucket", "policy"),
         Op("PutBucketPolicy", false, false, "PUT", s"/$bucket", "policy", body = policy, allowed = 204),
         Op("DeleteBucketPolicy", false, false, "DELETE", s"/$bucket", "policy", allowed = 204),

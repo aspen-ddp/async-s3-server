@@ -121,6 +121,16 @@ class LifecycleSuite extends AnyFunSuite:
       Some(ObjectExpiration(Instant.ofEpochSecond(1040), "three")))
     assert(LifecycleConfiguration(rules.take(1)).abortOf("k", Modified).isEmpty)
 
+  test("an action of less than a day, as a stored record that lost its number, does nothing and adds no prefix"):
+    for days <- Seq(0, -1, Int.MinValue) do
+      val broken = rule("broken", expiration = Some(Days(days)), abortAfter = Some(days))
+      val alone = LifecycleConfiguration(Vector(broken))
+      assert(expiration(broken).isEmpty && alone.abortOf("k", Modified).isEmpty, days)
+      assert(alone.expiringPrefixes.isEmpty && alone.abortingPrefixes.isEmpty, days)
+      val both = LifecycleConfiguration(Vector(broken, rule("sound", abortAfter = Some(1))))
+      assert(both.expirationOf("k", 1, ObjectTags.Empty, Modified) == at("2014-01-17T00:00:00Z", "sound"), days)
+      assert(both.abortOf("k", Modified) == at("2014-01-17T00:00:00Z", "sound"), days)
+
   test("abortOf matches the prefix"):
     val configuration =
       LifecycleConfiguration(Vector(rule(filter = LifecycleFilter(prefix = Some("a/")), abortAfter = Some(1))))

@@ -2,6 +2,7 @@ package io.github.aspen_ddp.asyncs3.testkit
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.storage.{InMemoryBackend, Permission}
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.Future
@@ -21,6 +22,9 @@ class PerTestBackendConformanceSuite extends AspenShapedSuite with StorageBacken
 
   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]): Future[Unit] =
     backend.setGrants(bucket, grants)
+
+  override protected def runLifecycle(bucket: String, now: Instant): Option[Future[Unit]] =
+    Some(Future(backend.runLifecycle(now)))
 
   override def subFixtureSetup(): Unit =
     current = InMemoryBackend()(using executionContext)

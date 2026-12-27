@@ -5,9 +5,10 @@ import io.github.aspen_ddp.asyncs3.body.BodyDigests
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, StreamAborted}
 import io.github.aspen_ddp.asyncs3.s3.{Authorization, S3Error}
 import java.nio.ByteBuffer
-import java.time.Clock
+import java.time.{Clock, Instant}
 import java.time.temporal.ChronoUnit
 import scala.collection.mutable
+import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future}
 
 /** A [[StorageBackend]] that keeps everything in memory, for tests and the standalone server. One lock guards all
@@ -19,7 +20,9 @@ import scala.concurrent.{ExecutionContext, Future}
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
 
-  /** `partSizes` and `partChecksums`: a multipart object's parts, in order; empty for a PUT object. */
+  /** `info` is without the `expiration`, which only the rules in force can tell. `partSizes` and `partChecksums`: a
+    * multipart object's parts, in order; empty for a PUT object.
+    */
   private final case class StoredObject(info: ObjectInfo, chunks: Vector[Array[Byte]],
     partSizes: Vector[Long] = Vector.empty, partChecksums: Vector[Option[Checksum]] = Vector.empty)
 
@@ -31,12 +34,17 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val uploads = mutable.HashMap.empty[String, Upload]
     var grants = Map.empty[AccountId, Set[Permission]]
     var cors = Option.empty[CorsConfiguration]
+    var lifecycle = Option.empty[LifecycleConfiguration]
     var policy = Option.empty[BucketPolicy]
     var block = Option(PublicAccessBlock.All)
     var acl = CannedAcl.Private
     var ownership = Option(initialOwnership)
     def access: BucketAccess =
       BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block, acl, ownership)
+
+    /** `info`, one of this bucket's objects, with its expiration by the rules in force. */
+    def expiring(info: ObjectInfo): ObjectInfo =
+      info.copy(expiration = lifecycle.flatMap(_.expirationOf(info.key, info.size, info.tags, info.lastModified)))
 
   private var uploadCount = 0L
 
@@ -95,6 +103,24 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   override def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] = locked:
     authorized(request.bucket, request.authorize).cors = None
+
+  override def getBucketLifecycle(request: GetBucketLifecycleRequest)(
+    using ExecutionContext): Future[Option[LifecycleConfiguration]] =
+    locked(authorized(request.bucket, request.authorize).lifecycle)
+
+  override def putBucketLifecycle(request: PutBucketLifecycleRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).lifecycle = Some(request.configuration)
+
+  override def deleteBucketLifecycle(request: DeleteBucketLifecycleRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).lifecycle = None
+
+  /** One run over every bucket: deletes what has expired, and aborts what is to be aborted, as of `now` */
+  def runLifecycle(now: Instant, day: FiniteDuration = 1.day): Unit = synchronized:
+    def passed(expiration: Option[ObjectExpiration]) = expiration.exists(!_.at.isAfter(now))
+    for b <- buckets.valuesIterator; rules <- b.lifecycle do
+      b.objects.filterInPlace: (key, o) =>
+        !passed(rules.expirationOf(key, o.info.size, o.info.tags, o.info.lastModified, day))
+      b.uploads.filterInPlace((_, up) => !passed(rules.abortOf(up.info.key, up.info.initiated, day)))
 
   override def getBucketPolicy(request: GetBucketPolicyRequest)(using ExecutionContext): Future[Option[String]] =
     locked(authorized(request.bucket, request.authorize).policy.map(_.text))
@@ -189,7 +215,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       acl = request.acl,
       tags = request.tags)
     b.objects(request.key) = StoredObject(info, chunks)
-    info
+    b.expiring(info)
 
   /** The copy shares the source's bytes and part table: nothing that stores an object changes either. */
   override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] = locked:
@@ -203,7 +229,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       metadata = request.metadata.getOrElse(source.info.metadata), acl = request.acl,
       tags = request.tags.getOrElse(source.info.tags))
     b.objects(request.key) = source.copy(info = info)
-    info
+    b.expiring(info)
 
   /** Reads `body` to its end, copying each buffer, so the stored bytes belong to the backend alone. */
   private def readChunks(body: ByteStream, acc: Vector[Array[Byte]]): Future[Vector[Array[Byte]]] =
@@ -219,8 +245,10 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def getObject(request: GetObjectRequest): Future[ObjectData] = locked:
     refuseVersion(request.versionId)
-    val obj = stored(authorized(request.bucket, request.authorize), request.key)
-    request.select(obj.info) match
+    val b = authorized(request.bucket, request.authorize)
+    val obj = stored(b, request.key)
+    val info = b.expiring(obj.info)
+    request.select(info) match
       case Left(error) => throw error
       case Right(Some(r)) if r.first < 0 || r.first > r.last || r.last >= obj.info.size =>
         throw InvalidRange(s"bytes=${r.first}-${r.last}", obj.info.size)
@@ -228,25 +256,26 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         request.partNumber match
           case None =>
             val (first, last) = range.fold((0L, obj.info.size - 1))(r => (r.first, r.last))
-            ObjectData(obj.info, range, ChunkStream(obj.chunks, first, last))
+            ObjectData(info, range, ChunkStream(obj.chunks, first, last))
           case Some(n) =>
             val size = obj.info.size
             if obj.partSizes.isEmpty then
               // An object that was not uploaded in parts is its own part 1.
               if n != 1 then throw InvalidPart()
-              ObjectData(obj.info, None, ChunkStream(obj.chunks, 0, size - 1))
+              ObjectData(info, None, ChunkStream(obj.chunks, 0, size - 1))
             else
               if n < 1 || n > obj.partSizes.size then throw InvalidPart()
               val first = obj.partSizes.take(n - 1).sum
               val length = obj.partSizes(n - 1)
               if length == 0 then throw InvalidRange(s"partNumber=$n", size)
               val part = ByteRange(first, first + length - 1)
-              ObjectData(obj.info, Some(part), ChunkStream(obj.chunks, part.first, part.last),
+              ObjectData(info, Some(part), ChunkStream(obj.chunks, part.first, part.last),
                 obj.partChecksums.lift(n - 1).flatten)
 
   def headObject(request: HeadObjectRequest): Future[ObjectInfo] = locked:
     refuseVersion(request.versionId)
-    stored(authorized(request.bucket, request.authorize), request.key).info
+    val b = authorized(request.bucket, request.authorize)
+    b.expiring(stored(b, request.key).info)
 
   override def listObjectParts(request: ListObjectPartsRequest): Future[ListObjectPartsResult] = locked:
     val obj = stored(authorized(request.bucket, request.authorize), request.key)
@@ -275,7 +304,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
     ListObjectsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter)
 
-  private def now(): java.time.Instant = clock.instant().truncatedTo(ChronoUnit.MILLIS)
+  private def now(): Instant = clock.instant().truncatedTo(ChronoUnit.MILLIS)
 
   /** The upload `uploadId` of `key`, or `NoSuchUpload` (also when the id names an upload of another key). */
   private def upload(b: BucketState, key: String, uploadId: String): Upload =
@@ -322,7 +351,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       case None =>
         // A retry of a completion that succeeded: the key holds the object these parts produced.
         b.objects.get(request.key).flatMap(o => Multipart.retried(o.info, request)) match
-          case Some(result) => orThrow(result)
+          case Some(result) => b.expiring(orThrow(result))
           case None => throw NoSuchUpload(request.uploadId)
       case Some(up) =>
         val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
@@ -332,7 +361,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
         val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)
         b.objects(request.key) = StoredObject(info, chunks, c.parts.map(_.size), c.parts.map(_.checksum))
         b.uploads.remove(request.uploadId)
-        info
+        b.expiring(info)
 
   def abortMultipartUpload(request: AbortUploadRequest): Future[Unit] = locked:
     val b = authorized(request.bucket, request.authorize)

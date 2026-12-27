@@ -42,6 +42,8 @@ class AuthorizationSuite extends AnyFunSuite:
     (PutObjectAcl, "s3:PutObjectAcl", false, false, false),
     (GetBucketCORS, "s3:GetBucketCORS", false, false, false),
     (PutBucketCORS, "s3:PutBucketCORS", false, false, false),
+    (GetLifecycleConfiguration, "s3:GetLifecycleConfiguration", false, false, false),
+    (PutLifecycleConfiguration, "s3:PutLifecycleConfiguration", false, false, false),
     (GetBucketPolicy, "s3:GetBucketPolicy", false, false, false),
     (PutBucketPolicy, "s3:PutBucketPolicy", false, false, false),
     (DeleteBucketPolicy, "s3:DeleteBucketPolicy", false, false, false),

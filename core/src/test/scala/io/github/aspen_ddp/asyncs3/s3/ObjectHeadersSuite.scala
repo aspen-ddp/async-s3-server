@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata}
+import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectExpiration, ObjectInfo, ObjectMetadata}
 import java.nio.charset.StandardCharsets.{ISO_8859_1, UTF_8}
 import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
@@ -95,3 +95,22 @@ class ObjectHeadersSuite extends AnyFunSuite:
     assert(h.get("x-amz-checksum-crc32").contains("AAAAAA==") && h.get("x-amz-checksum-type").contains("FULL_OBJECT"))
     assert(ObjectHeaders.checksumHeaders(Checksum(ChecksumAlgorithm.SHA256, "Zm9v", ChecksumType.Composite), Some(3)) ==
       Seq("x-amz-checksum-sha256" -> "Zm9v-3", "x-amz-checksum-type" -> "COMPOSITE"))
+
+  private def expirationHeader(at: String, id: String): Seq[(String, String)] =
+    ObjectHeaders.expirationHeader(ObjectInfo("k", 3, "abc", Instant.EPOCH, AccountId.hashOf("o"),
+      expiration = Some(ObjectExpiration(Instant.parse(at), id))))
+
+  test("x-amz-expiration has the expiry's date and the rule's id"):
+    assert(expirationHeader("2012-12-23T00:00:00Z", "picture-deletion-rule") == Seq("x-amz-expiration" ->
+      "expiry-date=\"Sun, 23 Dec 2012 00:00:00 GMT\", rule-id=\"picture-deletion-rule\""))
+    val none = ObjectInfo("k", 3, "abc", Instant.EPOCH, AccountId.hashOf("o"))
+    assert(ObjectHeaders.expirationHeader(none).isEmpty)
+
+  test("the rule's id is URL-encoded, so it cannot break the header"):
+    val Seq((_, value)) = expirationHeader("2012-12-23T00:00:00Z", "a \"b\" é\r\n"): @unchecked
+    assert(value.endsWith(", rule-id=\"a%20%22b%22%20%C3%A9%0D%0A\""))
+
+  test("an expiry past the year 9999 has no header"):
+    assert(expirationHeader("9999-12-31T00:00:00Z", "r").map(_._2) ==
+      Seq("expiry-date=\"Fri, 31 Dec 9999 00:00:00 GMT\", rule-id=\"r\""))
+    assert(expirationHeader("+10000-01-01T00:00:00Z", "r").isEmpty)

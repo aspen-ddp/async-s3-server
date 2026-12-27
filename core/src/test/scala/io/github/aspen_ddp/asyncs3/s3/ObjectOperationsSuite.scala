@@ -536,3 +536,43 @@ class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
     world.setRules(PublicRules())
     world.grant(Permission.Read)
     assertCount("byPolicy", Some("2"), Some(Other))
+
+  private val Expiration = "x-amz-expiration"
+
+  /** A handler over bucket `bkt1`, whose objects under `a/` expire after `days`. */
+  private def expiring(days: Int, id: String = "old"): S3Handler =
+    val backend = InMemoryBackend(clock)
+    val rule = LifecycleRule(id, enabled = true, LifecycleFilter(prefix = Some("a/")),
+      Some(LifecycleExpiration.Days(days)))
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
+    Await.result(backend.putBucketLifecycle(PutBucketLifecycleRequest(Authorize.Always, "bkt1",
+      LifecycleConfiguration(Vector(rule)))), 5.seconds)
+    S3Handler(S3Config(), provider, backend, clock)
+
+  test("x-amz-expiration is on PUT, GET, a range or part of it, and HEAD, if a rule matches the object"):
+    val h = expiring(1)
+    val expected = Vector("expiry-date=\"Tue, 08 Dec 2026 00:00:00 GMT\", rule-id=\"old\"")
+    val range = Headers("Range" -> "bytes=1-2")
+    for (key, header) <- Seq("a/k" -> expected, "b/k" -> Vector.empty) do
+      val (stored, _) = put(h, key, "hello".getBytes(UTF_8))
+      assert(stored.status == 200 && stored.headers.getAll(Expiration) == header, key)
+      for method <- Seq("GET", "HEAD"); (headers, query, status) <- Seq((Headers.empty, "", 200), (range, "", 206),
+          (Headers.empty, "partNumber=1", 200)) do
+        val (r, _) = get(h, key, headers, query, method)
+        assert(r.status == status && r.headers.getAll(Expiration) == header, s"$method $key?$query $headers")
+
+  test("x-amz-expiration is on no 304 and no error"):
+    val h = expiring(1)
+    val (stored, _) = put(h, "a/k", "hello".getBytes(UTF_8))
+    val etag = stored.headers.get("ETag").get
+    for (headers, status) <- Seq(Headers("If-None-Match" -> etag) -> 304, Headers("If-Match" -> "other") -> 412,
+        Headers("Range" -> "bytes=9-") -> 416); method <- Seq("GET", "HEAD") do
+      val (r, _) = get(h, "a/k", headers, method = method)
+      assert(r.status == status && !r.headers.contains(Expiration), s"$method $status")
+    val (refused, _) = put(h, "a/k", "x".getBytes(UTF_8), Headers("If-None-Match" -> "*"))
+    assert(refused.status == 412 && !refused.headers.contains(Expiration))
+
+  test("an expiry past the year 9999 leaves the header out, and the request works"):
+    val h = expiring(Int.MaxValue)
+    for (r, _) <- Seq(put(h, "a/k", "hello".getBytes(UTF_8)), get(h, "a/k"), get(h, "a/k", method = "HEAD")) do
+      assert(r.status == 200 && !r.headers.contains(Expiration))

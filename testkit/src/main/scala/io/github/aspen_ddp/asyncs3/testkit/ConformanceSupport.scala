@@ -9,6 +9,7 @@ import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.{Executors, ThreadLocalRandom, TimeUnit, TimeoutException}
 import org.scalatest.Assertion
@@ -42,6 +43,9 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
     * body needs the backend's deferred work done before it goes on. It may run more than once in a test.
     */
   protected def settle(): Future[Unit] = Future.unit
+
+  /** Has the backend do a lifecycle run of `bucket` as of `now`; None: it has no way to, and the tests are cancelled */
+  protected def runLifecycle(bucket: String, now: Instant): Option[Future[Unit]] = None
 
   /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */
   protected def conformanceTimeout: FiniteDuration = 30.seconds

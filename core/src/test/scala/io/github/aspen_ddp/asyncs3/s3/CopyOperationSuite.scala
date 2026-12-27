@@ -399,3 +399,17 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     assert(refusal(copyAs(world, "public")) == (403, Some("AccessDenied")))
     assert(copyAs(world, "accounts")._1.status == 200)
     assert(copyAs(world, "public", ReplaceTags)._1.status == 200)
+
+  test("x-amz-expiration is the copy's, not its source's"):
+    val soon = Some(ObjectExpiration(Instant.parse("2026-12-08T00:00:00Z"), "soon"))
+    val later = Some(ObjectExpiration(Instant.parse("2026-12-09T00:00:00Z"), "later"))
+    for (source, made, expected) <- Seq((soon, later,
+        Vector("expiry-date=\"Wed, 09 Dec 2026 00:00:00 GMT\", rule-id=\"later\"")), (soon, None, Vector.empty)) do
+      val (r, _) = copy(stub(Right(Source.copy(expiration = source)), Result.copy(expiration = made)))
+      assert(r.status == 200 && r.headers.getAll("x-amz-expiration") == expected, made)
+
+  test("a copy that is refused has no x-amz-expiration"):
+    val expiring = Some(ObjectExpiration(Instant.parse("2026-12-08T00:00:00Z"), "soon"))
+    val backend = stub(Right(Source.copy(expiration = expiring)), Result.copy(expiration = expiring))
+    val (r, _) = copy(backend, headers = Seq("x-amz-copy-source-if-match" -> "other"))
+    assert(r.status == 412 && !r.headers.contains("x-amz-expiration"))

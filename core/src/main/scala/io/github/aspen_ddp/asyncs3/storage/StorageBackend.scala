@@ -32,6 +32,13 @@ final case class PutBucketCorsRequest(authorize: Authorize, bucket: String, conf
 
 final case class DeleteBucketCorsRequest(authorize: Authorize, bucket: String)
 
+final case class GetBucketLifecycleRequest(authorize: Authorize, bucket: String)
+
+/** The rules replace all the bucket had. */
+final case class PutBucketLifecycleRequest(authorize: Authorize, bucket: String, configuration: LifecycleConfiguration)
+
+final case class DeleteBucketLifecycleRequest(authorize: Authorize, bucket: String)
+
 final case class GetBucketPolicyRequest(authorize: Authorize, bucket: String)
 
 /** The policy, text and rules, replaces the one the bucket had. */
@@ -81,6 +88,9 @@ final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksum
   * until versioning (Phase 3). `owner` is the account that wrote the object, whoever is shown as its owner. `acl` is
   * what the core judges a read on; a stored one that a backend does not know, or finds damaged, is `ObjectAcl()`.
   * `tags` are the object's in listings too, for the backend's caller: the core shows them only to who may read them.
+  * `expiration` is when the object expires and by which of the bucket's lifecycle rules, by days of 24 hours, however
+  * long the backend's are. It is set in what putObject, copyObject, completeMultipartUpload, getObject and headObject
+  * answer, and `None` in listings. A backend that cannot tell leaves it out rather than fail the request.
   */
 final case class ObjectInfo(
   key: String,
@@ -93,7 +103,8 @@ final case class ObjectInfo(
   partsCount: Option[Int] = None,
   versionId: Option[String] = None,
   acl: ObjectAcl = ObjectAcl(),
-  tags: ObjectTags = ObjectTags.Empty)
+  tags: ObjectTags = ObjectTags.Empty,
+  expiration: Option[ObjectExpiration] = None)
 
 /** Bytes `first` to `last` inclusive, within the object (`0 <= first <= last < size`). */
 final case class ByteRange(first: Long, last: Long):
@@ -506,6 +517,25 @@ trait StorageBackend:
   /** Removes the bucket's CORS rules; it succeeds if there are none. The default refuses it. */
   def deleteBucketCors(request: DeleteBucketCorsRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("DeleteBucketCors is not implemented"))
+
+  /** The bucket's lifecycle rules, `None` if it has none. A [[putBucketLifecycle]] or [[deleteBucketLifecycle]] that
+    * completed is seen by every call that begins later, and the rules go with their bucket. The default, for a backend
+    * that keeps none, checks the bucket through `headBucket` and answers `None`.
+    */
+  def getBucketLifecycle(request: GetBucketLifecycleRequest)(
+    using ExecutionContext): Future[Option[LifecycleConfiguration]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Replaces the bucket's lifecycle rules. A backend that takes rules also carries them out, in the background, as
+    * [[LifecycleConfiguration]] judges. Once this has completed, nothing more is deleted by the rules replaced. The
+    * default refuses it, so backends need not implement it.
+    */
+  def putBucketLifecycle(request: PutBucketLifecycleRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketLifecycleConfiguration is not implemented"))
+  /** Removes the bucket's lifecycle rules, by which nothing more is deleted once this has completed; it succeeds if
+    * there are none. The default refuses it.
+    */
+  def deleteBucketLifecycle(request: DeleteBucketLifecycleRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("DeleteBucketLifecycle is not implemented"))
 
   /** The text of the bucket's policy, exactly as it was put, `None` if it has none. A [[putBucketPolicy]] or
     * [[deleteBucketPolicy]] that completed is seen by every call that begins later, in the access it is checked on too,

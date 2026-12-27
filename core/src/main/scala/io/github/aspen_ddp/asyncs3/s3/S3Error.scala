@@ -192,6 +192,12 @@ object S3Error:
       extends S3Error("NoSuchKey", 404, message):
     override def extraFields = Seq("Key" -> key)
 
+  final case class NoSuchLifecycleConfiguration(
+    bucket: String,
+    message: String = "The lifecycle configuration does not exist")
+      extends S3Error("NoSuchLifecycleConfiguration", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
+
   final case class OwnershipControlsNotFoundError(
     bucket: String,
     message: String = "The bucket ownership controls were not found")

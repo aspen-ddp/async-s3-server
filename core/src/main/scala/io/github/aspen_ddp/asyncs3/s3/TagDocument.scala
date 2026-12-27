@@ -29,7 +29,8 @@ object TagDocument:
       tags <- ObjectTags.of(entries)
     yield tags
 
-  private def parseTag(tag: XmlElement): Either[S3Error, (String, String)] =
+  /** The key and value of a `Tag` element, not yet judged. */
+  private[s3] def parseTag(tag: XmlElement): Either[S3Error, (String, String)] =
     if tag.name != Tag || !tag.text.isBlank || tag.children.size != 2 then
       malformed
     else
@@ -45,6 +46,9 @@ object TagDocument:
     val w = XmlWriter()
     w.open(Root, "xmlns" -> XmlWriter.S3Namespace).open(TagSet)
     for (key, value) <- tags.entries do
-      w.open(Tag).leaf(Key, key).leaf(Value, value).close()
+      renderTag(w, key, value)
     w.close().close()
     w.toBytes
+
+  private[s3] def renderTag(w: XmlWriter, key: String, value: String): Unit =
+    w.open(Tag).leaf(Key, key).leaf(Value, value).close()

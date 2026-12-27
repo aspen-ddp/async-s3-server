@@ -27,6 +27,9 @@ enum S3Action(val name: String):
   case GetBucketCORS extends S3Action("s3:GetBucketCORS")
   // Deleting the rules asks for this too, as on AWS
   case PutBucketCORS extends S3Action("s3:PutBucketCORS")
+  case GetLifecycleConfiguration extends S3Action("s3:GetLifecycleConfiguration")
+  // Deleting the rules asks for this too, as on AWS
+  case PutLifecycleConfiguration extends S3Action("s3:PutLifecycleConfiguration")
   case GetBucketPolicy extends S3Action("s3:GetBucketPolicy")
   case PutBucketPolicy extends S3Action("s3:PutBucketPolicy")
   case DeleteBucketPolicy extends S3Action("s3:DeleteBucketPolicy")
@@ -81,6 +84,7 @@ object Authorization:
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
           S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS |
+          S3Action.GetLifecycleConfiguration | S3Action.PutLifecycleConfiguration |
           S3Action.GetBucketPolicy | S3Action.PutBucketPolicy | S3Action.DeleteBucketPolicy |
           S3Action.GetBucketPolicyStatus | S3Action.GetBucketPublicAccessBlock |
           S3Action.PutBucketPublicAccessBlock | S3Action.GetBucketOwnershipControls |

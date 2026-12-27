@@ -6,7 +6,11 @@ import scala.concurrent.duration.*
 /** A bucket's lifecycle rules, in the order given. What they say of an object or upload is judged here alone, for every
   * backend.
   *
-  * `day` is how long a day of a rule lasts, one day but in tests. Midnight is then a multiple of it since the epoch.
+  * `day` is how long a day of a rule lasts, one day but in tests, and at least 1 ms. Midnight is then a multiple of it
+  * since the epoch.
+  *
+  * An action of less than a day, which no request can ask for, does nothing: a stored record that lost its number reads
+  * as 0, and must not delete data.
   */
 final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
 
@@ -18,9 +22,9 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
         rule <- rules
         if rule.enabled && rule.filter.matches(key, size, tags)
         at <- rule.expiration.flatMap:
-          case LifecycleExpiration.Days(days) => Some(midnightAfter(lastModified, days, day))
+          case LifecycleExpiration.Days(days) if days >= 1 => Some(midnightAfter(lastModified, days, day))
           case LifecycleExpiration.Date(date) => Some(date)
-          case LifecycleExpiration.ExpiredDeleteMarker(_) => None
+          case _ => None
       yield ObjectExpiration(at, rule.id)
 
   /** When an upload begun at `initiated` is to be aborted */
@@ -30,6 +34,7 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
         rule <- rules
         if rule.enabled && rule.filter.matchesUpload(key)
         days <- rule.abortUploadsAfterDays
+        if days >= 1
       yield ObjectExpiration(midnightAfter(initiated, days, day), rule.id)
 
   /** The prefixes of the enabled rules with Days or Date, none being a prefix of another; `Vector("")`: every key */
@@ -38,7 +43,8 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
       for
         rule <- rules
         if rule.enabled && rule.expiration.exists:
-          case LifecycleExpiration.Days(_) | LifecycleExpiration.Date(_) => true
+          case LifecycleExpiration.Days(days) => days >= 1
+          case LifecycleExpiration.Date(_) => true
           case LifecycleExpiration.ExpiredDeleteMarker(_) => false
       yield rule.filter.prefix.getOrElse("")
 
@@ -47,7 +53,7 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
     outermost:
       for
         rule <- rules
-        if rule.enabled && rule.abortUploadsAfterDays.isDefined && rule.filter.holdsForUploads
+        if rule.enabled && rule.abortUploadsAfterDays.exists(_ >= 1) && rule.filter.holdsForUploads
       yield rule.filter.prefix.getOrElse("")
 
   /** `time` plus the days, rounded up to the next midnight; exactly midnight is rounded up too */

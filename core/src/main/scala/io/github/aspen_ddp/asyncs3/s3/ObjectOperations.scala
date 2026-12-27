@@ -38,7 +38,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
             context.account, metadata, precondition, AclHeaders.toStore(acl), tags))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
-            HttpResponse(200, Headers((("ETag" -> s"\"${info.etag}\"") +: checksum).toVector))
+            val headers = (("ETag" -> s"\"${info.etag}\"") +: checksum) ++ ObjectHeaders.expirationHeader(info)
+            HttpResponse(200, Headers(headers.toVector))
 
   def getObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     readChecks(request, context) match
@@ -118,17 +119,19 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         case None => Right(None)
         case Some(resolved) => resolved.map(Some(_))
 
-  /** The headers of an object that `read` has found, the number of its tags among them if it has any and the requester
-    * may read them. A part read (`partNumber`) shows `partChecksum` in checksum mode, with the object's checksum type
-    * (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows no checksum.
+  /** The headers of an object that `read` has found. Among them are its expiration, if it has one, and the number of
+    * its tags, if it has any and the requester may read them. A part read (`partNumber`) shows `partChecksum` in
+    * checksum mode, with the object's checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows
+    * no checksum.
     */
   private def describe(request: S3Request, read: JudgedRead, info: ObjectInfo, range: Option[ByteRange],
     partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
     val described = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
+    val expiring = Headers(described.entries ++ ObjectHeaders.expirationHeader(info))
     val headers =
-      if info.tags.isEmpty || !read.maySeeTags then described
-      else described.set("x-amz-tagging-count", info.tags.size.toString)
+      if info.tags.isEmpty || !read.maySeeTags then expiring
+      else expiring.set("x-amz-tagging-count", info.tags.size.toString)
     val withRange = range.fold(headers)(r => headers.set("Content-Range", s"bytes ${r.first}-${r.last}/${info.size}"))
     val withCount =
       partNumber.flatMap(_ => info.partsCount).fold(withRange)(n => withRange.set("x-amz-mp-parts-count", n.toString))

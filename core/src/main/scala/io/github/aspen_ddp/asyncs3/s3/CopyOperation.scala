@@ -103,7 +103,8 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     w.leaf("ETag", "\"" + info.etag + "\"")
     MultipartOperations.checksumResult(w, info)
     w.close()
-    S3Handler.xmlResponse(200, w.toBytes)
+    val response = S3Handler.xmlResponse(200, w.toBytes)
+    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info)))
 
 object CopyOperation:
   private val SourceHeader = "x-amz-copy-source"

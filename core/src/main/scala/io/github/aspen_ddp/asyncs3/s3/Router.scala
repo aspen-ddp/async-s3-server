@@ -40,6 +40,7 @@ enum Operation:
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
     PutObjectTagging, DeleteObjectTagging, GetObjectAttributes,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors,
+    GetBucketLifecycleConfiguration, PutBucketLifecycleConfiguration, DeleteBucketLifecycle,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
     PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
     DeleteBucketOwnershipControls
@@ -73,6 +74,8 @@ object Router:
     "acl" -> Map("GET" -> Operation.GetBucketAcl, "PUT" -> Operation.PutBucketAcl),
     "cors" -> Map("GET" -> Operation.GetBucketCors, "PUT" -> Operation.PutBucketCors,
       "DELETE" -> Operation.DeleteBucketCors),
+    "lifecycle" -> Map("GET" -> Operation.GetBucketLifecycleConfiguration,
+      "PUT" -> Operation.PutBucketLifecycleConfiguration, "DELETE" -> Operation.DeleteBucketLifecycle),
     "ownershipControls" -> Map("GET" -> Operation.GetBucketOwnershipControls,
       "PUT" -> Operation.PutBucketOwnershipControls, "DELETE" -> Operation.DeleteBucketOwnershipControls),
     "policy" -> Map("GET" -> Operation.GetBucketPolicy, "PUT" -> Operation.PutBucketPolicy,

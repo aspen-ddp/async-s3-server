@@ -1,7 +1,10 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.http.Headers
 import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata, WritePrecondition}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.time.ZoneOffset
 import java.util.Locale
 
 /** Maps request headers to the metadata a PUT stores, and a stored object to the headers a GET or HEAD sends. */
@@ -23,7 +26,7 @@ object ObjectHeaders:
         val key = name.substring(MetaPrefix.length)
         val text = MetadataText.decode(v)
         user(key) = user.get(key).fold(text)(_ + "," + text)
-    val size = user.iterator.map((k, v) => k.length + v.getBytes(java.nio.charset.StandardCharsets.UTF_8).length).sum
+    val size = user.iterator.map((k, v) => k.length + v.getBytes(UTF_8).length).sum
     if size > MaxUserMetadataBytes then Left(S3Error.MetadataTooLarge(size, MaxUserMetadataBytes))
     else
       Right(ObjectMetadata(
@@ -82,6 +85,13 @@ object ObjectHeaders:
       case ChecksumType.FullObject => (checksum.base64, "FULL_OBJECT")
       case ChecksumType.Composite => (checksum.base64 + partsCount.fold("")("-" + _), "COMPOSITE")
     Seq(checksum.algorithm.headerName -> value, "x-amz-checksum-type" -> kind)
+
+  /** x-amz-expiration, none if `info` has no expiration or one past the year 9999, which an HTTP date cannot say */
+  def expirationHeader(info: ObjectInfo): Seq[(String, String)] =
+    info.expiration.filter(_.at.atOffset(ZoneOffset.UTC).getYear <= 9999).toSeq.map: expiration =>
+      val date = S3Error.HttpDate.format(expiration.at)
+      val id = SigV4.uriEncode(expiration.ruleId.getBytes(UTF_8), encodeSlash = true)
+      "x-amz-expiration" -> s"expiry-date=\"$date\", rule-id=\"$id\""
 
   private val RefusedPrefixes = Seq("x-amz-server-side-encryption", "x-amz-object-lock-")
   private val RefusedNames = Seq("x-amz-website-redirect-location")

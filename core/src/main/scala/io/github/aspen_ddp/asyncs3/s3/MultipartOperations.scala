@@ -107,7 +107,8 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
       w.leaf("Bucket", bucket).leaf("Key", key).leaf("ETag", "\"" + info.etag + "\"")
       checksumResult(w, info)
       w.close()
-      S3Handler.xmlResponse(200, w.toBytes)
+      val response = S3Handler.xmlResponse(200, w.toBytes)
+      response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info)))
 
   def listParts(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)

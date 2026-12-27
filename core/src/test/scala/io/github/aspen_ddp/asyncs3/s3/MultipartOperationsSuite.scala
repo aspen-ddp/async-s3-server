@@ -606,3 +606,20 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       assert(r.status == 400 && code(body).contains(error), value)
       val listed = Await.result(backend.listMultipartUploads(ListUploadsRequest(Always, "bkt1")), 5.seconds)
       assert(listed.uploads.isEmpty, value)
+
+  test("x-amz-expiration is on a completion, made again too, if a rule matches, and on nothing before it"):
+    val (h, backend) = setup()
+    val rule = LifecycleRule("old", enabled = true, LifecycleFilter(prefix = Some("a/")),
+      Some(LifecycleExpiration.Days(1)), abortUploadsAfterDays = Some(1))
+    Await.result(backend.putBucketLifecycle(PutBucketLifecycleRequest(Always, "bkt1",
+      LifecycleConfiguration(Vector(rule)))), 5.seconds)
+    val header = "x-amz-expiration"
+    for (key, expected) <- Seq(
+        "a/k" -> Vector("expiry-date=\"Tue, 08 Dec 2026 00:00:00 GMT\", rule-id=\"old\""), "b/k" -> Vector.empty) do
+      val (created, body) = createResponse(h, key)
+      val id = TestXml.child(ok((created, body)), "UploadId").get
+      val (sent, _) = uploadPart(h, key, id, 1, "part".getBytes(UTF_8))
+      assert(sent.status == 200 && !created.headers.contains(header) && !sent.headers.contains(header), key)
+      for _ <- 1 to 2 do
+        val (r, _) = complete(h, key, id, Seq(1 -> hex(md5("part".getBytes(UTF_8)))))
+        assert(r.status == 200 && r.headers.getAll(header) == expected, key)
