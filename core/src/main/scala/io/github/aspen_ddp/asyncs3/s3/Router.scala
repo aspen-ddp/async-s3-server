@@ -40,7 +40,8 @@ enum Operation:
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
-    PutPublicAccessBlock, DeletePublicAccessBlock
+    PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
+    DeleteBucketOwnershipControls
 
 /** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
   * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
@@ -71,6 +72,8 @@ object Router:
     "acl" -> Map("GET" -> Operation.GetBucketAcl, "PUT" -> Operation.PutBucketAcl),
     "cors" -> Map("GET" -> Operation.GetBucketCors, "PUT" -> Operation.PutBucketCors,
       "DELETE" -> Operation.DeleteBucketCors),
+    "ownershipControls" -> Map("GET" -> Operation.GetBucketOwnershipControls,
+      "PUT" -> Operation.PutBucketOwnershipControls, "DELETE" -> Operation.DeleteBucketOwnershipControls),
     "policy" -> Map("GET" -> Operation.GetBucketPolicy, "PUT" -> Operation.PutBucketPolicy,
       "DELETE" -> Operation.DeleteBucketPolicy),
     "policyStatus" -> Map("GET" -> Operation.GetBucketPolicyStatus),

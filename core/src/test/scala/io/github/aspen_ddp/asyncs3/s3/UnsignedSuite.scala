@@ -59,6 +59,13 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     def block(bucket: String, block: PublicAccessBlock): Unit =
       await(inner.putPublicAccessBlock(PutPublicAccessBlockRequest(Authorize.Always, bucket, block)))
 
+    /** Turns the bucket's ACLs on, lifts its block and gives it `acl`. */
+    def setAcl(bucket: String, acl: CannedAcl): Unit =
+      await(inner.putBucketOwnership(
+        PutBucketOwnershipRequest(Authorize.Always, bucket, ObjectOwnership.ObjectWriter)))
+      block(bucket, PublicAccessBlock())
+      await(inner.putBucketAcl(PutBucketAclRequest(Authorize.Always, bucket, acl)))
+
     def putCors(bucket: String, rule: CorsRule): Unit =
       await(inner.putBucketCors(PutBucketCorsRequest(Authorize.Always, bucket, CorsConfiguration(Vector(rule)))))
 
@@ -105,6 +112,19 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       Router.route(unsigned(method, path, query)).map(_.operation)
     assert(operations.collect { case Right(o) => o }.toSet == Authorization.Unsigned)
     assert(content(world.ask(unsigned("GET", "/bucket/k")))._3 == "at /bucket/k")
+
+  test("a public bucket ACL lists unsigned, an authenticated one for any account; neither reads or lists uploads"):
+    for (acl, unsignedStatus) <- Seq(CannedAcl.PublicRead -> 200, CannedAcl.AuthenticatedRead -> 403) do
+      val world = World()
+      world.setAcl("private", acl)
+      for (query, method) <- Seq("" -> "GET", "list-type=2" -> "GET", "" -> "HEAD") do
+        val clue = s"$acl $method ?$query"
+        assert(world.ask(unsigned(method, "/private", query))._1.status == unsignedStatus, clue)
+        assert(world.ask(signed(method, "/private", query, creds = Other))._1.status == 200, clue)
+      assert(world.ask(unsigned("GET", "/private/k"))._1.status == 403, acl)
+      assert(world.ask(signed("GET", "/private/k", creds = Other))._1.status == 403, acl)
+      assert(world.ask(unsigned("GET", "/private", "uploads"))._1.status == 403, acl)
+      assert(world.ask(signed("GET", "/private", "uploads", creds = Other))._1.status == 403, acl)
 
   test("ranges, conditions and parts are as for a signed request"):
     val world = World()
@@ -173,7 +193,10 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       request("GET", "/bucket", "policyStatus"),
       request("GET", "/bucket", "publicAccessBlock"),
       request("PUT", "/bucket", "publicAccessBlock"),
-      request("DELETE", "/bucket", "publicAccessBlock"))
+      request("DELETE", "/bucket", "publicAccessBlock"),
+      request("GET", "/bucket", "ownershipControls"),
+      request("PUT", "/bucket", "ownershipControls"),
+      request("DELETE", "/bucket", "ownershipControls"))
 
   /** Asserts that a request made with a body is refused before that or the storage is touched. */
   private def assertUntouched(world: World, make: ByteStream => HttpRequest): Unit =

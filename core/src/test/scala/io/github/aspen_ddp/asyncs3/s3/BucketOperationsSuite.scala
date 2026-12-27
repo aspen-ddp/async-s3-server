@@ -2,13 +2,15 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{CredentialProvider, Credentials, SigV4}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.InMemoryBackend
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, GetBucketOwnershipRequest, InMemoryBackend, ListBucketsRequest,
+  ObjectOwnership}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.AtomicInteger
 import org.scalatest.funsuite.AnyFunSuite
-import scala.concurrent.Future
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, Future}
 
 class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
 
@@ -286,3 +288,43 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     val doc = TestXml.parse(body)
     assert(doc.getElementsByTagName("Buckets").getLength == 1)
     assert(doc.getElementsByTagName("Bucket").getLength == 0)
+
+  /** A CreateBucket of `bkt1` with `headers`: its answer, and the ownership of the bucket if one was made. */
+  private def createWith(headers: (String, String)*): ((Int, Option[String]), Option[ObjectOwnership]) =
+    val backend = InMemoryBackend(clock)
+    val (r, body) = create(S3Handler(S3Config(), provider, backend, clock), "bkt1", headers = Headers(headers*))
+    val made = backend.listBuckets(ListBucketsRequest(Creds.account))
+    val ownership =
+      if Await.result(made, 5.seconds).isEmpty then None
+      else Await.result(backend.getBucketOwnership(GetBucketOwnershipRequest(Authorize.Always, "bkt1")), 5.seconds)
+    ((r.status, Option.when(body.nonEmpty)(code(body)).flatten), ownership)
+
+  private val Ownership = "x-amz-object-ownership"
+
+  test("CreateBucket takes the ownership, BucketOwnerEnforced without one"):
+    assert(createWith() == ((200, None), Some(ObjectOwnership.BucketOwnerEnforced)))
+    for o <- ObjectOwnership.values do
+      assert(createWith(Ownership -> o.name) == ((200, None), Some(o)), o)
+      assert(createWith(Ownership -> o.name, "x-amz-acl" -> "private") == ((200, None), Some(o)), o)
+
+  test("CreateBucket with another ownership or ACL value is InvalidArgument, before anything else is judged"):
+    val refused = ((400, Some("InvalidArgument")), None)
+    for value <- Seq("Nonsense", "bucketownerenforced", "") do
+      assert(createWith(Ownership -> value) == refused, value)
+      assert(createWith(Ownership -> value, "x-amz-acl" -> "public-read") == refused, value)
+    assert(createWith(Ownership -> "ObjectWriter", Ownership -> "BucketOwnerEnforced") == refused)
+    assert(createWith(Ownership -> "ObjectWriter", "x-amz-acl" -> "nonsense") == refused)
+    assert(createWith("x-amz-acl" -> "nonsense", "x-amz-bucket-object-lock-enabled" -> "true") == refused)
+
+  test("CreateBucket with an ACL but private is refused, and makes no bucket"):
+    val acls = Seq("x-amz-acl" -> "public-read", "x-amz-acl" -> "authenticated-read",
+      "x-amz-acl" -> "public-read-write", "x-amz-acl" -> "bucket-owner-full-control", "x-amz-grant-read" -> "id=a")
+    for acl <- acls do
+      assert(createWith(acl) == ((400, Some("InvalidBucketAclWithObjectOwnership")), None), acl)
+    for o <- Seq(ObjectOwnership.ObjectWriter, ObjectOwnership.BucketOwnerPreferred) do
+      // Every new bucket is blocked, so no public ACL gets past BlockPublicAcls
+      for acl <- acls.take(3) do
+        assert(createWith(Ownership -> o.name, acl) == ((403, Some("AccessDenied")), None), acl)
+      for acl <- acls.drop(3) do
+        assert(createWith(Ownership -> o.name, acl) == ((501, Some("NotImplemented")), None), acl)
+

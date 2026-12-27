@@ -50,8 +50,9 @@ enum ReadAccess:
 object Authorization:
   import Permission.{Read, Write}
 
-  /** The operations that a request without a signature may ask for, if the bucket's policy allows them. Every other is
-    * refused to it before anything is read.
+  /** The operations that a request without a signature may ask for, if the bucket's policy or ACL allows them (an ACL
+    * gives ListObjects and HeadBucket, and an object's reading it). Every other is refused to it before anything is
+    * read.
     */
   val Unsigned: Set[Operation] = Set(Operation.GetObject, Operation.HeadObject, Operation.ListObjects,
     Operation.ListObjectsV2, Operation.HeadBucket, Operation.GetBucketLocation)

@@ -78,7 +78,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         cors = await(backend.getBucketCors(GetBucketCorsRequest(Authorize.Always, bucket.name)))
         policy = await(backend.getBucketPolicy(GetBucketPolicyRequest(Authorize.Always, bucket.name)))
         block = await(backend.getPublicAccessBlock(GetPublicAccessBlockRequest(Authorize.Always, bucket.name)))
-      yield (bucket, objects, parts, cors, policy, block)
+        ownership = await(backend.getBucketOwnership(GetBucketOwnershipRequest(Authorize.Always, bucket.name)))
+      yield (bucket, objects, parts, cors, policy, block, ownership)
 
     /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
       * and an upload that do not exist in it.
@@ -117,6 +118,10 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("PutPublicAccessBlock", false, false, "PUT", s"/$bucket", "publicAccessBlock",
           body = "<PublicAccessBlockConfiguration/>"),
         Op("DeletePublicAccessBlock", false, false, "DELETE", s"/$bucket", "publicAccessBlock", allowed = 204),
+        Op("GetBucketOwnershipControls", false, false, "GET", s"/$bucket", "ownershipControls"),
+        Op("PutBucketOwnershipControls", false, false, "PUT", s"/$bucket", "ownershipControls",
+          body = "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>"),
+        Op("DeleteBucketOwnershipControls", false, false, "DELETE", s"/$bucket", "ownershipControls", allowed = 204),
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),

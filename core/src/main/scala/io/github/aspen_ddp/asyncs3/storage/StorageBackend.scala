@@ -14,7 +14,9 @@ import scala.util.control.NonFatal
   */
 final case class BucketInfo(name: String, owner: AccountId, created: Instant)
 
-final case class CreateBucketRequest(name: String, owner: AccountId)
+/** `ownership` is the new bucket's Object Ownership setting. */
+final case class CreateBucketRequest(name: String, owner: AccountId,
+  ownership: ObjectOwnership = ObjectOwnership.BucketOwnerEnforced)
 
 final case class DeleteBucketRequest(authorize: Authorize, name: String)
 
@@ -43,6 +45,16 @@ final case class GetPublicAccessBlockRequest(authorize: Authorize, bucket: Strin
 final case class PutPublicAccessBlockRequest(authorize: Authorize, bucket: String, block: PublicAccessBlock)
 
 final case class DeletePublicAccessBlockRequest(authorize: Authorize, bucket: String)
+
+final case class GetBucketOwnershipRequest(authorize: Authorize, bucket: String)
+
+/** `ownership` replaces the setting the bucket had. */
+final case class PutBucketOwnershipRequest(authorize: Authorize, bucket: String, ownership: ObjectOwnership)
+
+final case class DeleteBucketOwnershipRequest(authorize: Authorize, bucket: String)
+
+/** The bucket's ACL becomes `acl`. */
+final case class PutBucketAclRequest(authorize: Authorize, bucket: String, acl: CannedAcl)
 
 /** Metadata stored with an object and returned with it. Values are as received (byte strings, as in
   * `HttpRequest`). `user` holds the `x-amz-meta-*` headers, names lowercased without the prefix, in order.
@@ -381,14 +393,14 @@ final case class ListUploadsResult(
   *
   * Every request that names a bucket, but CreateBucket, carries the core's check of the requester's rights,
   * `authorize`. A backend calls it on the access of the bucket incarnation acted on (its owner, its grants, and its
-  * public rules and public access block as one read found them: rules passed without their block would not be
-  * suspended), before anything else is read, revealed or changed, and before the body is read; its `Left` fails the
-  * call, cancelling the body. A missing bucket is `NoSuchBucket`, whoever asks. An access change that completed before
-  * a call began is seen by it; a call that has passed its check finishes (but see `uploadPartCopy`'s default). The
-  * function is pure and may be called repeatedly. A write never lands in a bucket it was not checked against: a retry
-  * or a commit that finds another incarnation of the bucket than the one checked calls `authorize` on that one, or
-  * fails `NoSuchBucket`. A call that cannot tell whether an earlier attempt of its own committed never fails
-  * `AccessDenied`.
+  * public rules, ACL, Object Ownership and public access block as one read found them: rules or an ACL passed without
+  * what suspends them would not be suspended), before anything else is read, revealed or changed, and before the body
+  * is read; its `Left` fails the call, cancelling the body. A missing bucket is `NoSuchBucket`, whoever asks. An access
+  * change that completed before a call began is seen by it; a call that has passed its check finishes (but see
+  * `uploadPartCopy`'s default). The function is pure and may be called repeatedly. A write never lands in a bucket it
+  * was not checked against: a retry or a commit that finds another incarnation of the bucket than the one checked calls
+  * `authorize` on that one, or fails `NoSuchBucket`. A call that cannot tell whether an earlier attempt of its own
+  * committed never fails `AccessDenied`.
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
@@ -405,8 +417,9 @@ final case class ListUploadsResult(
 trait StorageBackend:
   /** Fails `BucketAlreadyOwnedByYou` if `owner` already has it, `BucketAlreadyExists` if someone else does. A backend
     * that knows its accounts may refuse an `owner` it does not know with `AccessDenied`, or with `ServiceUnavailable`
-    * once an attempt of the call may have created the bucket. The new bucket has no policy, and a backend that keeps
-    * public access blocks gives it `PublicAccessBlock.All`.
+    * once an attempt of the call may have created the bucket. The new bucket has no policy and a private ACL, a backend
+    * that keeps the ownership setting gives it the request's, and one that keeps public access blocks gives it
+    * `PublicAccessBlock.All`.
     */
   def createBucket(request: CreateBucketRequest): Future[BucketInfo]
   /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
@@ -461,6 +474,32 @@ trait StorageBackend:
     */
   def deletePublicAccessBlock(request: DeletePublicAccessBlockRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("DeletePublicAccessBlock is not implemented"))
+
+  /** The bucket's Object Ownership setting, `None` if it has none. A [[putBucketOwnership]] or
+    * [[deleteBucketOwnership]] that completed is seen by every call that begins later, in the access it is checked on
+    * too. The default, for a backend that keeps none, checks the bucket through `headBucket` and answers `None`.
+    */
+  def getBucketOwnership(request: GetBucketOwnershipRequest)(
+    using ExecutionContext): Future[Option[ObjectOwnership]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Replaces the bucket's Object Ownership setting. A backend calls `Authorization.takesOwnership` on the access that
+    * the write replaces, and fails with its `Left`: at every attempt, as [[putBucketPolicy]] does `takesPolicy`. The
+    * default refuses the call.
+    */
+  def putBucketOwnership(request: PutBucketOwnershipRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketOwnershipControls is not implemented"))
+  /** Removes the bucket's Object Ownership setting, so that its ACLs are on; it succeeds if there is none. The default
+    * refuses it.
+    */
+  def deleteBucketOwnership(request: DeleteBucketOwnershipRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("DeleteBucketOwnershipControls is not implemented"))
+  /** Replaces the bucket's ACL, and with it, at once, the `acl` of the bucket's access. A backend calls
+    * `Authorization.takesAcl` on the access that the write replaces, and fails with its `Left`: at every attempt, so
+    * that no public ACL lands in a bucket whose ACLs are off or whose block refuses it by then. The default refuses
+    * the call.
+    */
+  def putBucketAcl(request: PutBucketAclRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketAcl is not implemented"))
 
   def putObject(request: PutObjectRequest): Future[ObjectInfo]
   /** See `CopyObjectRequest`. The default refuses it, so backends need not implement it. */

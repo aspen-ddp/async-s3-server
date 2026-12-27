@@ -26,14 +26,17 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private final class Upload(val info: UploadInfo):
     val parts = mutable.TreeMap.empty[Int, (PartInfo, Vector[Array[Byte]])]
 
-  private final class BucketState(val info: BucketInfo):
+  private final class BucketState(val info: BucketInfo, initialOwnership: ObjectOwnership):
     val objects = mutable.TreeMap.empty[String, StoredObject](using Listing.Utf8Order)
     val uploads = mutable.HashMap.empty[String, Upload]
     var grants = Map.empty[AccountId, Set[Permission]]
     var cors = Option.empty[CorsConfiguration]
     var policy = Option.empty[BucketPolicy]
     var block = Option(PublicAccessBlock.All)
-    def access: BucketAccess = BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block)
+    var acl = CannedAcl.Private
+    var ownership = Option(initialOwnership)
+    def access: BucketAccess =
+      BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block, acl, ownership)
 
   private var uploadCount = 0L
 
@@ -64,13 +67,13 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     this.bucket(bucket).grants = grants
 
   def createBucket(request: CreateBucketRequest): Future[BucketInfo] = locked:
-    val CreateBucketRequest(name, owner) = request
+    val CreateBucketRequest(name, owner, ownership) = request
     buckets.get(name) match
       case Some(b) if b.info.owner == owner => throw BucketAlreadyOwnedByYou(name)
       case Some(_) => throw BucketAlreadyExists(name)
       case None =>
         val info = BucketInfo(name, owner, clock.instant().truncatedTo(ChronoUnit.MILLIS))
-        buckets(name) = BucketState(info)
+        buckets(name) = BucketState(info, ownership)
         info
 
   def deleteBucket(request: DeleteBucketRequest): Future[Unit] = locked:
@@ -113,6 +116,23 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   override def deletePublicAccessBlock(request: DeletePublicAccessBlockRequest): Future[Unit] = locked:
     authorized(request.bucket, request.authorize).block = None
+
+  override def getBucketOwnership(request: GetBucketOwnershipRequest)(
+    using ExecutionContext): Future[Option[ObjectOwnership]] =
+    locked(authorized(request.bucket, request.authorize).ownership)
+
+  override def putBucketOwnership(request: PutBucketOwnershipRequest): Future[Unit] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    orThrow(Authorization.takesOwnership(b.access, request.ownership))
+    b.ownership = Some(request.ownership)
+
+  override def deleteBucketOwnership(request: DeleteBucketOwnershipRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).ownership = None
+
+  override def putBucketAcl(request: PutBucketAclRequest): Future[Unit] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    orThrow(Authorization.takesAcl(b.access, request.acl))
+    b.acl = request.acl
 
   private def refuseVersion(versionId: Option[String]): Unit =
     if versionId.isDefined then throw NotImplemented("Versioning is not implemented")

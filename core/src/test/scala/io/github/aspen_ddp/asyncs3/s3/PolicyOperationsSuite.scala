@@ -2,6 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.storage.*
+import scala.concurrent.Future
 import io.github.aspen_ddp.asyncs3.xml.TestXml
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -116,6 +117,35 @@ class PolicyOperationsSuite extends PublicAccessTesting:
     assertStatus(world, public = true)
     assertEmpty(world.request("DELETE", "policy"), 204)
     assertStatus(world, public = false)
+
+  test("the status is also that of a public bucket ACL, blocked or not, while ACLs are on"):
+    for acl <- Seq(CannedAcl.PublicRead, CannedAcl.AuthenticatedRead) do
+      val world = unblocked()
+      def own(o: ObjectOwnership): Unit =
+        await(world.backend.putBucketOwnership(PutBucketOwnershipRequest(Authorize.Always, "bucket", o)))
+      def put(a: CannedAcl): Unit =
+        await(world.backend.putBucketAcl(PutBucketAclRequest(Authorize.Always, "bucket", a)))
+      own(ObjectOwnership.ObjectWriter)
+      assertStatus(world, public = false)
+      put(acl)
+      assertStatus(world, public = true)
+      world.setBlock(PublicAccessBlock.All)
+      assertStatus(world, public = true)
+      put(CannedAcl.Private)
+      assertStatus(world, public = false)
+
+  test("the status is false for a public ACL while ACLs are off"):
+    // No backend takes ownership BucketOwnerEnforced over a public ACL, so the access is made so here.
+    val world = new World:
+      override protected def served = EnforcedOverPublicAcl(backend)
+    assertStatus(world, public = false)
+
+  /** A backend whose access has ACLs off and a public ACL. */
+  private class EnforcedOverPublicAcl(inner: InMemoryBackend) extends StorageBackend:
+    export inner.{headBucket as _, *}
+    def headBucket(request: HeadBucketRequest): Future[BucketInfo] =
+      inner.headBucket(request.copy(authorize = access =>
+        request.authorize(access.copy(acl = CannedAcl.PublicRead))))
 
   test("the status is that of the rules, whatever became of the text"):
     val world = new World:

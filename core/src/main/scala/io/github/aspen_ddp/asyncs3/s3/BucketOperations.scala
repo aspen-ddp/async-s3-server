@@ -1,8 +1,9 @@
 package io.github.aspen_ddp.asyncs3.s3
 
+import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{BucketInfo, CreateBucketRequest, DeleteBucketRequest,
-  HeadBucketRequest, ListBucketsRequest, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, BucketInfo, CreateBucketRequest,
+  DeleteBucketRequest, HeadBucketRequest, ListBucketsRequest, ObjectOwnership, PublicAccessBlock, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -20,32 +21,57 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
     case Resource.Bucket(name) => name
     case other => throw IllegalArgumentException(s"not a bucket: $other")
 
+  /** A new bucket is private: the ACL headers may only say so. */
   def createBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val name = bucketName(request)
     val headers = request.http.headers
-    def validated: Either[S3Error, Unit] =
+    def validated: Either[S3Error, ObjectOwnership] =
       for
         _ <- BucketName.validate(name)
-        _ <- AclHeaders.check(headers, onObject = false)
+        ownership <- ownershipOf(headers)
+        asked <- AclHeaders.parse(headers, onObject = false)
+        _ <- asked.fold(Right(()))(takesAtCreation(context.account, ownership, _))
         // A body declared too long is refused before any of it is read.
         _ <- Either.cond(!context.contentLength.exists(_ > MaxConfigurationBytes), (), S3Error.MalformedXML())
         _ <- Either.cond(
           !headers.get("x-amz-bucket-object-lock-enabled").exists(_.trim.equalsIgnoreCase("true")), (),
           S3Error.NotImplemented("Object Lock is not implemented"))
-      yield ()
+      yield ownership
     validated match
       case Left(error) =>
         request.http.body.cancel()
         Future.failed(error)
-      case Right(()) =>
+      case Right(ownership) =>
         ByteStream.readAll(request.http.body, MaxConfigurationBytes)
           .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
-          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.account)).map(_ => ()))
+          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.account, ownership)).map(_ => ()))
           .recover:
             // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
             case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
           .map(_ => HttpResponse(200, Headers("Location" -> s"/$name")))
+
+  /** What `x-amz-object-ownership` names, `BucketOwnerEnforced` without it. A value that is none of the settings, or
+    * two different ones, is `InvalidArgument`.
+    */
+  private def ownershipOf(headers: Headers): Either[S3Error, ObjectOwnership] =
+    headers.getAll(OwnershipHeader).map(_.trim).distinct match
+      case Seq() => Right(ObjectOwnership.BucketOwnerEnforced)
+      case Seq(value) =>
+        ObjectOwnership.values.find(_.name == value)
+          .toRight(S3Error.InvalidArgument(s"Unknown $OwnershipHeader", Some(OwnershipHeader -> value)))
+      case values =>
+        Left(S3Error.InvalidArgument(s"Different values of $OwnershipHeader",
+          Some(OwnershipHeader -> values.mkString(", "))))
+
+  /** Judges the ACL asked for as the new bucket would, which is blocked. With ACLs off, anything but `private` is
+    * `InvalidBucketAclWithObjectOwnership`.
+    */
+  private def takesAtCreation(owner: AccountId, ownership: ObjectOwnership, asked: AskedAcl): Either[S3Error, Unit] =
+    val access = BucketAccess(owner, block = Some(PublicAccessBlock.All), ownership = Some(ownership))
+    Authorization.takesAsked(access, asked, onObject = false).left.map:
+      case _: S3Error.AccessControlListNotSupported => S3Error.InvalidBucketAclWithObjectOwnership()
+      case other => other
 
   /** An empty body, or a `CreateBucketConfiguration` whose `LocationConstraint` (if any) is the handler's region. */
   private def checkConfiguration(body: Array[Byte]): Either[S3Error, Unit] =
@@ -134,6 +160,8 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
 object BucketOperations:
   /** The largest `max-buckets` ListBuckets accepts, as S3. */
   val MaxBuckets = 10000
+
+  private val OwnershipHeader = "x-amz-object-ownership"
 
   /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
   val MaxConfigurationBytes: Long = 1L << 20

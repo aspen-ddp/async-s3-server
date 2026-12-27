@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, DeleteBucketPolicyRequest, GetBucketPolicyRequest,
+import io.github.aspen_ddp.asyncs3.storage.{CannedAcl, DeleteBucketPolicyRequest, GetBucketPolicyRequest,
   HeadBucketRequest, PutBucketPolicyRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.charset.StandardCharsets.UTF_8
@@ -38,17 +38,15 @@ final class PolicyOperations(backend: StorageBackend)(using ExecutionContext):
     val authorize = Authorization.ofRequest(request, context, S3Action.DeleteBucketPolicy)
     backend.deleteBucketPolicy(DeleteBucketPolicyRequest(authorize, bucketOf(request))).map(_ => HttpResponse(204))
 
-  /** Whether the bucket has a policy, as every policy taken is public. That is read off the rules requests are judged
-    * by, not the text, so that a text that is damaged hides nothing. The block does not change the answer.
+  /** Whether the bucket is public: it has a policy, as every policy taken is public, or its ACL is not private while
+    * ACLs are on. Both are read off the access requests are judged on, so that a policy's text that is damaged hides
+    * nothing. The block does not change the answer.
     */
   def getBucketPolicyStatus(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    val check = Authorization.ofRequest(request, context, S3Action.GetBucketPolicyStatus)
-    // The backend may call from any thread, and more than once: the last call counts.
-    @volatile var public = false
-    val authorize: Authorize = access =>
-      public = !access.publicRules.isEmpty
-      check(access)
-    backend.headBucket(HeadBucketRequest(authorize, bucketOf(request))).map: _ =>
+    val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.GetBucketPolicyStatus))
+    backend.headBucket(HeadBucketRequest(seen.authorize, bucketOf(request))).map: _ =>
+      val access = seen.last
+      val public = !access.publicRules.isEmpty || (access.aclsEnabled && access.acl != CannedAcl.Private)
       val w = XmlWriter()
       w.open("PolicyStatus", "xmlns" -> XmlWriter.S3Namespace).leaf("IsPublic", public.toString).close()
       S3Handler.xmlResponse(200, w.toBytes)

@@ -49,6 +49,9 @@ class RouterSuite extends AnyFunSuite:
       ("GET", "/b", "publicAccessBlock") -> (Operation.GetPublicAccessBlock, Resource.Bucket("b")),
       ("PUT", "/b", "publicAccessBlock") -> (Operation.PutPublicAccessBlock, Resource.Bucket("b")),
       ("DELETE", "/b", "publicAccessBlock") -> (Operation.DeletePublicAccessBlock, Resource.Bucket("b")),
+      ("GET", "/b", "ownershipControls") -> (Operation.GetBucketOwnershipControls, Resource.Bucket("b")),
+      ("PUT", "/b", "ownershipControls") -> (Operation.PutBucketOwnershipControls, Resource.Bucket("b")),
+      ("DELETE", "/b", "ownershipControls") -> (Operation.DeleteBucketOwnershipControls, Resource.Bucket("b")),
       ("GET", "/b/k", "policy") -> (Operation.GetObject, Resource.Object("b", "k")),
     )
     for ((m, p, q), (op, res)) <- cases do
@@ -136,8 +139,8 @@ class RouterSuite extends AnyFunSuite:
         "DELETE" -> "cors&lifecycle") do
       assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
 
-  test("policy, policyStatus and publicAccessBlock are served beside no other subresource, for their methods only"):
-    val names = Seq("policy", "policyStatus", "publicAccessBlock")
+  test("the policy, block and ownership subresources are served beside no other, for their methods only"):
+    val names = Seq("policy", "policyStatus", "publicAccessBlock", "ownershipControls")
     val methods = Seq("GET", "HEAD", "PUT", "POST", "DELETE")
     val served = names.map(n => n -> (if n == "policyStatus" then Set("GET") else Set("GET", "PUT", "DELETE"))).toMap
     def refused(method: String, query: String) =
