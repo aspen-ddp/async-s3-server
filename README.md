@@ -93,8 +93,9 @@ curl http://127.0.0.1:9000/photos/cat.jpg
 ## ACLs
 
 A new bucket has ACLs off (`BucketOwnerEnforced`), as on AWS: GetBucketAcl and GetObjectAcl answer the owner with
-`FULL_CONTROL`, and only `private` is accepted. Turn them on with `put-bucket-ownership-controls` (`ObjectWriter` or
-`BucketOwnerPreferred`), and lift the public access block to make things public:
+`FULL_CONTROL`, and only `private` is accepted, or `bucket-owner-full-control` on an object, which gives the same. Turn
+them on with `put-bucket-ownership-controls` (`ObjectWriter` or `BucketOwnerPreferred`), and lift the public access
+block to make things public:
 
 ```
 aws s3api put-bucket-ownership-controls --endpoint-url http://127.0.0.1:9000 --bucket photos \
@@ -110,6 +111,8 @@ aws s3api put-object-acl --endpoint-url http://127.0.0.1:9000 --bucket photos --
 - Only the bucket's owner may set or read ACLs; a public one on a write needs that too, not just a write grant
 - To close: put `private`, or `IgnorePublicAcls=true`, or `BucketOwnerEnforced` (the bucket's ACL must be private).
   Each holds from the next request. `BlockPublicAcls=true` only refuses new public ACLs
+- An object also takes `bucket-owner-full-control`. It is as good as `private`, since the bucket's owner has full
+  control anyway; under `BucketOwnerPreferred` an object written with it shows the bucket's owner as its owner
 - `public-read-write`, other canned ACLs, `x-amz-grant-*` and grants to named accounts are `501 NotImplemented`
 - A backend keeps them with `putBucketOwnership`, `putBucketAcl`, `putObjectAcl`, the ACL each write carries, and the
   other calls of `StorageBackend`'s scaladoc
