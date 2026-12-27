@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.{SigV4, TestSigner}
+import io.github.aspen_ddp.asyncs3.auth.{Credentials, SigV4, TestSigner}
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.*
@@ -163,7 +163,7 @@ class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   test("later-phase PUT headers are NotImplemented and store nothing"):
     val h = handler()
-    for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-tagging" -> "a=b",
+    for hs <- Seq("x-amz-server-side-encryption" -> "AES256",
         "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x") do
       val stream = Recording("x".getBytes(UTF_8))
       val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs), Some(stream))
@@ -465,3 +465,74 @@ class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
     val world = AclWorld()
     assert(world.request("PUT", "/bucket/public", body = "new")._1.status == 200)
     assert(world.request("GET", "/bucket/public", who = None)._1.status == 403)
+
+  private def tagsOf(world: AclWorld, key: String): Option[Vector[(String, String)]] =
+    world.info("bucket", key).map(_.tags.entries)
+
+  test("x-amz-tagging gives the object its tags, and an overwrite without it leaves none"):
+    val world = AclWorld()
+    assert(world.request("PUT", "/bucket/new", headers = Seq("x-amz-tagging" -> "b=2%20x&a&c=+"))._1.status == 200)
+    assert(tagsOf(world, "new").contains(Vector("a" -> "", "b" -> "2 x", "c" -> " ")))
+    val (r, body) = world.request("GET", "/bucket/new", "tagging")
+    assert(r.status == 200 && TagDocument.parse(body).map(_.entries) == Right(tagsOf(world, "new").get))
+    assert(world.request("PUT", "/bucket/new")._1.status == 200)
+    assert(tagsOf(world, "new").contains(Vector.empty))
+
+  test("a bad x-amz-tagging is refused, the body unread and nothing stored"):
+    val world = AclWorld()
+    for (values, error) <- Seq(
+        Seq("a=%zz") -> "InvalidArgument",
+        Seq("a=1", "b=2") -> "InvalidArgument",
+        Seq("a=1&a=2") -> "InvalidTag",
+        Seq("aws:a=1") -> "InvalidTag",
+        Seq((1 to 11).map(n => s"$n=").mkString("&")) -> "InvalidTag") do
+      val stream = Recording("abc".getBytes(UTF_8))
+      val headers = values.map("x-amz-tagging" -> _) :+ ("Content-Length" -> "3")
+      val answer = world.stream("PUT", "/bucket/new", "", headers, stream, Some(Creds))
+      assert(refusal(answer) == (400, Some(error)), values)
+      assert(stream.reads.get == 0 && stream.cancelled && world.info("bucket", "new").isEmpty, values)
+
+  test("a write grant is enough to send tags"):
+    val world = AclWorld()
+    world.grant(Permission.Write)
+    val tagged = Seq("x-amz-tagging" -> "a=1")
+    assert(world.request("PUT", "/bucket/new", headers = tagged, who = Some(Other))._1.status == 200)
+    assert(tagsOf(world, "new").contains(Vector("a" -> "1")))
+
+  private val Count = "x-amz-tagging-count"
+
+  /** Each way of reading an object, a range and a part included: the method, the query, the headers and the status. */
+  private val AllReads = Reads.map((method, query) => (method, query, Nil, 200)) ++
+    Seq("GET", "HEAD").map(method => (method, "", Seq("Range" -> "bytes=0-0"), 206))
+
+  test("GET and HEAD, of a range or a part too, show how many tags the object has, if any"):
+    val world = AclWorld()
+    world.request("PUT", "/bucket/tagged", headers = Seq("x-amz-tagging" -> "a=1&b=2"), body = "abc")
+    for (method, query, headers, status) <- AllReads do
+      val clue = s"$method $query $headers"
+      val (tagged, _) = world.request(method, "/bucket/tagged", query, headers)
+      assert(tagged.status == status && tagged.headers.getAll(Count) == Vector("2"), clue)
+      val (plain, _) = world.request(method, "/bucket/private", query, headers)
+      assert(plain.status == status && !plain.headers.contains(Count), clue)
+
+  test("who may read the object but not its tags is not told of them"):
+    val all = Vector(KeyPattern("", prefix = true))
+    val world = AclWorld()
+    for (key, acl) <- Seq("byAcl" -> "public-read", "byPolicy" -> "private") do
+      val headers = Seq("x-amz-tagging" -> "a=1&b=2", "x-amz-acl" -> acl)
+      assert(world.request("PUT", s"/bucket/$key", headers = headers, body = "abc")._1.status == 200)
+    def assertCount(key: String, expected: Option[String], readers: Option[Credentials]*): Unit =
+      for who <- readers; (method, query, headers, status) <- AllReads do
+        val clue = s"$method $key?$query $headers by $who"
+        val (r, _) = world.request(method, s"/bucket/$key", query, headers, who = who)
+        assert(r.status == status && r.headers.get(Count) == expected, clue)
+    assertCount("byAcl", None, Some(Other), None)
+    world.setRules(PublicRules(readTags = all))
+    assertCount("byAcl", Some("2"), Some(Other), None)
+    world.setRules(PublicRules(read = all))
+    assertCount("byPolicy", None, Some(Other), None)
+    world.setRules(PublicRules(read = all, readTags = all))
+    assertCount("byPolicy", Some("2"), Some(Other), None)
+    world.setRules(PublicRules())
+    world.grant(Permission.Read)
+    assertCount("byPolicy", Some("2"), Some(Other))

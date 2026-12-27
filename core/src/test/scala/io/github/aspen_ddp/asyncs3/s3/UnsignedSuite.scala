@@ -22,8 +22,9 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
   private def allow(action: String, resource: String, condition: String = ""): String =
     s"""{"Effect":"Allow","Principal":"*","Action":"$action","Resource":"arn:aws:s3:::$resource"$condition}"""
 
-  /** `Creds` owns three buckets, none of them blocked. `bucket` is public: everyone reads, lists and locates it.
-    * `private` has no policy. Of `partly` everyone reads and lists `p/`, and reads a few more keys.
+  /** `Creds` owns three buckets, none of them blocked. `bucket` is public: everyone reads, lists and locates it,
+    * and reads its objects' tags. `private` has no policy. Of `partly` everyone reads and lists `p/`, and reads
+    * a few more keys.
     */
   private class World:
     private val inner = InMemoryBackend(clock)
@@ -46,8 +47,8 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     for path <- Seq("/bucket/k", "/bucket/q%3F", "/private/k", "/partly/k", "/partly/a%20b/1", "/partly/%C3%A91",
         "/partly/x%2By") ++ (1 to 5).map(n => s"/partly/p/$n") do
       put(path, s"at $path")
-    putPolicy("bucket", policy(allow("s3:GetObject", "bucket/*"), allow("s3:ListBucket", "bucket"),
-      allow("s3:GetBucketLocation", "bucket")))
+    putPolicy("bucket", policy(allow("s3:GetObject", "bucket/*"), allow("s3:GetObjectTagging", "bucket/*"),
+      allow("s3:ListBucket", "bucket"), allow("s3:GetBucketLocation", "bucket")))
     putPolicy("partly", policy(
       allow("s3:GetObject", "partly/p/*"), allow("s3:GetObject", "partly/a b/*"),
       allow("s3:GetObject", "partly/é*"), allow("s3:GetObject", "partly/x+y"),
@@ -100,8 +101,9 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
 
   /** Each operation that may be served unsigned, on `bucket` and its object `key`: method, path and query. */
   private def reads(bucket: String, key: String = "k"): Seq[(String, String, String)] = Seq(
-    ("GET", s"/$bucket/$key", ""), ("HEAD", s"/$bucket/$key", ""), ("GET", s"/$bucket", ""),
-    ("GET", s"/$bucket", "list-type=2"), ("HEAD", s"/$bucket", ""), ("GET", s"/$bucket", "location"))
+    ("GET", s"/$bucket/$key", ""), ("HEAD", s"/$bucket/$key", ""), ("GET", s"/$bucket/$key", "tagging"),
+    ("GET", s"/$bucket", ""), ("GET", s"/$bucket", "list-type=2"), ("HEAD", s"/$bucket", ""),
+    ("GET", s"/$bucket", "location"))
 
   test("a public bucket is read without a signature"):
     val world = World()
@@ -191,7 +193,8 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       request("PUT", "/bucket/k"),
       request("DELETE", "/bucket/k"),
       request("PUT", "/bucket/new", headers = copy),
-      request("GET", "/bucket/k", "tagging"),
+      request("PUT", "/bucket/k", "tagging"),
+      request("DELETE", "/bucket/k", "tagging"),
       request("POST", "/bucket/k", "uploads"),
       request("PUT", "/bucket/k", "partNumber=1&uploadId=u"),
       request("PUT", "/bucket/k", "partNumber=1&uploadId=u", copy),

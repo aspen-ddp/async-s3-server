@@ -2,7 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, KeyPattern,
-  ObjectAcl, ObjectOwnership, Permission, WritePrecondition}
+  ObjectAcl, ObjectOwnership, ObjectTags, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
@@ -57,8 +57,8 @@ object Authorization:
     * gives ListObjects and HeadBucket, and an object's reading it). Every other is refused to it before anything is
     * read.
     */
-  val Unsigned: Set[Operation] = Set(Operation.GetObject, Operation.HeadObject, Operation.ListObjects,
-    Operation.ListObjectsV2, Operation.HeadBucket, Operation.GetBucketLocation)
+  val Unsigned: Set[Operation] = Set(Operation.GetObject, Operation.HeadObject, Operation.GetObjectTagging,
+    Operation.ListObjects, Operation.ListObjectsV2, Operation.HeadBucket, Operation.GetBucketLocation)
 
   private val ExpectedOwnerHeader = "x-amz-expected-bucket-owner"
 
@@ -204,14 +204,16 @@ object Authorization:
       ownedBy(expectedOwners)(access).flatMap: _ =>
         Either.cond(actions.forall(allows(requester, _, access, key, prefix)), (), S3Error.AccessDenied())
 
-  /** What a write with `precondition` that asks for an ACL is checked for. As on AWS, `If-Match` needs `s3:GetObject`
-    * too, since its outcome tells of the object there; `If-None-Match` does not. A public ACL needs `s3:PutObjectAcl`.
+  /** What a write with `precondition` that asks for an ACL and sends `tags` is checked for. As on AWS, `If-Match` needs
+    * `s3:GetObject` too, since its outcome tells of the object there; `If-None-Match` does not. A public ACL needs
+    * `s3:PutObjectAcl`, and any tags `s3:PutObjectTagging`.
     */
-  def writing(precondition: Option[WritePrecondition], asked: Option[AskedAcl]): Seq[S3Action] =
+  def writing(precondition: Option[WritePrecondition], asked: Option[AskedAcl], tags: ObjectTags): Seq[S3Action] =
     val reads = precondition match
       case Some(WritePrecondition.IfMatch(_)) => Some(S3Action.GetObject)
       case Some(WritePrecondition.IfNoneMatch) | None => None
-    Seq(S3Action.PutObject) ++ reads ++ Option.when(asked.exists(_.isPublic))(S3Action.PutObjectAcl)
+    Seq(S3Action.PutObject) ++ reads ++ Option.when(asked.exists(_.isPublic))(S3Action.PutObjectAcl) ++
+      Option.when(!tags.isEmpty)(S3Action.PutObjectTagging)
 
   /** What a delete with `condition` is checked for. As on AWS, an ETag to match needs `s3:GetObject` too, and `*` does
     * not. AWS does not say what a size or a date needs; they tell as much as an ETag, so they need the same.
@@ -238,8 +240,8 @@ object Authorization:
 
   /** The check of a write of the request's object: the requester's rights, then the ACL asked for. */
   private[s3] def ofWrite(request: S3Request, context: RequestContext, precondition: Option[WritePrecondition],
-    asked: Option[AskedAcl]): Authorize =
-    alsoTaking(ofRequest(request, context, writing(precondition, asked)*), asked, onObject = true)
+    asked: Option[AskedAcl], tags: ObjectTags): Authorize =
+    alsoTaking(ofRequest(request, context, writing(precondition, asked, tags)*), asked, onObject = true)
 
   /** `rights`, then whether the ACL asked for, if any, may be set (`takesAsked`), on the same access. */
   private[s3] def alsoTaking(rights: Authorize, asked: Option[AskedAcl], onObject: Boolean): Authorize =

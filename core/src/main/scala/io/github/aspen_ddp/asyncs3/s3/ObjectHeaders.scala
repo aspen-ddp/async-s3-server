@@ -84,9 +84,9 @@ object ObjectHeaders:
     Seq(checksum.algorithm.headerName -> value, "x-amz-checksum-type" -> kind)
 
   private val RefusedPrefixes = Seq("x-amz-server-side-encryption", "x-amz-object-lock-")
-  private val RefusedNames = Seq("x-amz-tagging", "x-amz-website-redirect-location")
+  private val RefusedNames = Seq("x-amz-website-redirect-location")
 
-  /** Later-phase PUT headers: encryption, tagging, Object Lock, website redirects. */
+  /** Later-phase PUT headers: encryption, Object Lock, website redirects. */
   def refused(headers: Headers): Option[S3Error] =
     headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT))
       .find(n => RefusedNames.contains(n) || RefusedPrefixes.exists(n.startsWith))

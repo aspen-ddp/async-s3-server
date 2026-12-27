@@ -4,10 +4,9 @@ import io.github.aspen_ddp.asyncs3.auth.Anonymous
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest,
   HeadObjectRequest, ObjectData, ObjectInfo, PutObjectRequest, StorageBackend}
-import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import scala.concurrent.{ExecutionContext, Future}
 
-/** The object operations: PutObject, GetObject, HeadObject, DeleteObject and GetObjectTagging. */
+/** The object operations: PutObject, GetObject, HeadObject and DeleteObject. */
 final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
   import ObjectOperations.*
 
@@ -25,17 +24,18 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         _ <- ObjectHeaders.refused(headers).toLeft(())
         acl <- AclHeaders.parse(headers, onObject = true)
         precondition <- ObjectHeaders.writePrecondition(headers)
+        tags <- TagHeader.parse(headers)
         metadata <- ObjectHeaders.metadata(headers)
-      yield (length, acl, precondition, metadata)
+      yield (length, acl, precondition, tags, metadata)
     checked match
       case Left(error) =>
         request.http.body.cancel()
         Future.failed(error)
-      case Right((length, acl, precondition, metadata)) =>
-        val authorize = Authorization.ofWrite(request, context, precondition, acl)
+      case Right((length, acl, precondition, tags, metadata)) =>
+        val authorize = Authorization.ofWrite(request, context, precondition, acl, tags)
         backend
           .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
-            context.account, metadata, precondition, AclHeaders.toStore(acl)))
+            context.account, metadata, precondition, AclHeaders.toStore(acl), tags))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
             HttpResponse(200, Headers((("ETag" -> s"\"${info.etag}\"") +: checksum).toVector))
@@ -44,18 +44,18 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     readChecks(request, context) match
       case Left(error) => Future.failed(error)
       case Right(partNumber) =>
-        getPart(request, context, partNumber).map: data =>
+        val read = judgedRead(request, context)
+        getPart(request, read, partNumber).map: data =>
           val length = data.range.fold(data.info.size)(_.length)
-          HttpResponse(data.range.fold(200)(_ => 206), describe(request, data.info, data.range, partNumber, data.partChecksum), data.body,
-            Some(length))
+          val headers = describe(request, read, data.info, data.range, partNumber, data.partChecksum)
+          HttpResponse(data.range.fold(200)(_ => 206), headers, data.body, Some(length))
 
-  /** GetObject, of the part `partNumber` when set: then `select` checks the conditions only. The object's info is
-    * judged before either; what a backend answers without having had it judged is refused, its body cancelled.
+  /** GetObject, as `read`, of the part `partNumber` when set: then `select` checks the conditions only. The object's
+    * info is judged before either; what a backend answers without having had it judged is refused, its body cancelled.
     */
-  private def getPart(request: S3Request, context: RequestContext, partNumber: Option[Int]): Future[ObjectData] =
+  private def getPart(request: S3Request, read: JudgedRead, partNumber: Option[Int]): Future[ObjectData] =
     val (bucket, key) = objectOf(request)
     val headers = request.http.headers
-    val read = judgedRead(request, context)
     def chooser(info: ObjectInfo): Either[S3Error, Option[ByteRange]] =
       read.found(info).flatMap: _ =>
         partNumber match
@@ -79,10 +79,12 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(Some(n)) =>
         // The part's extent is known only to the backend's read; the bytes are not wanted.
-        getPart(request, context, Some(n)).map: data =>
+        val read = judgedRead(request, context)
+        getPart(request, read, Some(n)).map: data =>
           data.body.cancel()
           val length = data.range.fold(data.info.size)(_.length)
-          val headers = describe(request, data.info, data.range, Some(n), data.partChecksum).set("Content-Length", length.toString)
+          val headers = describe(request, read, data.info, data.range, Some(n), data.partChecksum)
+            .set("Content-Length", length.toString)
           HttpResponse(data.range.fold(200)(_ => 206), headers)
       case Right(None) =>
         val (bucket, key) = objectOf(request)
@@ -92,7 +94,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
             case Left(error) => Future.failed(error)
             case Right(range) =>
               val length = range.fold(info.size)(_.length)
-              val headers = describe(request, info, range).set("Content-Length", length.toString)
+              val headers = describe(request, read, info, range).set("Content-Length", length.toString)
               Future.successful(HttpResponse(range.fold(200)(_ => 206), headers))
 
   def deleteObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
@@ -109,21 +111,6 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, condition = condition))
           .map(_ => HttpResponse(204))
 
-  /** An empty `TagSet` for an object that exists: none can have tags, as every request that would set them is
-    * refused.
-    */
-  def getObjectTagging(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    versionCheck(request.query) match
-      case Left(error) => Future.failed(error)
-      case Right(_) =>
-        // No policy gives this action, and a grant of it is one to list too: a missing key need not be hidden.
-        val (bucket, key) = objectOf(request)
-        val authorize = Authorization.ofRequest(request, context, S3Action.GetObjectTagging)
-        backend.headObject(HeadObjectRequest(authorize, bucket, key)).map: _ =>
-          val w = XmlWriter()
-          w.open("Tagging", "xmlns" -> XmlWriter.S3Namespace).open("TagSet").close().close()
-          S3Handler.xmlResponse(200, w.toBytes)
-
   /** The conditions, then the range: `Right(None)` serves the whole object. */
   private def select(headers: Headers, info: ObjectInfo): Either[S3Error, Option[ByteRange]] =
     Preconditions.check(headers, info).flatMap: _ =>
@@ -131,13 +118,17 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         case None => Right(None)
         case Some(resolved) => resolved.map(Some(_))
 
-  /** The object's headers. A part read (`partNumber`) shows `partChecksum` in checksum mode, with the object's
-    * checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows no checksum.
+  /** The headers of an object that `read` has found, the number of its tags among them if it has any and the requester
+    * may read them. A part read (`partNumber`) shows `partChecksum` in checksum mode, with the object's checksum type
+    * (s3-tests `multipart_checksum_3parts_helper`); any other `206` shows no checksum.
     */
-  private def describe(request: S3Request, info: ObjectInfo, range: Option[ByteRange],
+  private def describe(request: S3Request, read: JudgedRead, info: ObjectInfo, range: Option[ByteRange],
     partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
-    val headers = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
+    val described = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
+    val headers =
+      if info.tags.isEmpty || !read.maySeeTags then described
+      else described.set("x-amz-tagging-count", info.tags.size.toString)
     val withRange = range.fold(headers)(r => headers.set("Content-Range", s"bytes ${r.first}-${r.last}/${info.size}"))
     val withCount =
       partNumber.flatMap(_ => info.partsCount).fold(withRange)(n => withRange.set("x-amz-mp-parts-count", n.toString))

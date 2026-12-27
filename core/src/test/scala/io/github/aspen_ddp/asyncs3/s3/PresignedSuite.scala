@@ -117,11 +117,11 @@ class PresignedSuite extends AnyFunSuite with HandlerTesting:
     assert(r.status == 200 && text(body) == "hello")
     assert(unsigned("/b/closed")._1.status == 403)
 
-  test("tagging in the URL is refused as the header is"):
+  test("a presigned PUT stores the tags of its URL"):
     val h = handler()
-    val (r, body) = put(h, "/b/k", "x-amz-tagging=a%3Db")
-    assert(r.status == 501 && code(body).contains("NotImplemented"))
-    assert(get(h, "/b/k")._1.status == 404)
+    val (r, body) = put(h, "/b/k", "x-amz-tagging=a%3Db%2520c")
+    assert(r.status == 200, text(body))
+    assert(TagDocument.parse(get(h, "/b/k", "tagging")._2).map(_.entries) == Right(Vector("a" -> "b c")))
 
   test("a line break in the URL's metadata is refused, and nothing stored"):
     val h = handler()

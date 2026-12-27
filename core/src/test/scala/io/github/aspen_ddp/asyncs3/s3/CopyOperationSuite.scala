@@ -184,23 +184,39 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     refused(501, "NotImplemented", Seq("If-Unmodified-Since" -> At))
     refused(400, "InvalidRequest", Seq("If-Match" -> "a", "If-None-Match" -> "*"))
 
-  test("what PUT refuses, tag replacement and copy-source encryption are NotImplemented"):
+  test("what PUT refuses and copy-source encryption are NotImplemented"):
     for header <- Seq(
-        "x-amz-tagging" -> "a=1",
         "x-amz-server-side-encryption" -> "AES256",
         "x-amz-server-side-encryption-customer-algorithm" -> "AES256",
         "x-amz-object-lock-mode" -> "GOVERNANCE",
         "x-amz-website-redirect-location" -> "/x",
-        "x-amz-tagging-directive" -> "REPLACE",
         "x-amz-copy-source-server-side-encryption-customer-algorithm" -> "AES256") do
       refused(501, "NotImplemented", Seq(header))
 
   test("x-amz-copy-source-range is NotImplemented: the whole object is never copied for a part of it"):
     refused(501, "NotImplemented", Seq("x-amz-copy-source-range" -> "bytes=0-0"))
 
-  test("x-amz-tagging-directive: COPY is accepted; another value is InvalidArgument"):
-    assert(copy(stub(), headers = Seq("x-amz-tagging-directive" -> "COPY"))._1.status == 200)
-    refused(400, "InvalidArgument", Seq("x-amz-tagging-directive" -> "MOVE"))
+  test("x-amz-tagging-directive COPY or none ignores any tags sent, even malformed; another is InvalidArgument"):
+    for directive <- Seq(Nil, Seq("x-amz-tagging-directive" -> "COPY")); sent <- Seq("a=1", "a=%zz", "aws:a=1") do
+      val backend = stub()
+      assert(copy(backend, headers = directive :+ ("x-amz-tagging" -> sent))._1.status == 200, sent)
+      assert(backend.requests.head.tags.isEmpty, sent)
+    for v <- Seq("MOVE", "replace", "") do refused(400, "InvalidArgument", Seq("x-amz-tagging-directive" -> v))
+
+  test("x-amz-tagging-directive REPLACE passes the request's tags, or none"):
+    val replace = "x-amz-tagging-directive" -> "REPLACE"
+    for (headers, expected) <- Seq(Seq("x-amz-tagging" -> "b=2&a=1") -> Vector("a" -> "1", "b" -> "2"),
+        Nil -> Vector.empty) do
+      val backend = stub()
+      assert(copy(backend, headers = replace +: headers)._1.status == 200)
+      assert(backend.requests.head.tags.map(_.entries).contains(expected))
+      assert(backend.requests.head.metadata.isEmpty)
+    refused(400, "InvalidArgument", Seq(replace, "x-amz-tagging" -> "a=%zz"))
+    refused(400, "InvalidTag", Seq(replace, "x-amz-tagging" -> "a=1&a=2"))
+
+  test("onto itself, replacing the tags alone is InvalidRequest"):
+    refused(400, "InvalidRequest", Seq("x-amz-tagging-directive" -> "REPLACE", "x-amz-tagging" -> "a=1"),
+      from = "/dst-bucket/dst")
 
   test("a request body is not read"):
     val backend = stub()
@@ -296,3 +312,81 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     // The owner's right does not depend on the info
     val own = world.request("PUT", "/bucket/dst", headers = Seq("x-amz-copy-source" -> "/bucket/private"))
     assert(own._1.status == 200)
+
+  private val ReplaceMetadata = "x-amz-metadata-directive" -> "REPLACE"
+  private val ReplaceTags = "x-amz-tagging-directive" -> "REPLACE"
+
+  /** `AclWorld`, its object `public` having the tag `a`. */
+  private def tagged(wrap: InMemoryBackend => StorageBackend = identity): AclWorld =
+    val world = AclWorld(wrap)
+    waitFor(world.backend.putObjectTags(PutObjectTagsRequest(Authorize.Always, "bucket", "public",
+      ObjectTags.stored(Seq("a" -> "1")))))
+    world
+
+  private def waitFor[T](f: Future[T]): T = Await.result(f, 5.seconds)
+
+  private def tagsAt(world: AclWorld, bucket: String, key: String): Option[Vector[(String, String)]] =
+    world.info(bucket, key).map(_.tags.entries)
+
+  test("a copy has the source's tags or the request's, whatever becomes of the metadata"):
+    val world = tagged()
+    def copied(key: String, headers: (String, String)*): Vector[(String, String)] =
+      val all = ("x-amz-copy-source" -> "/bucket/public") +: headers
+      val (r, body) = world.request("PUT", s"/bucket/$key", headers = all)
+      assert(r.status == 200, String(body, UTF_8))
+      tagsAt(world, "bucket", key).get
+    val sources = Vector("a" -> "1")
+    assert(copied("copy") == sources)
+    assert(copied("copy", ReplaceMetadata) == sources)
+    assert(copied("copy", ReplaceTags, "x-amz-tagging" -> "b=2") == Vector("b" -> "2"))
+    assert(copied("copy", ReplaceTags) == Vector.empty)
+    assert(copied("public", ReplaceMetadata) == sources)
+    assert(copied("public", ReplaceMetadata, ReplaceTags, "x-amz-tagging" -> "c=3") == Vector("c" -> "3"))
+
+  test("a source's tags are copied only by who may read them, which is judged before the conditions"):
+    val world = tagged()
+    val denied = (403, Some("AccessDenied"))
+    val failing = "x-amz-copy-source-if-match" -> "\"no\""
+    for headers <- Seq(Nil, Seq(ReplaceMetadata), Seq(failing)) do
+      assert(refusal(copyAs(world, "public", headers*)) == denied, headers)
+    assert(world.info("target", "dst").isEmpty)
+    // Without tags to take there is nothing to refuse
+    assert(copyAs(world, "accounts")._1.status == 200)
+    assert(copyAs(world, "public", ReplaceTags, failing)._1.status == 412)
+    assert(copyAs(world, "public", ReplaceTags, "x-amz-tagging" -> "b=2")._1.status == 200)
+    assert(tagsAt(world, "target", "dst").contains(Vector("b" -> "2")))
+    val all = Vector(KeyPattern("", prefix = true))
+    world.setRules(PublicRules(read = all))
+    assert(refusal(copyAs(world, "public")) == denied)
+    for rules <- Seq(PublicRules(readTags = all), PublicRules(read = all, readTags = all)) do
+      world.setRules(rules)
+      assert(copyAs(world, "public")._1.status == 200, rules)
+      assert(tagsAt(world, "target", "dst").contains(Vector("a" -> "1")), rules)
+
+  test("a source that gets tags between two attempts is judged for them at the second"):
+    class Retrying(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{copyObject as _, *}
+      override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
+        val from = request.source
+        for
+          first <- inner.headObject(HeadObjectRequest(request.authorizeSource, from.bucket, from.key))
+          _ <- request.selectSource(first).fold(Future.failed, Future.successful)
+          _ <- inner.putObjectTags(PutObjectTagsRequest(Authorize.Always, from.bucket, from.key,
+            ObjectTags.stored(Seq("a" -> "1"))))
+          copied <- inner.copyObject(request)
+        yield copied
+    val world = AclWorld(Retrying(_))
+    assert(refusal(copyAs(world, "public")) == (403, Some("AccessDenied")))
+    assert(world.info("target", "dst").isEmpty)
+
+  test("a copy that took tags without having them judged is not answered as copied"):
+    class Unasked(inner: InMemoryBackend) extends StorageBackend:
+      export inner.{copyObject as _, *}
+      override def copyObject(request: CopyObjectRequest): Future[ObjectInfo] =
+        inner.copyObject(request.copy(selectSource = _ => Right(())))
+    val world = tagged(Unasked(_))
+    // The object may be read by a policy, whatever its info
+    world.setRules(PublicRules(read = Vector(KeyPattern("", prefix = true))))
+    assert(refusal(copyAs(world, "public")) == (403, Some("AccessDenied")))
+    assert(copyAs(world, "accounts")._1.status == 200)
+    assert(copyAs(world, "public", ReplaceTags)._1.status == 200)

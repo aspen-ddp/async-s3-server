@@ -5,7 +5,7 @@ import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, BucketAccess, Checksum, ChecksumType,
   CompleteUploadRequest, CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart,
-  ObjectInfo, StorageBackend, UploadInfo, UploadPartRequest}
+  ObjectInfo, ObjectTags, StorageBackend, UploadInfo, UploadPartRequest}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
@@ -29,17 +29,18 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
       for
         _ <- ObjectHeaders.refused(headers).toLeft(())
         acl <- AclHeaders.parse(headers, onObject = true)
+        tags <- TagHeader.parse(headers)
         metadata <- ObjectHeaders.metadata(headers)
         checksum <- checksumConfig(headers)
-      yield (acl, metadata, checksum)
+      yield (acl, tags, metadata, checksum)
     checked match
       case Left(error) => Future.failed(error)
-      case Right((acl, metadata, checksum)) =>
+      case Right((acl, tags, metadata, checksum)) =>
         // The ACL is judged here alone: the completed object gets it whatever the bucket's settings are by then.
-        val authorize = Authorization.ofWrite(request, context, None, acl)
+        val authorize = Authorization.ofWrite(request, context, None, acl, tags)
         backend
           .createMultipartUpload(CreateUploadRequest(authorize, bucket, key, context.account, metadata,
-            checksum.map(_._1), checksum.map(_._2), AclHeaders.toStore(acl)))
+            checksum.map(_._1), checksum.map(_._2), AclHeaders.toStore(acl), tags))
           .map: upload =>
             val w = XmlWriter()
             w.open("InitiateMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -91,7 +92,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
           objectSize <- parseObjectSize(headers)
           checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(Authorization.ofWrite(request, context, precondition, None),
+        yield CompleteUploadRequest(Authorization.ofWrite(request, context, precondition, None, ObjectTags.Empty),
           bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
       info <- backend.completeMultipartUpload(parsed)

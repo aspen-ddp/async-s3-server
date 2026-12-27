@@ -38,6 +38,7 @@ enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
+    PutObjectTagging, DeleteObjectTagging,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
     PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
@@ -85,6 +86,12 @@ object Router:
   private val ObjectSubresources = Seq("acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore",
     "select")
 
+  /** The subresources of an object that are served, each with its operation by method. */
+  private val ServedObjectSubresources: Seq[(String, Map[String, Operation])] = Seq(
+    "acl" -> Map("GET" -> Operation.GetObjectAcl, "PUT" -> Operation.PutObjectAcl),
+    "tagging" -> Map("GET" -> Operation.GetObjectTagging, "PUT" -> Operation.PutObjectTagging,
+      "DELETE" -> Operation.DeleteObjectTagging))
+
   def route(request: HttpRequest): Either[S3Error, S3Request] =
     for
       resource <- parseResource(request.rawPath)
@@ -131,6 +138,10 @@ object Router:
     val method = req.method
     def unsupported(names: Seq[String]): Option[S3Error] =
       names.find(q.contains).map(n => NotImplemented(s"The '$n' subresource is not implemented"))
+    // One subresource is served at a time: any other in the query is refused.
+    def servedOf(subresources: Seq[(String, Map[String, Operation])]): Option[(String, Operation)] =
+      subresources.collectFirst:
+        case (name, operations) if q.contains(name) && operations.contains(method) => name -> operations(method)
 
     if !Methods.contains(method) then Left(MethodNotAllowed(method, resourceType(resource)))
     else resource match
@@ -138,9 +149,7 @@ object Router:
         if method == "GET" then Right(ListBuckets) else Left(MethodNotAllowed(method, resourceType(resource)))
 
       case _: Resource.Bucket =>
-        // One subresource is served at a time: any other in the query is refused.
-        val served = ServedBucketSubresources.collectFirst:
-          case (name, operations) if q.contains(name) && operations.contains(method) => name -> operations(method)
+        val served = servedOf(ServedBucketSubresources)
         unsupported(BucketSubresources.filterNot(served.map(_._1).contains)).toLeft(()).flatMap: _ =>
           (served, method) match
             // Before the other PUTs and DELETEs: a subresource's request must never create or delete the bucket.
@@ -156,28 +165,22 @@ object Router:
             case _ => Left(NotImplemented("POST object uploads are not implemented"))
 
       case _: Resource.Object =>
-        // An ACL can be read and written; every other method on it is unimplemented.
-        val acl = (method == "GET" || method == "PUT") && q.contains("acl")
-        // No object has tags yet, which a client may ask about (AWS CLI 2 does before a copy in parts).
-        val getTagging = method == "GET" && q.contains("tagging")
-        val served = Seq("tagging" -> getTagging, "acl" -> acl).collect { case (name, true) => name }
-        unsupported(ObjectSubresources.filterNot(served.contains)).toLeft(()).flatMap: _ =>
-          method match
-            // Before the other PUTs: an ACL's request must never write the object.
-            case "GET" if acl => Right(GetObjectAcl)
-            case "PUT" if acl => Right(PutObjectAcl)
-            case "GET" if getTagging => Right(GetObjectTagging)
-            case "GET" if q.contains("uploadId") => Right(ListParts)
-            case "GET" => Right(GetObject)
-            case "HEAD" => Right(HeadObject)
-            case "PUT" if req.headers.contains("x-amz-copy-source") =>
+        val served = servedOf(ServedObjectSubresources)
+        unsupported(ObjectSubresources.filterNot(served.map(_._1).contains)).toLeft(()).flatMap: _ =>
+          (served, method) match
+            // Before the other PUTs and DELETEs: a subresource's request must never write or delete the object.
+            case (Some((_, operation)), _) => Right(operation)
+            case (_, "GET") if q.contains("uploadId") => Right(ListParts)
+            case (_, "GET") => Right(GetObject)
+            case (_, "HEAD") => Right(HeadObject)
+            case (_, "PUT") if req.headers.contains("x-amz-copy-source") =>
               if q.contains("uploadId") then Right(UploadPartCopy) else Right(CopyObject)
             // Any uploadId means UploadPart: its handler rejects a missing partNumber, where PutObject would
             // overwrite the whole object with one part.
-            case "PUT" if q.contains("uploadId") => Right(UploadPart)
-            case "PUT" => Right(PutObject)
-            case "DELETE" if q.contains("uploadId") => Right(AbortMultipartUpload)
-            case "DELETE" => Right(DeleteObject)
+            case (_, "PUT") if q.contains("uploadId") => Right(UploadPart)
+            case (_, "PUT") => Right(PutObject)
+            case (_, "DELETE") if q.contains("uploadId") => Right(AbortMultipartUpload)
+            case (_, "DELETE") => Right(DeleteObject)
             case _ if q.contains("uploads") => Right(CreateMultipartUpload)
             case _ if q.contains("uploadId") => Right(CompleteMultipartUpload)
             case _ => Left(NotImplemented("POST on an object is not implemented"))

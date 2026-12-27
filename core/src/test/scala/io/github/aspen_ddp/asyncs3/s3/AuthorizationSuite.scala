@@ -2,8 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, ObjectAcl, ObjectOwnership, Permission,
-  PublicAccessBlock, PublicRules}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, ObjectAcl, ObjectOwnership, ObjectTags,
+  Permission, PublicAccessBlock, PublicRules, WritePrecondition}
 import org.scalatest.funsuite.AnyFunSuite
 
 class AuthorizationSuite extends AnyFunSuite:
@@ -84,6 +84,14 @@ class AuthorizationSuite extends AnyFunSuite:
     assert(authorize(Owner) == Right(()) && authorize(Reader) == Right(()))
     assert(authorize(Stranger) == Left(S3Error.AccessDenied()))
     assert(authorize(Writer) == Left(S3Error.AccessDenied()))
+
+  test("a write asks for the right to set tags only if it sends any"):
+    val tags = ObjectTags.stored(Seq("a" -> "1"))
+    assert(Authorization.writing(None, None, ObjectTags.Empty) == Seq(PutObject))
+    assert(Authorization.writing(None, None, tags) == Seq(PutObject, PutObjectTagging))
+    val asked = Some(AskedAcl.Served(ObjectAcl(CannedAcl.PublicRead)))
+    assert(Authorization.writing(Some(WritePrecondition.IfMatch("*")), asked, tags).toSet ==
+      Set(PutObject, GetObject, PutObjectAcl, PutObjectTagging))
 
   test("an expected owner other than the bucket's refuses even the owner; the right one gives no rights"):
     val id = Owner.toString

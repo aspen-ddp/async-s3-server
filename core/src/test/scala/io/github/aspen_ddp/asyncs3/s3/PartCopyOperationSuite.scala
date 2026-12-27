@@ -4,7 +4,8 @@ import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, CopySource, CreateBucketRequest, CreateUploadRequest,
-  InMemoryBackend, ListPartsRequest, ObjectInfo, PartInfo, PutObjectRequest, StorageBackend, UploadPartCopyRequest}
+  InMemoryBackend, ListPartsRequest, ObjectInfo, ObjectTags, PartInfo, PutObjectRequest, PutObjectTagsRequest,
+  StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.time.Instant
@@ -12,7 +13,7 @@ import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future}
 
-/** UploadPartCopy, and the empty GetObjectTagging that AWS CLI 2 needs before one. */
+/** UploadPartCopy. */
 class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
 
   private val GiB5 = 5L << 30
@@ -153,26 +154,6 @@ class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     val parts = await(backend.listParts(ListPartsRequest(Always, "b", "dst", upload))).parts
     assert(parts.map(p => (p.partNumber, p.size, p.etag)) == Vector((3, 5, "7d793037a0760186574b0282f2f435e7")))
 
-  test("GetObjectTagging of an object is an empty TagSet; of a missing key or bucket, its error"):
-    val handler = S3Handler(S3Config(), provider, stored("k", "a b%✓"), clock)
-    for path <- Seq("/b/k", "/b/a%20b%25%E2%9C%93") do
-      val (r, body) = run(handler, "GET", path, "tagging")
-      assert(r.status == 200 && r.headers.get("Content-Type").contains("application/xml"), path)
-      val doc = TestXml.parse(body)
-      assert(doc.getLocalName == "Tagging" && doc.getNamespaceURI == XmlWriter.S3Namespace)
-      assert(TestXml.children(doc) == Vector("TagSet" -> ""))
-    for (path, error) <- Seq("/b/none" -> "NoSuchKey", "/none/k" -> "NoSuchBucket") do
-      val (r, body) = run(handler, "GET", path, "tagging")
-      assert(r.status == 404 && code(body).contains(error), path)
-    val (versioned, body) = run(handler, "GET", "/b/k", "tagging&versionId=x")
-    assert(versioned.status == 400 && code(body).contains("InvalidArgument"))
-
-  test("setting and deleting tags is NotImplemented"):
-    val handler = S3Handler(S3Config(), provider, stored("k"), clock)
-    for method <- Seq("PUT", "DELETE") do
-      val (r, body) = run(handler, method, "/b/k", "tagging")
-      assert(r.status == 501 && code(body).contains("NotImplemented"), method)
-
   test("a missing source key is told only to who may list it"):
     val inner = stored("k")
     val upload = await(inner.createMultipartUpload(CreateUploadRequest(Always, "b", "dst", Creds.account))).uploadId
@@ -221,3 +202,11 @@ class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
         inner.uploadPartCopy(request.copy(select = _ => Right(None)))
     val world = AclWorld(Unasked(_))
     assert(refusal(copyPart(world, begin(world), "public")) == (403, Some("AccessDenied")))
+
+  test("a part is copied from an object whose tags the requester may not read; its own x-amz-tagging is ignored"):
+    val world = AclWorld()
+    await(world.backend.putObjectTags(
+      PutObjectTagsRequest(Always, "bucket", "public", ObjectTags.stored(Seq("a" -> "1")))))
+    val upload = begin(world)
+    assert(copyPart(world, upload, "public", "x-amz-tagging" -> "a=%zz")._1.status == 200)
+    assert(partsOf(world, upload).size == 1)

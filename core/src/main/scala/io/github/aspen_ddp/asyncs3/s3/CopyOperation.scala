@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, ChecksumType, CopyObjectRequest, CopySource,
-  Multipart, ObjectInfo, ObjectMetadata, PartInfo, StorageBackend, UploadPartCopyRequest}
+  Multipart, ObjectInfo, ObjectMetadata, ObjectTags, PartInfo, StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Locale
@@ -24,7 +24,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
       for
         _ <- ObjectHeaders.refused(headers).orElse(refused(headers)).toLeft(())
         acl <- AclHeaders.parse(headers, onObject = true)
-        _ <- checkTaggingDirective(headers)
+        tags <- replacementTags(headers)
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
@@ -33,13 +33,26 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
             "object's metadata."))
         read = sourceRead(headers, context, source)
       yield read -> CopyObjectRequest(
-        Authorization.ofWrite(request, context, precondition, acl), read.authorize, bucket, key,
-        source, context.account, metadata,
-        info => read.found(info).flatMap(_ => selectSource(headers, info)),
-        precondition, AclHeaders.toStore(acl))
+        Authorization.ofWrite(request, context, precondition, acl, tags.getOrElse(ObjectTags.Empty)), read.authorize,
+        bucket, key, source, context.account, metadata,
+        info =>
+          for
+            _ <- read.found(info)
+            _ <- mayTakeTags(read, tags, info)
+            _ <- selectSource(headers, info)
+          yield (),
+        precondition, AclHeaders.toStore(acl), tags)
     checked match
       case Left(error) => Future.failed(error)
-      case Right((read, copy)) => copied(read, backend.copyObject(copy)).map(result)
+      case Right((read, copy)) =>
+        copied(read, backend.copyObject(copy)).flatMap: made =>
+          mayTakeTags(read, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made)))
+
+  /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
+    * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.
+    */
+  private def mayTakeTags(read: JudgedRead, replaced: Option[ObjectTags], info: ObjectInfo): Either[S3Error, Unit] =
+    Either.cond(replaced.isDefined || info.tags.isEmpty || read.maySeeTags, (), S3Error.AccessDenied())
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
@@ -117,9 +130,7 @@ object CopyOperation:
       _ <- Either.cond(keyBytes <= Router.MaxKeyBytes, (), S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
     yield CopySource(named.substring(0, slash), key)
 
-  /** What a CopyObject refuses beyond what a PUT does (and replacing the tags, [[checkTaggingDirective]]): a range of
-    * the source, and the source's encryption.
-    */
+  /** What a CopyObject refuses beyond what a PUT does: a range of the source, and the source's encryption. */
   private def refused(headers: Headers): Option[S3Error] =
     if headers.contains(RangeHeader) then Some(S3Error.NotImplemented(s"The $RangeHeader header is not implemented"))
     else refusedSourceEncryption(headers)
@@ -136,10 +147,12 @@ object CopyOperation:
         s"The $RangeHeader value must be of the form bytes=first-last where first and last are the zero-based " +
           "offsets of the first and last bytes to copy", Some(RangeHeader -> v)))
 
-  /** `x-amz-tagging-directive`: `COPY`, the default, copies the tags an object cannot yet have. */
-  private def checkTaggingDirective(headers: Headers): Either[S3Error, Unit] =
+  /** The new object's tags with `x-amz-tagging-directive: REPLACE`; `None`, keeping the source's, with `COPY` (the
+    * default), whatever tags were sent.
+    */
+  private def replacementTags(headers: Headers): Either[S3Error, Option[ObjectTags]] =
     replaces(headers, "x-amz-tagging-directive").flatMap: replace =>
-      Either.cond(!replace, (), S3Error.NotImplemented("x-amz-tagging-directive: REPLACE is not implemented"))
+      if replace then TagHeader.parse(headers).map(Some(_)) else Right(None)
 
   /** The new object's metadata with `x-amz-metadata-directive: REPLACE`; `None`, keeping the source's, with `COPY`
     * (the default), whatever metadata was sent.

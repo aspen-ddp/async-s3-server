@@ -105,7 +105,7 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       assert(r.status == 400 && code(body).contains("InvalidRequest"), headers)
 
   test("later-phase headers on Create are NotImplemented"):
-    val (r, body) = createResponse(handler(), "k", Headers("x-amz-tagging" -> "a=b"))
+    val (r, body) = createResponse(handler(), "k", Headers("x-amz-object-lock-mode" -> "GOVERNANCE"))
     assert(r.status == 501 && code(body).contains("NotImplemented"))
 
   test("UploadPart answers the part's ETag and checksum"):
@@ -536,8 +536,8 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       assert(r.status == 400 && code(body).contains("InvalidRequest"), value)
     ok(complete(h, "k", id, parts, Headers("x-amz-checksum-type" -> "composite")))
 
-  private def begin(world: AclWorld, key: String, acl: Seq[(String, String)], who: Credentials): String =
-    TestXml.child(ok(world.request("POST", s"/bucket/$key", "uploads", acl, who = Some(who))), "UploadId").get
+  private def begin(world: AclWorld, key: String, headers: Seq[(String, String)], who: Credentials): String =
+    TestXml.child(ok(world.request("POST", s"/bucket/$key", "uploads", headers, who = Some(who))), "UploadId").get
 
   private def finish(world: AclWorld, key: String, id: String, who: Credentials): Unit =
     val (r, _) = world.request("PUT", s"/bucket/$key", s"partNumber=1&uploadId=$id", body = "part", who = Some(who))
@@ -583,3 +583,26 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       for shown <- Seq(uploads, parts) do
         assert(shown.map(nested(_, "Owner", "ID").get) == Seq(ofFull, ofPlain).map(_.toString), ownership)
         assert(shown.map(nested(_, "Initiator", "ID").get).forall(_ == Other.account.toString), ownership)
+
+  test("a completed upload has the tags it was begun with, completed again too; a part's x-amz-tagging is ignored"):
+    val world = AclWorld()
+    def tags = world.info("bucket", "up").map(_.tags.entries)
+    val id = begin(world, "up", Seq("x-amz-tagging" -> "b=2&a=1"), Creds)
+    val ignored = Seq("x-amz-tagging" -> "a=%zz")
+    val (part, _) = world.request("PUT", "/bucket/up", s"partNumber=1&uploadId=$id", ignored, "part")
+    assert(part.status == 200)
+    val list = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber>" +
+      s"<ETag>${part.headers.get("ETag").get}</ETag></Part></CompleteMultipartUpload>"
+    for _ <- 1 to 2 do
+      ok(world.request("POST", "/bucket/up", s"uploadId=$id", body = list))
+      assert(tags.contains(Vector("a" -> "1", "b" -> "2")))
+    finish(world, "up", begin(world, "up", Nil, Creds), Creds)
+    assert(tags.contains(Vector.empty))
+
+  test("a bad x-amz-tagging is refused as an upload is begun"):
+    for (value, error) <- Seq("a=%zz" -> "InvalidArgument", "a=1&a=2" -> "InvalidTag") do
+      val (h, backend) = setup()
+      val (r, body) = createResponse(h, "k", Headers("x-amz-tagging" -> value))
+      assert(r.status == 400 && code(body).contains(error), value)
+      val listed = Await.result(backend.listMultipartUploads(ListUploadsRequest(Always, "bkt1")), 5.seconds)
+      assert(listed.uploads.isEmpty, value)

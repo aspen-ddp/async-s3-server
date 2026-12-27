@@ -118,7 +118,7 @@ class RouterSuite extends AnyFunSuite:
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
       route("PUT", "/b", "versioning"), route("PUT", "/b", "website"),
-      route("DELETE", "/b", "lifecycle"), route("PUT", "/b/k", "tagging"), route("DELETE", "/b/k", "tagging"),
+      route("DELETE", "/b", "lifecycle"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
@@ -172,10 +172,22 @@ class RouterSuite extends AnyFunSuite:
     for q <- Seq("partNumber=1&uploadId=u", "uploadId=u") do
       assert(route("PUT", "/b/k", q, copy).map(_.operation) == Right(Operation.UploadPartCopy), q)
 
-  test("a GET of an object's tagging is GetObjectTagging"):
-    assert(route("GET", "/b/k", "tagging").map(_.operation) == Right(Operation.GetObjectTagging))
-    for q <- Seq("tagging&retention", "retention&tagging") do
-      assert(route("GET", "/b/k", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), q)
+  test("an object's tagging is served for GET, PUT and DELETE only, and beside no other subresource"):
+    val served = Map("GET" -> Operation.GetObjectTagging, "PUT" -> Operation.PutObjectTagging,
+      "DELETE" -> Operation.DeleteObjectTagging)
+    for method <- Seq("GET", "HEAD", "PUT", "POST", "DELETE") do
+      val routed = route(method, "/b/k", "tagging")
+      served.get(method) match
+        case Some(operation) => assert(routed.map(_.operation) == Right(operation), method)
+        case None => assert(routed.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), method)
+      for q <- Seq("tagging&retention", "retention&tagging", "tagging&acl", "acl&tagging") do
+        assert(route(method, "/b/k", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$method $q")
+
+  test("a PUT or DELETE ?tagging is the tagging call, whatever else it carries, so it never touches the object"):
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    for q <- Seq("tagging", "tagging=", "tagging&partNumber=1&uploadId=u", "uploadId=u&tagging") do
+      assert(route("PUT", "/b/k", q, copy).map(_.operation) == Right(Operation.PutObjectTagging), q)
+      assert(route("DELETE", "/b/k", q).map(_.operation) == Right(Operation.DeleteObjectTagging), q)
 
   test("a PUT with x-amz-copy-source and no uploadId is CopyObject"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")

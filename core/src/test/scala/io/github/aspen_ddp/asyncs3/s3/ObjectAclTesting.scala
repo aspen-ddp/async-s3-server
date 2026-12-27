@@ -27,6 +27,10 @@ trait ObjectAclTesting extends AnyFunSuite with HandlerTesting:
       case Some(o) => backend.putBucketOwnership(PutBucketOwnershipRequest(Authorize.Always, "bucket", o))
       case None => backend.deleteBucketOwnership(DeleteBucketOwnershipRequest(Authorize.Always, "bucket")))
 
+    /** Gives `bucket` a policy of `rules`. */
+    def setRules(rules: PublicRules): Unit =
+      waitFor(backend.putBucketPolicy(PutBucketPolicyRequest(Authorize.Always, "bucket", BucketPolicy("{}", rules))))
+
     /** A request signed by `who`, or by nobody. */
     def stream(method: String, path: String, query: String, headers: Seq[(String, String)], body: ByteStream,
       who: Option[Credentials]): (HttpResponse, Array[Byte]) = send(handler, who match

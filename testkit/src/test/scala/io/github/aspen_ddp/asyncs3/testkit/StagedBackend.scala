@@ -27,6 +27,7 @@ final class StagedBackend(inner: StorageBackend, stage: StagedBackend.Stage) ext
     if r.partNumber.isDefined then allowed("getObject with a partNumber", Stage.Past)(inner.getObject(r))
     else allowed("getObject", Stage.Objects)(inner.getObject(r))
   def headObject(r: HeadObjectRequest) = allowed("headObject", Stage.Objects)(inner.headObject(r))
+  override def putObjectTags(r: PutObjectTagsRequest) = allowed("putObjectTags", Stage.Past)(inner.putObjectTags(r))
   def deleteObject(r: DeleteObjectRequest) = allowed("deleteObject", Stage.Objects)(inner.deleteObject(r))
   def deleteObjects(r: DeleteObjectsRequest) = allowed("deleteObjects", Stage.Objects)(inner.deleteObjects(r))
 
