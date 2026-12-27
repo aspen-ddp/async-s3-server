@@ -248,6 +248,15 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     refuseVersion(request.versionId)
     stored(authorized(request.bucket, request.authorize), request.key).info
 
+  override def listObjectParts(request: ListObjectPartsRequest): Future[ListObjectPartsResult] = locked:
+    val obj = stored(authorized(request.bucket, request.authorize), request.key)
+    orThrow(request.select(obj.info))
+    val parts = obj.partSizes.zip(obj.partChecksums).zipWithIndex.map:
+      case ((size, checksum), i) => ObjectPart(i + 1, size, checksum)
+    val following = parts.drop(request.afterPart)
+    val page = following.take(request.maxParts)
+    ListObjectPartsResult(obj.info, page, truncated = request.maxParts > 0 && following.size > page.size)
+
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = locked:
     refuseVersion(request.versionId)
     orThrow(delete(authorized(request.bucket, request.authorize), request.key, request.condition))

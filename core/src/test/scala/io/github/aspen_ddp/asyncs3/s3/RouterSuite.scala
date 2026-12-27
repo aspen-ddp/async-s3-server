@@ -183,6 +183,14 @@ class RouterSuite extends AnyFunSuite:
       for q <- Seq("tagging&retention", "retention&tagging", "tagging&acl", "acl&tagging") do
         assert(route(method, "/b/k", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$method $q")
 
+  test("an object's attributes are served for GET only, and beside no other subresource"):
+    assert(route("GET", "/b/k", "attributes").map(_.operation) == Right(Operation.GetObjectAttributes))
+    val copy = Headers("x-amz-copy-source" -> "/src/k")
+    for (m, q) <- Seq("HEAD", "PUT", "POST", "DELETE").map(_ -> "attributes") ++
+        Seq("GET" -> "attributes&tagging", "GET" -> "acl&attributes", "PUT" -> "attributes&uploadId=u",
+          "PUT" -> "attributes&tagging") do
+      assert(route(m, "/b/k", q, copy).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
+
   test("a PUT or DELETE ?tagging is the tagging call, whatever else it carries, so it never touches the object"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")
     for q <- Seq("tagging", "tagging=", "tagging&partNumber=1&uploadId=u", "uploadId=u&tagging") do

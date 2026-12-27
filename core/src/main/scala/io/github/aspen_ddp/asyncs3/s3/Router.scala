@@ -38,7 +38,7 @@ enum Operation:
   case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
-    PutObjectTagging, DeleteObjectTagging,
+    PutObjectTagging, DeleteObjectTagging, GetObjectAttributes,
     GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl, GetBucketCors, PutBucketCors, DeleteBucketCors,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
     PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
@@ -89,6 +89,7 @@ object Router:
   /** The subresources of an object that are served, each with its operation by method. */
   private val ServedObjectSubresources: Seq[(String, Map[String, Operation])] = Seq(
     "acl" -> Map("GET" -> Operation.GetObjectAcl, "PUT" -> Operation.PutObjectAcl),
+    "attributes" -> Map("GET" -> Operation.GetObjectAttributes),
     "tagging" -> Map("GET" -> Operation.GetObjectTagging, "PUT" -> Operation.PutObjectTagging,
       "DELETE" -> Operation.DeleteObjectTagging))
 

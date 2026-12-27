@@ -23,8 +23,8 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     s"""{"Effect":"Allow","Principal":"*","Action":"$action","Resource":"arn:aws:s3:::$resource"$condition}"""
 
   /** `Creds` owns three buckets, none of them blocked. `bucket` is public: everyone reads, lists and locates it,
-    * and reads its objects' tags. `private` has no policy. Of `partly` everyone reads and lists `p/`, and reads
-    * a few more keys.
+    * and reads its objects' tags and attributes. `private` has no policy. Of `partly` everyone reads and lists
+    * `p/`, and reads a few more keys.
     */
   private class World:
     private val inner = InMemoryBackend(clock)
@@ -48,6 +48,7 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
         "/partly/x%2By") ++ (1 to 5).map(n => s"/partly/p/$n") do
       put(path, s"at $path")
     putPolicy("bucket", policy(allow("s3:GetObject", "bucket/*"), allow("s3:GetObjectTagging", "bucket/*"),
+      allow("s3:GetObjectAttributes", "bucket/*"),
       allow("s3:ListBucket", "bucket"), allow("s3:GetBucketLocation", "bucket")))
     putPolicy("partly", policy(
       allow("s3:GetObject", "partly/p/*"), allow("s3:GetObject", "partly/a b/*"),
@@ -99,18 +100,22 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
     val own = Set("x-amz-request-id", "x-amz-id-2")
     (r.status, r.headers.entries.filterNot((n, _) => own(n)).toSet, String(body, UTF_8))
 
-  /** Each operation that may be served unsigned, on `bucket` and its object `key`: method, path and query. */
-  private def reads(bucket: String, key: String = "k"): Seq[(String, String, String)] = Seq(
-    ("GET", s"/$bucket/$key", ""), ("HEAD", s"/$bucket/$key", ""), ("GET", s"/$bucket/$key", "tagging"),
-    ("GET", s"/$bucket", ""), ("GET", s"/$bucket", "list-type=2"), ("HEAD", s"/$bucket", ""),
-    ("GET", s"/$bucket", "location"))
+  /** Each operation that may be served unsigned, on `bucket` and its object `key`: method, path, query and
+    * headers.
+    */
+  private def reads(bucket: String, key: String = "k"): Seq[(String, String, String, Seq[(String, String)])] = Seq(
+    ("GET", s"/$bucket/$key", "", Nil), ("HEAD", s"/$bucket/$key", "", Nil), ("GET", s"/$bucket/$key", "tagging", Nil),
+    ("GET", s"/$bucket/$key", "attributes", Seq("x-amz-object-attributes" -> "ETag,ObjectParts")),
+    ("GET", s"/$bucket", "", Nil), ("GET", s"/$bucket", "list-type=2", Nil), ("HEAD", s"/$bucket", "", Nil),
+    ("GET", s"/$bucket", "location", Nil))
 
   test("a public bucket is read without a signature"):
     val world = World()
-    val operations = reads("bucket").map: (method, path, query) =>
-      val answer = content(world.ask(unsigned(method, path, query)))
+    val operations = reads("bucket").map: (method, path, query, headers) =>
+      val answer = content(world.ask(unsigned(method, path, query, headers)))
       assert(answer._1 == 200, s"$method $path?$query")
-      assert(answer == content(world.ask(signed(method, path, query))), s"$method $path?$query")
+      assert(answer == content(world.ask(signed(method, path, query, headers = Headers(headers*)))),
+        s"$method $path?$query")
       Router.route(unsigned(method, path, query)).map(_.operation)
     assert(operations.collect { case Right(o) => o }.toSet == Authorization.Unsigned)
     assert(content(world.ask(unsigned("GET", "/bucket/k")))._3 == "at /bucket/k")
@@ -167,15 +172,15 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
   test("a private one is AccessDenied, a missing one NoSuchBucket"):
     val world = World()
     for (bucket, status, error) <- Seq(("private", 403, "AccessDenied"), ("absent", 404, "NoSuchBucket")) do
-      for (method, path, query) <- reads(bucket) ++ reads(bucket, key = "missing") do
-        val request = unsigned(method, path, query)
+      for (method, path, query, headers) <- reads(bucket) ++ reads(bucket, key = "missing") do
+        val request = unsigned(method, path, query, headers)
         assertError(request, world.ask(request), status, error)
 
   test("a public bucket that is then restricted is AccessDenied"):
     val world = World()
     world.block("bucket", PublicAccessBlock(restrictPublicBuckets = true))
-    for (method, path, query) <- reads("bucket") do
-      val request = unsigned(method, path, query)
+    for (method, path, query, headers) <- reads("bucket") do
+      val request = unsigned(method, path, query, headers)
       assertError(request, world.ask(request), 403, "AccessDenied")
 
   /** A request for each operation that is never served unsigned, to `bucket` where it names one. */

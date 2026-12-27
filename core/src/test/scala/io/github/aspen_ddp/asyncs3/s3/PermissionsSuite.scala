@@ -130,6 +130,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("HeadObject", true, false, "HEAD", s"/$bucket/$k"),
         Op("HeadObject of a part", true, false, "HEAD", s"/$bucket/$k", "partNumber=1"),
         Op("GetObjectTagging", true, false, "GET", s"/$bucket/$k", "tagging"),
+        Op("GetObjectAttributes", true, false, "GET", s"/$bucket/$k", "attributes",
+          Seq("x-amz-object-attributes" -> "ETag,ObjectParts")),
         Op("PutObjectTagging", false, true, "PUT", s"/$bucket/$k", "tagging",
           body = "<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag></TagSet></Tagging>"),
         Op("DeleteObjectTagging", false, true, "DELETE", s"/$bucket/$k", "tagging", allowed = 204),

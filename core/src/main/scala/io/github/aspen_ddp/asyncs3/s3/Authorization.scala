@@ -58,7 +58,8 @@ object Authorization:
     * read.
     */
   val Unsigned: Set[Operation] = Set(Operation.GetObject, Operation.HeadObject, Operation.GetObjectTagging,
-    Operation.ListObjects, Operation.ListObjectsV2, Operation.HeadBucket, Operation.GetBucketLocation)
+    Operation.GetObjectAttributes, Operation.ListObjects, Operation.ListObjectsV2, Operation.HeadBucket,
+    Operation.GetBucketLocation)
 
   private val ExpectedOwnerHeader = "x-amz-expected-bucket-owner"
 

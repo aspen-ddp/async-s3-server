@@ -115,7 +115,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
     val parsed =
       for
         maxParts <- ListOperations.parseCount("max-parts", q.get("max-parts"))
-        marker <- parseMarker(q.get("part-number-marker"))
+        marker <- parseMarker("part-number-marker", q.get("part-number-marker"))
       yield (maxParts, marker)
     parsed match
       case Left(error) => Future.failed(error)
@@ -234,13 +234,15 @@ object MultipartOperations:
     for (alg, kind) <- upload.checksumAlgorithm.zip(Multipart.checksumType(upload)) do
       w.leaf("ChecksumAlgorithm", alg.name).leaf("ChecksumType", typeName(kind))
 
-  /** `part-number-marker`: absent or empty → none; digits fitting an `Int`, else `InvalidArgument`. */
-  private def parseMarker(value: Option[String]): Either[S3Error, Option[Int]] = value.filter(_.nonEmpty) match
-    case None => Right(None)
-    case Some(v) =>
-      v.toIntOption.filter(_ => v.forall(c => c >= '0' && c <= '9')).map(Some(_))
-        .toRight(S3Error.InvalidArgument("Provided part-number-marker not an integer or within integer range",
-          Some("part-number-marker" -> v)))
+  /** The part number that a page of parts starts after (`part-number-marker`): absent or empty → none; digits fitting
+    * an `Int`, else `InvalidArgument` naming it.
+    */
+  private[s3] def parseMarker(name: String, value: Option[String]): Either[S3Error, Option[Int]] =
+    value.filter(_.nonEmpty) match
+      case None => Right(None)
+      case Some(v) =>
+        v.toIntOption.filter(_ => v.forall(c => c >= '0' && c <= '9')).map(Some(_))
+          .toRight(S3Error.InvalidArgument(s"Provided $name not an integer or within integer range", Some(name -> v)))
 
   private val CompleteRoots = Set("CompleteMultipartUpload", "CompletedMultipartUpload")
 

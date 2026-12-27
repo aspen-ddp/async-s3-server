@@ -25,8 +25,8 @@ package io.github.aspen_ddp.asyncs3.testkit
   * of those before it: [[BucketConformance]], [[ObjectConformance]], [[ListingConformance]],
   * [[MultipartConformance]], [[CopyConformance]], [[PartCopyConformance]], [[AccessConformance]] (which needs all of
   * them), [[CorsConformance]], [[PublicAccessConformance]] (which needs all but CORS),
-  * [[AclConformance]] (which needs all but CORS and the policy), [[TagConformance]] (which needs only what
-  * [[CopyConformance]] does).
+  * [[AclConformance]] (which needs all but CORS and the policy), [[TagConformance]] and [[AttributesConformance]]
+  * (which need only what [[CopyConformance]] does).
   *
   * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
   * `TestNetwork`). A test whose body or `settle()` never completes fails after `conformanceTimeout` (30 seconds
@@ -35,4 +35,4 @@ package io.github.aspen_ddp.asyncs3.testkit
 trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
   with CopyConformance with PartCopyConformance with AccessConformance with CorsConformance
-  with PublicAccessConformance with AclConformance with TagConformance
+  with PublicAccessConformance with AclConformance with TagConformance with AttributesConformance

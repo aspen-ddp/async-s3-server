@@ -244,6 +244,28 @@ final case class PutObjectAclRequest(authorize: Authorize, bucket: String, key: 
   */
 final case class PutObjectTagsRequest(authorize: Authorize, bucket: String, key: String, tags: ObjectTags)
 
+/** The parts of the object after number `afterPart`, at most `maxParts` of them. Parts are numbered by their places in
+  * the object, from 1, as for `GetObjectRequest.partNumber`, whatever their numbers were in the upload. With `maxParts`
+  * 0 the answer is the object's info alone, `truncated` false.
+  *
+  * `select` is judged as `GetObjectRequest`'s: it must be called, sees the info that is answered, of the very object
+  * whose parts are listed, and its `Left` fails the call; after any later call of `authorize` it must be called again,
+  * or the answer is refused.
+  */
+final case class ListObjectPartsRequest(
+  authorize: Authorize,
+  bucket: String,
+  key: String,
+  select: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
+  afterPart: Int = 0,
+  maxParts: Int = 1000)
+
+/** `checksum` is the part's own, if it has one. */
+final case class ObjectPart(partNumber: Int, size: Long, checksum: Option[Checksum])
+
+/** `parts` is empty, and `truncated` false, for an object not uploaded in parts. */
+final case class ListObjectPartsResult(info: ObjectInfo, parts: Vector[ObjectPart], truncated: Boolean)
+
 /** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
   * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
   * check's error and the object stays.
@@ -558,6 +580,11 @@ trait StorageBackend:
     */
   def putObjectTags(request: PutObjectTagsRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("Changing an object's tags is not implemented"))
+  /** See `ListObjectPartsRequest`. It fails `NoSuchBucket` or `NoSuchKey`. The core calls it only when a client asks
+    * for an object's parts. The default refuses it, so backends need not implement it.
+    */
+  def listObjectParts(request: ListObjectPartsRequest): Future[ListObjectPartsResult] =
+    Future.failed(S3Error.NotImplemented("Listing an object's parts is not implemented"))
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
     * mention. An identifier that `authorize` refuses, or else whose condition fails, has that error as its result and
