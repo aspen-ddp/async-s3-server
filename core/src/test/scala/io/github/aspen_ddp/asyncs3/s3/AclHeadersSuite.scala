@@ -54,7 +54,9 @@ class AclHeadersSuite extends AnyFunSuite:
         "x-amz-grant-full-control", "X-Amz-Grant-Read"); onObject <- Seq(false, true) do
       val what = name.toLowerCase
       assert(parse(onObject, name -> "id=1") == unserved(what), name)
-      for acl <- Seq("private", "public-read") do
-        assert(parse(onObject, "x-amz-acl" -> acl, name -> "id=1") == unserved(what), (name, acl))
+      assert(parse(onObject, "x-amz-acl" -> "private", name -> "id=1") == unserved(what), name)
+      // A public ACL asked for stays public, whatever is sent with it
+      for acl <- Seq("public-read", "authenticated-read") do
+        assert(parse(onObject, "x-amz-acl" -> acl, name -> "id=1") == unserved(what, public = true), (name, acl))
       assert(parse(onObject, "x-amz-acl" -> "public-read-write", name -> "id=1") ==
         unserved("x-amz-acl: public-read-write", public = true), name)

@@ -7,8 +7,8 @@ import java.util.Locale
 /** The ACL a request asks for, by its headers or a body. */
 enum AskedAcl:
   case Served(acl: ObjectAcl)
-  /** Valid on AWS but not served: `what` names it. `public`: it would open the resource, as only public-read-write
-    * does of these.
+  /** Valid on AWS but not served: `what` names it. `public`: a public canned ACL was asked for (public-read,
+    * authenticated-read or public-read-write), alone or with a grant header.
     */
   case Unserved(what: String, public: Boolean)
 
@@ -19,8 +19,10 @@ object AclHeaders:
   private val PublicReadWrite = "public-read-write"
   private val BucketOwnerFullControl = "bucket-owner-full-control"
 
-  private val CannedAcls = Set("private", "public-read", PublicReadWrite, "aws-exec-read", "authenticated-read",
-    "bucket-owner-read", BucketOwnerFullControl, "log-delivery-write")
+  private val PublicCannedAcls = Set("public-read", "authenticated-read", PublicReadWrite)
+
+  private val CannedAcls = PublicCannedAcls ++
+    Set("private", "aws-exec-read", "bucket-owner-read", BucketOwnerFullControl, "log-delivery-write")
 
   /** What the headers ask for, `None` if there are none of them. A value of `x-amz-acl` that is no canned ACL, or two
     * different ones, is `InvalidArgument`. Any `x-amz-grant-*` header is not served.
@@ -35,12 +37,12 @@ object AclHeaders:
 
   private def asked(value: Option[String], grant: Option[String], onObject: Boolean): Option[AskedAcl] =
     def served(canned: CannedAcl) = AskedAcl.Served(ObjectAcl(canned))
-    def unserved(acl: String) = AskedAcl.Unserved(s"$Acl: $acl", public = acl == PublicReadWrite)
+    def unserved(acl: String) = AskedAcl.Unserved(s"$Acl: $acl", public = PublicCannedAcls(acl))
     if value.contains(PublicReadWrite) then
       // Whatever else is sent, so that BlockPublicAcls refuses it
       Some(unserved(PublicReadWrite))
     else if grant.isDefined then
-      grant.map(AskedAcl.Unserved(_, public = false))
+      grant.map(AskedAcl.Unserved(_, public = value.exists(PublicCannedAcls)))
     else
       value.map:
         case "private" => served(CannedAcl.Private)

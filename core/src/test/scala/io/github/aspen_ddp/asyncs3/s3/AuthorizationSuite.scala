@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
+import io.github.aspen_ddp.asyncs3.http.Headers
 import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, ObjectAcl, ObjectOwnership, Permission,
   PublicAccessBlock, PublicRules}
 import org.scalatest.funsuite.AnyFunSuite
@@ -307,6 +308,17 @@ class AuthorizationSuite extends AnyFunSuite:
       assert(Authorization.takesAsked(access, ReadWrite, onObject) ==
         Left(S3Error.NotImplemented("x-amz-acl: public-read-write is not implemented")))
     assert(Authorization.takesAsked(AclsOn, FullControlAsked, onObject = true) == Right(()))
+
+  test("a public ACL sent with a grant header is refused as public: by ACLs off, then the block, then as not served"):
+    for acl <- Seq("public-read", "authenticated-read", "public-read-write"); onObject <- Seq(false, true) do
+      val headers = Headers("x-amz-acl" -> acl, "x-amz-grant-read" -> "id=1")
+      val asked = AclHeaders.parse(headers, onObject).toOption.flatten.get
+      assert(Authorization.takesAsked(BucketAccess(Owner, block = BlockedAcls), asked, onObject) ==
+        Left(S3Error.AccessControlListNotSupported()), acl)
+      assertBlocked(Authorization.takesAsked(AclsOn.copy(block = BlockedAcls), asked, onObject), (acl, onObject))
+      Authorization.takesAsked(AclsOn, asked, onObject) match
+        case Left(_: S3Error.NotImplemented) =>
+        case other => fail(s"$acl: $other")
 
   test("takesAcl takes private on any access, and a public ACL only with ACLs on and unblocked"):
     for ownership <- Ownerships; block <- NotIgnoring ++ Ignoring do
