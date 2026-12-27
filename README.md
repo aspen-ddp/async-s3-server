@@ -18,8 +18,8 @@ owner has access to it; the storage backend may hold grants of read, write or bo
   allows PutObject, the multipart writes and ListParts, the deletes and writing a copy's target. It does not include
   read. Either allows ListMultipartUploads, GetBucketLocation and GetBucketVersioning
 - DeleteBucket, the ACL calls, the [CORS](#cors) calls and those on a bucket's
-  [policy and public access block](#public-reads) are the owner's alone. Every account may create buckets, and
-  lists its own
+  [policy, public access block and Object Ownership](#public-reads) are the owner's alone. Every account may create
+  buckets, and lists its own
 - Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for every account.
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
 - The check comes before anything about the bucket's content, and before the request's body is read, except that
@@ -29,14 +29,13 @@ owner has access to it; the storage backend may hold grants of read, write or bo
 - A caller who may read but not list is told `403 AccessDenied` of a missing key, not `404 NoSuchKey`, as on AWS. Only a
   policy can give the one without the other
 
-There are no users within accounts and no ACLs. A bucket is private until its owner opens it to
-[public reads](#public-reads) with a policy; without a signature nothing else is served but CORS preflights. As in an
-S3 bucket with ACLs disabled, GetBucketAcl and GetObjectAcl answer the owner with `FULL_CONTROL`, and PutBucketAcl,
-PutObjectAcl and the ACL headers of a write accept `private` (on an object `bucket-owner-full-control` too), or a body
-saying what GET answers. Anything that asks for more is `400 AccessControlListNotSupported`.
+There are no users within accounts. A bucket is private until its owner opens it to [public reads](#public-reads), with
+a policy or, once ACLs are turned on, with [ACLs](#acls); without a signature nothing else is served but CORS
+preflights.
 
 A backend is handed the check with each request, as `authorize`, and calls it on the access of the bucket (owner,
-grants, and what its policy and public access block say) as just read; `StorageBackend`'s scaladoc states the contract.
+grants, ACL, Object Ownership, and what its policy and public access block say) as just read; `StorageBackend`'s
+scaladoc states the contract.
 
 ## Public reads
 
@@ -90,6 +89,30 @@ curl http://127.0.0.1:9000/photos/cat.jpg
   so an object missing under it is `403`. `mc anonymous set private` on a bucket leaves what was opened by prefix
 - A backend keeps both with `putBucketPolicy`, `putPublicAccessBlock` and their gets and deletes. Without them no bucket
   can be opened
+
+## ACLs
+
+A new bucket has ACLs off (`BucketOwnerEnforced`), as on AWS: GetBucketAcl and GetObjectAcl answer the owner with
+`FULL_CONTROL`, and only `private` is accepted. Turn them on with `put-bucket-ownership-controls` (`ObjectWriter` or
+`BucketOwnerPreferred`), and lift the public access block to make things public:
+
+```
+aws s3api put-bucket-ownership-controls --endpoint-url http://127.0.0.1:9000 --bucket photos \
+  --ownership-controls 'Rules=[{ObjectOwnership=ObjectWriter}]'
+aws s3api delete-public-access-block --endpoint-url http://127.0.0.1:9000 --bucket photos
+aws s3api put-object-acl --endpoint-url http://127.0.0.1:9000 --bucket photos --key cat.jpg --acl public-read
+```
+
+- `public-read` lets everyone, `authenticated-read` every account: on an object, read it; on a bucket, list it. A
+  bucket's ACL does not open its objects
+- Set them by `x-amz-acl` on CreateBucket (`private` only, as a new bucket is blocked), PutObject, CopyObject and
+  CreateMultipartUpload, or by PutBucketAcl and PutObjectAcl. A write without it makes a private object
+- Only the bucket's owner may set or read ACLs; a public one on a write needs that too, not just a write grant
+- To close: put `private`, or `IgnorePublicAcls=true`, or `BucketOwnerEnforced` (the bucket's ACL must be private).
+  Each holds from the next request. `BlockPublicAcls=true` only refuses new public ACLs
+- `public-read-write`, other canned ACLs, `x-amz-grant-*` and grants to named accounts are `501 NotImplemented`
+- A backend keeps them with `putBucketOwnership`, `putBucketAcl`, `putObjectAcl`, the ACL each write carries, and the
+  other calls of `StorageBackend`'s scaladoc
 
 ## Conditional writes and deletes
 
@@ -168,8 +191,9 @@ class MyBackendConformanceSuite extends AsyncFunSuite with StorageBackendConform
 A backend built in stages can mix the area traits one at a time, in order. Each uses only its own operations and
 those of the areas before it: `BucketConformance`, `ObjectConformance`, `ListingConformance`,
 `MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`,
-`AccessConformance`, `CorsConformance` (for a backend that keeps CORS rules), then `PublicAccessConformance` (for one
-that keeps policies and public access blocks). `StorageBackendConformance` has them all.
+`AccessConformance`, `CorsConformance` (for a backend that keeps CORS rules), `PublicAccessConformance` (for one that
+keeps policies and public access blocks), then `AclConformance` (for one that keeps Object Ownership and ACLs).
+`StorageBackendConformance` has them all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -280,7 +304,8 @@ Smoke scripts start the server on a free port, run a client through bucket, obje
 and stop the server however they end. Each prints `PASS <client>`, or `SKIP` with exit status 77 when its client is not
 installed. The AWS CLI script falls back to `uvx --from awscli aws`, and the boto3 one runs in a `uv` environment and
 also tries presigned URLs, path-style and virtual-hosted (a server given as `S3_ENDPOINT` needs `localhost` as a base
-domain for it), CORS rules with the preflights and requests of an allowed and another origin, and public reads. `mc` is
+domain for it), CORS rules with the preflights and requests of an allowed and another origin, and public reads by
+policy and by ACL. `mc` is
 the MinIO Client (its last open-source release, from github.com/minio/mc); its script also makes a bucket public and
 private again, and needs `curl`. The s3fs and
 mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount on exit; they write, read, overwrite and
@@ -318,8 +343,8 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-26, 302 of 998 tests pass (30.3%). Most failures are features outside Phase 1 (versioning, public and
-per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
+As of 2026-12-26, 349 of 998 tests pass (35.0%). Most failures are features outside Phase 1 (versioning, public writes
+and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.

@@ -13,12 +13,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget) |
 | `core`  | `io.github.aspen_ddp.asyncs3.json`  | Strict JSON reader (`JsonReader`): a name given twice is an error, at most 32 levels deep |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipDocument` (its XML), `JudgedRead` (what a missing key is answered), `SmallBody` (a request's small document) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `Requester` (an `AccountId`, or `Anonymous`), `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
 | `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`), `Listing`, `InMemoryBackend` |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -159,15 +159,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Unsigned requests (`SigV4Authenticator.isUnsigned`: no `Authorization` header, not even an empty one, and a query that
   is neither presigned nor SigV2's). `Authorization.Unsigned` lists the operations they may ask for: GetObject,
   HeadObject, ListObjects (V1 and V2), HeadBucket and GetBucketLocation, served as a signed request is, if the bucket's
-  policy allows them (below). Every other operation, and a request that does not route, is `AccessDenied` with storage
-  and body untouched: a new operation is refused until it is added there. `response-*` on GetObject and HeadObject →
-  `InvalidRequest`. A private bucket is `AccessDenied`, a missing one `NoSuchBucket`, so bucket names can be probed
-  without a key. A bad or incomplete signature is its error, on a public bucket too. An unsigned request that may be
+  policy or ACLs allow them (below). Every other operation, and a request that does not route, is `AccessDenied` with
+  storage and body untouched: a new operation is refused until it is added there. `response-*` on GetObject and
+  HeadObject → `InvalidRequest`. A private bucket is `AccessDenied`, a missing one `NoSuchBucket`, so bucket names can
+  be probed without a key. A bad or incomplete signature is its error, on a public bucket too. An unsigned request that may be
   served costs the read of the bucket that checking takes
 - Permissions (`Authorization`): a bucket's `BucketAccess` is its owner and its grants, each an account with `Read`,
   `Write` or both (`Write` does not include `Read`). How grants are made is the backend's business; S3 has no call for
-  it here. `BucketAccess` also holds what the bucket's policy gives everyone (below). The owner may do everything; a
-  grant allows, for the whole bucket (an object's writer gets no rights by it):
+  it here. `BucketAccess` also holds what the bucket's policy gives everyone and its ACL and Object Ownership (below).
+  The owner may do everything; a grant allows, for the whole bucket (an object's writer gets no rights by it):
   - `Read`: GetObject, HeadObject, GetObjectTagging, ListObjects, HeadBucket; a copy's source
   - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
     DeleteObject, each key of DeleteObjects; a copy's target
@@ -175,7 +175,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors (the actions
     `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`), Get/Put/DeleteBucketPolicy,
     GetBucketPolicyStatus, Get/Put/DeletePublicAccessBlock (`s3:GetBucketPublicAccessBlock` and, for Put and Delete
-    alike, `s3:PutBucketPublicAccessBlock`)
+    alike, `s3:PutBucketPublicAccessBlock`), Get/Put/DeleteBucketOwnershipControls (`s3:GetBucketOwnershipControls`
+    and, for Put and Delete alike, `s3:PutBucketOwnershipControls`)
   - every account: CreateBucket, ListBuckets (which lists its own buckets only)
   A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
   for every account, and for the unsigned reads (above). `x-amz-expected-bucket-owner`, and
@@ -191,26 +192,52 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   In DeleteObjects each `Object` is judged with its own condition
 - A missing key (`JudgedRead`), for GetObject, HeadObject and a copy's source: `NoSuchKey` only to a requester who may
   list the bucket with that key as the prefix, else `AccessDenied`, as on AWS. An owner and a `Read` grant may; someone
-  who reads by the policy may if the policy lets them list that key. Judged on the access the read itself passed
-- ACLs: there are none, as on an S3 bucket with ACLs disabled. GetBucketAcl and GetObjectAcl answer an
-  `AccessControlPolicy` with the owner (an object's is the account that wrote it) and one `FULL_CONTROL` grant to it.
-  PutBucketAcl and PutObjectAcl change nothing and succeed only for `x-amz-acl: private` (an object also takes
-  `bucket-owner-full-control`), or a body of at most 64 KiB saying what GET answers; both → `InvalidRequest`, neither,
-  or a body that is no ACL (an element where no ACL has one included) → `MalformedACLError`. CreateBucket, PutObject,
-  CopyObject and CreateMultipartUpload accept the same `x-amz-acl` values. Any other canned ACL, any
-  `x-amz-grant-*` header, or a body naming other grants or grantees (a `URI` or `EmailAddress` too,
-  and an `xsi:type` other than `CanonicalUser`; a grantee without one is judged by its `ID`) →
-  `AccessControlListNotSupported`; an unknown `x-amz-acl` value → `InvalidArgument`. Refused headers are refused
-  before any body is read
+  who reads by the policy may if the policy lets them list that key, and a bucket's public ACL lists too. Judged on the
+  access the read itself passed, and told only if that access is still held (or the object was found). Someone who may
+  list but not read by grant or policy gets `NoSuchKey` while ACLs are on and not ignored, as the entry is looked up for
+  the object's ACL, and `AccessDenied` otherwise, refused before it
+- Object Ownership (`OwnershipOperations`): `BucketOwnerEnforced` turns ACLs off and is a new bucket's (CreateBucket
+  takes `x-amz-object-ownership`, another value or two → `InvalidArgument`); `BucketOwnerPreferred` and `ObjectWriter`
+  have them on, as has a bucket whose setting was deleted. `?ownershipControls`: PUT `200`, one `Rule` with one
+  `ObjectOwnership`, else `MalformedXML`; DELETE `204`, also without one; GET without one `404
+  OwnershipControlsNotFoundError`. `BucketOwnerEnforced` while the bucket's ACL is not private → `400
+  InvalidBucketAclWithObjectOwnership`. Turning ACLs off keeps objects' ACLs, without effect until they are on again;
+  a `private` put meanwhile is stored
+  - The owner shown (GetObjectAcl, listings, ListParts, ListMultipartUploads; `Authorization.shownOwner`) is the
+    bucket's owner with `BucketOwnerEnforced`, and with `BucketOwnerPreferred` for a write that carried
+    `bucket-owner-full-control`, else the writer. No right depends on it; an upload's `Initiator` stays who began it
+- ACLs (`AclOperations`, `AclHeaders`): served are `private`, `public-read` and `authenticated-read`, and on an object
+  `bucket-owner-full-control` (private, and the fact is kept, which PutObjectAcl never changes)
+  - `x-amz-acl` on PutObject, CopyObject and CreateMultipartUpload sets the object's ACL (an upload's object gets it);
+    without it the object is private: no overwrite or copy takes an ACL over. PUT `?acl` takes the header or a body
+    of at most 64 KiB, not both (`InvalidRequest`), and changes the ACL alone. A body is the owner shown with
+    `FULL_CONTROL` and at most one `READ` for the group `AllUsers` or `AuthenticatedUsers`; neither, or a body that is
+    no ACL → `MalformedACLError`. GET `?acl` answers the group's grant first, then the owner's; while ACLs are off, the
+    owner's alone. `IgnorePublicAcls` does not change it
+  - Refused, before a write's body is read, in order: no canned ACL, or two values → `400 InvalidArgument`; lacking
+    rights → `403` (a public ACL needs `s3:PutObjectAcl`, the owner's alone); ACLs off and anything but `private` (on
+    an object `bucket-owner-full-control` too) → `400 AccessControlListNotSupported`; `BlockPublicAcls` and
+    `public-read`, `public-read-write` or `authenticated-read` → `403`, naming it; any other canned ACL, `x-amz-grant-*`
+    or grant → `501 NotImplemented`. CreateBucket judges as a new, blocked bucket: with ACLs off any ACL but `private`
+    is `InvalidBucketAclWithObjectOwnership`, else a public one `AccessDenied`; no bucket is public from its creation
+  - While ACLs are on and `IgnorePublicAcls` off, `public-read` gives everyone, `authenticated-read` every account: on a
+    bucket ListObjects, V2 and HeadBucket (not its objects, nor its uploads); on an object GetObject, HeadObject and a
+    copy's source. `If-Match` and a delete's ETag condition still need `s3:GetObject` by grant, policy or ownership.
+    `RestrictPublicBuckets` suspends policies only; `BlockPublicAcls` leaves ACLs already there in force.
+    GetBucketPolicyStatus is public for a public bucket ACL with ACLs on too
+- A read's access (`JudgedRead`): `Authorization.reading` answers allowed, refused, or the object's ACL decides. Only
+  `JudgedRead` passes the third to the backend, and judges the info it is shown before conditions, ranges and part
+  numbers; an answer whose info was not judged is refused. Every other operation counts it as refused
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
-  apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules and block) of the
-  bucket incarnation acted on, as just read, before anything else is read, revealed or changed, and before the body is
-  read; its `Left` fails the call, cancelling the body. A write never lands in a bucket it was not checked against (a
-  retry or commit that finds another incarnation checks that one, or fails `NoSuchBucket`), a call that cannot tell
-  whether an earlier attempt of its own committed never fails `AccessDenied`, and an access change that completed before
-  a call began is seen by it. A copy has `authorizeSource` too, both called before the source is read; DeleteObjects' is
-  per key.
+  apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules, ACL, ownership and
+  block) of the bucket incarnation acted on, as just read, before anything else is read, revealed or changed, and before
+  the body is read; its `Left` fails the call, cancelling the body. A write never lands in a bucket it was not checked
+  against (a retry or commit that finds another incarnation checks that one, or fails `NoSuchBucket`), a call that
+  cannot tell whether an earlier attempt of its own committed never fails `AccessDenied`, and an access change that
+  completed before a call began is seen by it. A copy has `authorizeSource` too, both called before the source is read;
+  DeleteObjects' is per key. A read's pass may leave it to the object's ACL: `select`, or a copy's `selectSource`, must
+  be shown the info, again after any later call of that `authorize`.
   Phase 1
   backends refuse a later-phase field that is set
   (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so
@@ -223,11 +250,15 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   core read in it), `deleteBucketPolicy`, `getPublicAccessBlock`, `putPublicAccessBlock` and `deletePublicAccessBlock`
   have the like contract and defaults. The access passed to `authorize` holds the policy's rules and the block, both as
   one read found them. `putBucketPolicy` calls `Authorization.takesPolicy` on the access its write replaces, at every
-  attempt, so that no policy lands in a bucket whose block refuses it by then. `createBucket` gives the bucket no policy
-  and `PublicAccessBlock.All`. A copy has the source's content, ETag, checksum, parts count and part boundaries,
-  and `selectSource` sees the info of exactly what is copied. Conditional writes and deletes are part of the contract:
-  a `precondition` (`WritePrecondition.check`, judged at commit) or `condition` (`DeleteCondition.check`, judged
-  as the object is removed) is honoured, never ignored; PUT and Complete over no object fail `If-Match` with
+  attempt, so that no policy lands in a bucket whose block refuses it by then. So do `putBucketOwnership`
+  (`takesOwnership`) and `putBucketAcl` (`takesAcl`); with `getBucketOwnership`, `deleteBucketOwnership` and
+  `putObjectAcl` their defaults are as above (get answers `None`, the others `NotImplemented`). PutObject, CopyObject
+  and CreateMultipartUpload carry the object's `ObjectAcl`, which `ObjectInfo` and `UploadInfo` give back.
+  `createBucket` gives the bucket the request's ownership, a private ACL, no policy and `PublicAccessBlock.All`. A copy
+  has the source's content, ETag, checksum, parts count and part boundaries, and `selectSource` sees the info of exactly
+  what is copied. Conditional writes and deletes are part of the contract: a `precondition` (`WritePrecondition.check`,
+  judged at commit) or `condition` (`DeleteCondition.check`, judged as the object is removed) is honoured, never
+  ignored; PUT and Complete over no object fail `If-Match` with
   `NoSuchKey`, a delete of one succeeds. Bucket `created` and object `lastModified` are kept to the
   millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
   serves read-only views of an object's immutable chunks captured under its lock (an overwrite never alters a GET
@@ -253,7 +284,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     read and verified before the backend is called (a `Content-Length` over the limit is refused unread): empty, or `CreateBucketConfiguration` (namespace optional)
     whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
     roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
-    `200` in `us-east-1`, else `409 BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`
+    `200` in `us-east-1`, changing nothing whatever ACL or ownership is asked for, else `409 BucketAlreadyOwnedByYou`;
+    another owner's → `409 BucketAlreadyExists`
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
     with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`); GetBucketVersioning (`GET ?versioning`, routed before the NotImplemented subresources) needs the bucket and answers an empty `VersioningConfiguration` (PutBucketVersioning stays NotImplemented)
@@ -462,8 +494,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     twice, or neither `true` nor `false` → `MalformedXML`. DeletePublicAccessBlock: `204`, nothing is blocked then.
     GetPublicAccessBlock: `200`, or after a delete `404 NoSuchPublicAccessBlockConfiguration`
   - `BlockPublicPolicy`: PutBucketPolicy is `403 AccessDenied`, naming it; a policy already there stays in force.
-    `RestrictPublicBuckets`: the policy gives nothing while it is on; grants still hold. `BlockPublicAcls` and
-    `IgnorePublicAcls` are kept and answered, without effect: a public ACL is refused anyway
+    `RestrictPublicBuckets`: the policy gives nothing while it is on; grants still hold. `BlockPublicAcls`: new public
+    ACLs are refused; those there stay in force. `IgnorePublicAcls`: public ACLs give nothing while it is on
 - Matching (`CorsMatching`): the first rule, in order, that allows the origin (equal, case and all, or a pattern whose
   one `*` stands for any characters, none included, prefix and suffix not overlapping), the method, and, on a preflight,
   every name of `Access-Control-Request-Headers` (every such header, split at commas, trimmed, empty skipped), in any
@@ -543,7 +575,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `partNumber` reads); copy (`copyObject`, over all of them); part copy (`uploadPartCopy`); access (each operation's
   check, over all of them); CORS (the three calls, their check, the rules' life with their bucket); public access (a
   policy's and a block's life with their bucket, the check of each call, what everyone may then do, and a policy put
-  that races the block; over all but CORS)
+  that races the block; over all but CORS); ACLs (ownership and both kinds of ACL, what they give and when it ends;
+  over all but CORS and the policy)
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -596,9 +629,10 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
   `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
 - s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
-  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only. It also lifts the public access block of each bucket
-  that `get_new_bucket` makes: Ceph's buckets start unblocked, and its policy tests rely on that. The default, blocked,
-  is the conformance suite's to check
+  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only. It also opens every bucket an S3 client of `boto3`
+  makes, as Ceph's buckets start unblocked with ACLs on: CreateBucket without a public ACL, DeletePublicAccessBlock,
+  DeleteBucketOwnershipControls (unless an ownership was named), then PutBucketAcl for the ACL held back. The defaults,
+  blocked and off, are the conformance suite's to check
 - The generated `s3tests.conf` sets each user's `user_id` and `display_name` to its account's id, which `run.sh` asks
   the server for (`ListBuckets`' `Owner`), so it works against any server;
   `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1

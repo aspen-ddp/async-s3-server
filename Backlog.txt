@@ -3,6 +3,8 @@ a decision recorded below (kept as it is, with the reason) or Phase 2 roadmap, w
 project.
 
 Open
+- `CrcCombineSuite` "10000 combines of 5 MiB parts are fast" (core/src/test/.../body/CrcCombineSuite.scala:33) bounds
+  elapsed time and failed once under load. Possible fix: a generous bound, or none
 - Control characters in response headers (found 2026-12-26): `MetadataText` decodes RFC 2047 words without checking the
   result, so metadata such as `=?UTF-8?B?DQo=?=` is stored as CR LF; answering it fails with a 500 in the Netty adapter
   (header validation), so the object cannot be read. A `response-*` override holding CR LF fails the same way. Possible
@@ -14,6 +16,8 @@ Open
   files of `s3`. Possible fix: one method of `S3Request`
 
 Decided, kept as they are
+- Re-creating your own bucket in us-east-1 answers 200 and changes nothing, whatever ACL or ownership the request asks
+  for (test_bucket_recreate_new_acl and test_bucket_recreate_overwrite_acl expect a refusal)
 - The early-response test relies on Linux returning queued data before reporting a reset (lingering close sends FIN
   first, but the reset after `lingerBytes` still races the client's read of the response and EOF). Only the test is
   platform-dependent, and the project builds on Linux
@@ -42,8 +46,11 @@ Decided, kept as they are
 - A different `x-amz-checksum-algorithm` on a copy (or any, where the source's checksum is composite or absent) stays
   `NotImplemented`: computing it would mean reading the data
 - test_copy_object_dest_if_none_match fails (an ETag in `If-None-Match`, above)
-- A caller who may list a bucket but not read it gets a 403 for a missing key, where Ceph answers 404
-  (test_head_object_404_with_policy_prefix): the check comes before anything is read
+- A caller who may list a bucket but not read it gets a 403 for a missing key while ACLs are off or ignored, where
+  Ceph answers 404: the check comes before anything is read. With ACLs on the entry is looked up for its ACL, and the
+  answer is 404 (test_head_object_404_with_policy_prefix passes so)
+- A request with an `Origin` that no CORS rule matches is served without CORS headers, as AWS does; rgw refuses it with
+  403 (test_cors_origin_response, test_cors_presigned_url_non_preflight)
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:

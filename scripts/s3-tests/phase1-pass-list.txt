@@ -1,4 +1,5 @@
-# Not listed: the test_object_raw_* and POST tests that set public ACLs, which are now refused.
+# Not listed here: the POST tests that set public ACLs, as POST uploads are refused. The test_object_raw_* tests, which
+# set public ACLs too, are on the Phase 2 list.
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_empty
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_negative
 s3tests/functional/test_headers.py::test_bucket_create_bad_contentlength_none

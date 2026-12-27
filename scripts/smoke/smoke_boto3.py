@@ -17,6 +17,7 @@ from botocore.exceptions import ClientError
 MIB = 1024 * 1024
 BUCKET = "smoke-boto3"
 COPIES = "smoke-boto3-copies"
+ACLS = "smoke-boto3-acls"
 
 
 def check(condition, message):
@@ -30,6 +31,15 @@ def sha256(path):
         for chunk in iter(lambda: f.read(MIB), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def error_of(call, **request):
+    """The error code the call fails with."""
+    try:
+        call(**request)
+    except ClientError as e:
+        return e.response["Error"]["Code"]
+    check(False, f"{request}: not refused")
 
 
 def refused(call, **request):
@@ -213,6 +223,34 @@ def public_reads(s3):
     s3.delete_object(**target)
 
 
+def public_acls(s3):
+    """An object of a new bucket made public by its ACL, read without a key, and closed again by the block."""
+    url = f"{os.environ['S3_ENDPOINT']}/{ACLS}/"
+    public = {"Bucket": ACLS, "Key": "public", "ACL": "public-read", "Body": b"for everyone"}
+
+    s3.create_bucket(Bucket=ACLS)
+    code = error_of(s3.put_object, **public)
+    check(code == "AccessControlListNotSupported", f"public-read in a new bucket: {code}")
+    s3.put_bucket_ownership_controls(Bucket=ACLS, OwnershipControls={"Rules": [{"ObjectOwnership": "ObjectWriter"}]})
+    code = error_of(s3.put_object, **public)
+    check(code == "AccessDenied", f"public-read while blocked: {code}")
+    s3.delete_public_access_block(Bucket=ACLS)
+
+    s3.put_object(**public)
+    s3.put_object(Bucket=ACLS, Key="private", Body=b"for the owner")
+    status, body = fetch(url + "public")
+    check((status, body) == (200, b"for everyone"), f"unsigned GET of a public object: {status} {body!r}")
+    status, body = fetch(url + "private")
+    check(status == 403 and b"<Code>AccessDenied</Code>" in body, f"unsigned GET of a private one: {status} {body!r}")
+
+    s3.put_public_access_block(Bucket=ACLS, PublicAccessBlockConfiguration={"IgnorePublicAcls": True})
+    status, body = fetch(url + "public")
+    check(status == 403, f"unsigned GET while public ACLs are ignored: {status} {body!r}")
+
+    s3.delete_objects(Bucket=ACLS, Delete={"Objects": [{"Key": k} for k in ("public", "private")]})
+    s3.delete_bucket(Bucket=ACLS)
+
+
 def main():
     s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name="us-east-1")
     s3.create_bucket(Bucket=BUCKET)
@@ -281,6 +319,7 @@ def main():
     presigned_both_ways()
     cors(s3)
     public_reads(s3)
+    public_acls(s3)
 
     everything = keys + ["small"]
     deleted = s3.delete_objects(Bucket=BUCKET, Delete={"Objects": [{"Key": k} for k in everything]})
