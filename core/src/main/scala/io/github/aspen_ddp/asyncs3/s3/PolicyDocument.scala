@@ -219,10 +219,11 @@ private[s3] object PolicyDocument:
     else if condition.size > 1 then Left(s"$StringLike and $StringEquals in one Condition")
     else if actions.exists(_ != ListBucket) then Left("a Condition on an action other than s3:ListBucket")
     else
-      val toPattern = if condition.head._1 == StringEquals then exact else pattern
+      val operator = condition.head._1
+      val toPattern = if operator == StringEquals then exact else pattern
       val texts = condition.flatMap(_._2).flatMap(_._2).collect { case Json.Str(text) => text }
       texts.find(toPattern(_).isEmpty) match
-        case Some(text) => Left(s"the prefix pattern $text")
+        case Some(text) => Left(s"the $operator prefix $text")
         case None => Right(Some(texts.flatMap(toPattern)))
 
   private def malformed(message: String): Left[S3Error, Nothing] = Left(S3Error.MalformedPolicy(message))

@@ -36,6 +36,11 @@ gets() { # key, status: what a GET without a signature is answered
   [ "$status" = "$2" ] || fail "unsigned GET of $1: $status, expected $2"
   [ "$status" != 200 ] || cmp "$work/got" "$work/src/$1"
 }
+lists() { # prefix, status: what listing the bucket with that prefix, without a signature, is answered
+  local status
+  status=$(curl -s -o /dev/null -w '%{http_code}' "$S3_ENDPOINT/smoke-mc?list-type=2&prefix=$1")
+  [ "$status" = "$2" ] || fail "unsigned listing of $1: $status, expected $2"
+}
 if mc anonymous set download smoke/smoke-mc > "$work/refused" 2>&1; then fail "a blocked bucket was made public"; fi
 grep -q "BlockPublicPolicy" "$work/refused" || fail "refused for another reason: $(cat "$work/refused")"
 gets file1 403
@@ -44,6 +49,8 @@ curl -sS --fail -X DELETE --aws-sigv4 "aws:amz:us-east-1:s3" --user "$SMOKE_ACCE
 mc anonymous set download smoke/smoke-mc/sub
 gets sub/nested 200
 gets file1 403
+lists sub 200
+lists sub/ 403
 mc anonymous get smoke/smoke-mc/sub | grep -q '`download`' || fail "anonymous get of the prefix did not report download"
 # Closed by itself: closing the bucket would leave what a prefix was given
 mc anonymous set private smoke/smoke-mc/sub

@@ -239,12 +239,14 @@ class PolicyDocumentSuite extends AnyFunSuite:
       notImplemented(policy(resource = s"\"$resource\""), resource)
     notImplemented(policy(ListBucket, s"[$Bucket,${arn("b/a?")}]"), "arn:aws:s3:::b/a?")
     for pattern <- Seq("a*c", "a?", "${aws:username}") do
-      notImplemented(policy(ListBucket, Bucket, extra = prefixes(s"\"$pattern\"")), pattern)
+      notImplemented(policy(ListBucket, Bucket, extra = prefixes(s"\"$pattern\"")), s"the StringLike prefix $pattern")
 
   test("not implemented: wildcards and variables in StringEquals"):
     for value <- Seq("p*", "*", "a*c", "a?", "?", "${aws:username}") do
-      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"\"$value\"")), value)
-      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"""["p","$value"]""")), value)
+      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"\"$value\"")),
+        s"the StringEquals prefix $value")
+      notImplemented(policy(ListBucket, Bucket, extra = exactPrefixes(s"""["p","$value"]""")),
+        s"the StringEquals prefix $value")
 
   test("not implemented: other conditions"):
     notImplemented(policy(extra = prefixes("\"p\"")), "Condition")

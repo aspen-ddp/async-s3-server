@@ -68,7 +68,9 @@ curl http://127.0.0.1:9000/photos/cat.jpg
 - To let everyone list it too, add a statement with `s3:ListBucket` on `arn:aws:s3:::photos` (without `/*`). It may have
   the condition `{"StringLike": {"s3:prefix": "public/*"}}`, which allows only listings whose `prefix` matches, or
   `{"StringEquals": {"s3:prefix": "public/"}}`, which allows only listings with exactly that `prefix`. A `*` or `?` in
-  `StringEquals`, where AWS takes it literally, is refused. Without listing, a missing key is answered `403`
+  `StringEquals`, where AWS takes it literally, is refused
+- Without a key, asking for an object that does not exist is answered `404` only where the policy allows a listing with
+  that very object key as its `prefix`, else `403`
 - `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketLocation` for everyone, on literal names and prefixes, are all that
   is taken. A policy with anything else is refused whole: `501 NotImplemented` for what AWS would take (`Deny`, named
   accounts, other actions and conditions), `400 MalformedPolicy` for what is wrong. A policy is at most 20 KB
@@ -84,8 +86,8 @@ curl http://127.0.0.1:9000/photos/cat.jpg
 - The rate of unsigned requests is not limited: put a proxy in front for that
 - MinIO's `mc anonymous set download` works on a bucket, or a prefix of it, once the block is lifted (`mc` cannot lift
   it). A prefix without a slash at its end covers every key that starts with it: `photos` also opens `photos-private/`,
-  so give `photos/`. Everyone may then list that very prefix only, not a longer one such as `photos/2026/`.
-  `mc anonymous set private` on a bucket leaves what was opened by prefix
+  so give `photos/`. Everyone may then list that very prefix only, not a longer one such as `photos/2026/`,
+  so an object missing under it is `403`. `mc anonymous set private` on a bucket leaves what was opened by prefix
 - A backend keeps both with `putBucketPolicy`, `putPublicAccessBlock` and their gets and deletes. Without them no bucket
   can be opened
 
