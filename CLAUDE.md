@@ -178,8 +178,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     alike, `s3:PutBucketPublicAccessBlock`)
   - every account: CreateBucket, ListBuckets (which lists its own buckets only)
   A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
-  for everyone. `x-amz-expected-bucket-owner`, and `x-amz-source-expected-bucket-owner` for a copy's source, must be
-  the id of the bucket's owner, else `AccessDenied` for everyone (CreateBucket and ListBuckets have no bucket to check).
+  for every account, and for the unsigned reads (above). `x-amz-expected-bucket-owner`, and
+  `x-amz-source-expected-bucket-owner` for a copy's source, must be the id of the bucket's owner, else `AccessDenied`
+  for everyone (CreateBucket and ListBuckets have no bucket to check).
   The check comes before anything about the bucket's content: a refused caller learns neither whether a key or upload
   exists nor whether a condition holds, and none of its body is read. Checks of the request alone (malformed or refused
   arguments and headers) may come first. CompleteMultipartUpload and DeleteObjects read their own XML body before the
@@ -203,12 +204,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   before any body is read
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
-  apart) must carry, with no default: a backend calls it on the access (owner and grants) of the bucket incarnation
-  acted on, as just read, before anything else is read, revealed or changed, and before the body is read; its `Left`
-  fails the call, cancelling the body. A write never lands in a bucket it was not checked against (a retry or commit
-  that finds another incarnation checks that one, or fails `NoSuchBucket`), a call that cannot tell whether an earlier
-  attempt of its own committed never fails `AccessDenied`, and an access change that completed before a call began is
-  seen by it. A copy has `authorizeSource` too, both called before the source is read; DeleteObjects' is per key.
+  apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules and block) of the
+  bucket incarnation acted on, as just read, before anything else is read, revealed or changed, and before the body is
+  read; its `Left` fails the call, cancelling the body. A write never lands in a bucket it was not checked against (a
+  retry or commit that finds another incarnation checks that one, or fails `NoSuchBucket`), a call that cannot tell
+  whether an earlier attempt of its own committed never fails `AccessDenied`, and an access change that completed before
+  a call began is seen by it. A copy has `authorizeSource` too, both called before the source is read; DeleteObjects' is
+  per key.
   Phase 1
   backends refuse a later-phase field that is set
   (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so

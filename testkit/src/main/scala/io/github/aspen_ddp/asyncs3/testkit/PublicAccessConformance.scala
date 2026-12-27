@@ -178,6 +178,8 @@ trait PublicAccessConformance extends ConformanceSupport:
       bucket <- publicBucket()
       _ <- putBlock(bucket, PublicAccessBlock(blockPublicPolicy = true))
       _ <- denied(putPolicy(bucket, Other))
+      // The one it has is refused as any other
+      _ <- denied(putPolicy(bucket, Public))
       kept <- policyOf(bucket)
       got <- read(Anonymous, bucket, "p/k")
       _ <- denied(read(Anonymous, bucket, "o"))

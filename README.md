@@ -20,7 +20,7 @@ owner has access to it; the storage backend may hold grants of read, write or bo
 - DeleteBucket, the ACL calls, the [CORS](#cors) calls and those on a bucket's
   [policy and public access block](#public-reads) are the owner's alone. Every account may create buckets, and
   lists its own
-- Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for everyone.
+- Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for every account.
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
 - The check comes before anything about the bucket's content, and before the request's body is read, except that
   CompleteMultipartUpload and DeleteObjects read their own XML body first: the backend call needs it
@@ -30,10 +30,10 @@ owner has access to it; the storage backend may hold grants of read, write or bo
   policy can give the one without the other
 
 There are no users within accounts and no ACLs. A bucket is private until its owner opens it to
-[public reads](#public-reads) with a policy; nothing else is served without a signature. As in an S3 bucket with ACLs
-disabled, GetBucketAcl and GetObjectAcl answer the owner with `FULL_CONTROL`, and
-PutBucketAcl, PutObjectAcl and the ACL headers of a write accept `private` (on an object `bucket-owner-full-control`
-too), or a body saying what GET answers. Anything that asks for more is `400 AccessControlListNotSupported`.
+[public reads](#public-reads) with a policy; without a signature nothing else is served but CORS preflights. As in an
+S3 bucket with ACLs disabled, GetBucketAcl and GetObjectAcl answer the owner with `FULL_CONTROL`, and PutBucketAcl,
+PutObjectAcl and the ACL headers of a write accept `private` (on an object `bucket-owner-full-control` too), or a body
+saying what GET answers. Anything that asks for more is `400 AccessControlListNotSupported`.
 
 A backend is handed the check with each request, as `authorize`, and calls it on the access of the bucket (owner,
 grants, and what its policy and public access block say) as just read; `StorageBackend`'s scaladoc states the contract.
@@ -74,8 +74,9 @@ curl http://127.0.0.1:9000/photos/cat.jpg
 - To close the bucket, delete the policy (`delete-bucket-policy`), or suspend it with `put-public-access-block` and
   `RestrictPublicBuckets=true`. Either holds from the next request. `BlockPublicPolicy=true` only refuses new policies;
   one already there stays in force
-- Without a key only GetObject, HeadObject, ListObjects, HeadBucket and GetBucketLocation can be asked for, and never
-  with `response-*` overrides. Everything else is `403 AccessDenied`
+- Without a key only GetObject, HeadObject, ListObjects, HeadBucket and GetBucketLocation can be asked for. What is
+  wrong with such a request itself, a `response-*` override included, is answered first (`400`). Everything else but
+  CORS preflights is `403 AccessDenied`, whether or not the bucket exists
 - Anyone can find out whether a bucket of a given name exists, public or not: an unsigned read is `403` for a private
   one and `404 NoSuchBucket` for a missing one
 - The rate of unsigned requests is not limited: put a proxy in front for that
