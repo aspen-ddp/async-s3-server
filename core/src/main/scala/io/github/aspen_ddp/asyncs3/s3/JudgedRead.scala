@@ -5,15 +5,17 @@ import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
-/** One request's read of the object `key` of a bucket, whose owner must be each of `expectedOwners`. Where only the
-  * object's ACL can allow it, the backend is let pass (`authorize`), and the object's info is judged as soon as it is
+/** One request's read of the object `key` of a bucket, whose owner must be each of `expectedOwners`. `reads` is all
+  * that the requester must be allowed: `GetObject` may be left to the object's ACL, the others never. Where only the
+  * ACL can allow the read, the backend is let pass (`authorize`), and the object's info is judged as soon as it is
   * known (`found`): whoever reads through this must do so before anything else is done with the info, and must not
   * answer unless `isJudged`.
   *
   * It keeps from a requester who may read but not list that the key is missing, as S3 does: they get `AccessDenied`,
   * as for an object they may not read. That is judged on the access the read itself was.
   */
-private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String]):
+private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String],
+  reads: Set[S3Action] = Set(S3Action.GetObject)):
   // All volatile, as the backend may call from any thread.
   /** The access `authorize` last passed, `None` once it has refused one since. */
   @volatile private var passed: Option[BucketAccess] = None
@@ -23,7 +25,7 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
   /** Passes an access that allows the read, and one that leaves it to the object's ACL. */
   val authorize: Authorize = access =>
     val reading = Authorization.ownedBy(expectedOwners)(access)
-      .map(_ => Authorization.reading(requester, access, key))
+      .map(_ => rights(access))
       .getOrElse(ReadAccess.Refused)
     judged = reading == ReadAccess.Allowed
     // What was found under an earlier pass says nothing of this one: a source's bucket may have been recreated
@@ -36,7 +38,7 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
     */
   def found(info: ObjectInfo): Either[S3Error, Unit] =
     judged = passed.exists: access =>
-      Authorization.reading(requester, access, key) match
+      rights(access) match
         case ReadAccess.Allowed => true
         case ReadAccess.ByObjectAcl => Authorization.objectAclAllows(requester, access, info.acl)
         case ReadAccess.Refused => false
@@ -48,6 +50,9 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
     */
   def isJudged: Boolean = judged
 
+  /** Whether the access last passed lets the requester read the object's tags. False while the read is not judged. */
+  def maySeeTags: Boolean = judged && passed.exists(allows(S3Action.GetObjectTagging, _))
+
   /** `read`, whose `NoSuchKey`, thrown or not, becomes `AccessDenied` unless the object was found, or the access held
     * lets the requester list `key`.
     */
@@ -57,6 +62,18 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
       catch case NonFatal(e) => Future.failed(e)
     started.recoverWith:
       case _: S3Error.NoSuchKey if !exists && !passed.exists(mayList) => Future.failed(S3Error.AccessDenied())
+
+  /** What `access` says of all of `reads`, before anything of the object is known. */
+  private def rights(access: BucketAccess): ReadAccess =
+    if reads.isEmpty || !(reads - S3Action.GetObject).forall(allows(_, access)) then
+      ReadAccess.Refused
+    else if reads(S3Action.GetObject) then
+      Authorization.reading(requester, access, key)
+    else
+      ReadAccess.Allowed
+
+  private def allows(action: S3Action, access: BucketAccess): Boolean =
+    Authorization.allows(requester, action, access, Some(key))
 
   private def mayList(access: BucketAccess): Boolean =
     Authorization.allows(requester, S3Action.ListBucket, access, prefix = Some(key))

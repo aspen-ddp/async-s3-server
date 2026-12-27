@@ -88,6 +88,29 @@ class PolicyDocumentSuite extends AnyFunSuite:
     assert(rules(several) == PublicRules(Vector(KeyPattern("x", false), KeyPattern("y", false)), listAll = true,
       Vector(KeyPattern("p", false), KeyPattern("r", false)), location = true))
 
+  test("tags and attributes, each its own rule, in any case"):
+    val keys = Vector(KeyPattern("a/", true), KeyPattern("one", false))
+    val resources = s"[${arn("b/a/*")},${arn("b/one")}]"
+    for (names, expected) <- Seq(
+        Seq("s3:GetObjectTagging", "S3:GETOBJECTTAGGING", "s3:getobjecttagging") -> PublicRules(readTags = keys),
+        Seq("s3:GetObjectAttributes", "S3:GETOBJECTATTRIBUTES", "s3:getobjectattributes") ->
+          PublicRules(readAttributes = keys));
+        name <- names do
+      assert(rules(policy(s"\"$name\"", resources)) == expected, name)
+      // The bucket beside keys gives nothing
+      assert(rules(policy(s"\"$name\"", s"[$Bucket,$AllKeys]")).copy(readTags = Vector.empty,
+        readAttributes = Vector.empty).isEmpty, name)
+      malformed(policy(s"\"$name\"", Bucket))
+      notImplemented(policy(s"\"$name\"", extra = prefixes("\"p\"")), "Condition")
+    val several = document(
+      statement(s"[$Get,\"s3:GetObjectTagging\"]", arn("b/x")),
+      statement("\"s3:GetObjectTagging\"", s"[${arn("b/y")},${arn("b/x")}]"),
+      statement("\"s3:GetObjectAttributes\"", arn("b/z")),
+      statement("\"s3:GetObjectAttributes\"", arn("b/z")))
+    def exact(texts: String*) = texts.map(KeyPattern(_, false)).toVector
+    assert(rules(several) ==
+      PublicRules(read = exact("x"), readTags = exact("x", "y"), readAttributes = exact("z")))
+
   test("StringEquals allows listing exactly its prefixes"):
     def exact(texts: String*) = PublicRules(listPrefixes = texts.map(KeyPattern(_, false)).toVector)
     assert(rules(policy(ListBucket, Bucket, extra = exactPrefixes("\"p\""))) == exact("p"))
@@ -229,7 +252,8 @@ class PolicyDocumentSuite extends AnyFunSuite:
     notImplemented(policy(principal = """{"AWS":"*","Federated":"x"}"""), "Federated")
 
   test("not implemented: other actions"):
-    for action <- Seq("s3:*", "s3:Get*", "s3:PutObject", "*", "s3:ListBuc\u212aet") do
+    for action <- Seq("s3:*", "s3:Get*", "s3:PutObject", "s3:PutObjectTagging", "s3:DeleteObjectTagging", "*",
+        "s3:ListBuc\u212aet") do
       notImplemented(policy(action = s"\"$action\""), action)
     notImplemented(policy(action = s"""[$Get,"s3:DeleteObject"]"""), "s3:DeleteObject")
 
@@ -287,5 +311,6 @@ class PolicyDocumentSuite extends AnyFunSuite:
   test("no rules are empty, and any one is not"):
     assert(PublicRules.None.isEmpty)
     for some <- Seq(ReadAll, PublicRules(listAll = true), PublicRules(listPrefixes = Vector(KeyPattern("", false))),
-        PublicRules(location = true)) do
+        PublicRules(location = true), PublicRules(readTags = ReadAll.read),
+        PublicRules(readAttributes = ReadAll.read)) do
       assert(!some.isEmpty, some)

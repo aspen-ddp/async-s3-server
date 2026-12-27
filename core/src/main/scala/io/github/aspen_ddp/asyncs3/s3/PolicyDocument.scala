@@ -24,9 +24,13 @@ private[s3] object PolicyDocument:
 
   // The actions served, in lowercase: AWS takes an action in any case.
   private val GetObject = "s3:getobject"
+  private val GetObjectTagging = "s3:getobjecttagging"
+  private val GetObjectAttributes = "s3:getobjectattributes"
   private val ListBucket = "s3:listbucket"
   private val GetBucketLocation = "s3:getbucketlocation"
-  private val Served = Set(GetObject, ListBucket, GetBucketLocation)
+  /** Those that apply to keys. The others apply to the bucket. */
+  private val OnKeys = Set(GetObject, GetObjectTagging, GetObjectAttributes)
+  private val Served = OnKeys ++ Set(ListBucket, GetBucketLocation)
 
   private val ArnPrefix = "arn:aws:s3:::"
 
@@ -75,7 +79,9 @@ private[s3] object PolicyDocument:
         rules.flatMap(_.read).distinct,
         rules.exists(_.listAll),
         rules.flatMap(_.listPrefixes).distinct,
-        rules.exists(_.location)))
+        rules.exists(_.location),
+        rules.flatMap(_.readTags).distinct,
+        rules.flatMap(_.readAttributes).distinct))
 
   private def parseStatement(json: Json, bucket: String): Either[S3Error, Statement] =
     for
@@ -114,15 +120,18 @@ private[s3] object PolicyDocument:
         prefixes.left.toOption
       ).flatten.headOption
       val patterns = resources.collect { case (_, Resource.Keys(Some(pattern))) => pattern }
+      def onKeys(action: String) = if lowered.contains(action) then patterns else Vector.empty
       val onBucket = resources.exists(_._2 == Resource.TheBucket)
       val list = onBucket && lowered.contains(ListBucket)
       val conditional = prefixes.toOption.flatten
       Statement(
         PublicRules(
-          read = if lowered.contains(GetObject) then patterns else Vector.empty,
+          read = onKeys(GetObject),
           listAll = list && conditional.isEmpty,
           listPrefixes = conditional.filter(_ => list).getOrElse(Vector.empty),
-          location = onBucket && lowered.contains(GetBucketLocation)),
+          location = onBucket && lowered.contains(GetBucketLocation),
+          readTags = onKeys(GetObjectTagging),
+          readAttributes = onKeys(GetObjectAttributes)),
         unserved)
 
   /** `Right` for a principal of good shape, holding what of it is not served if it is not everyone. */
@@ -176,7 +185,7 @@ private[s3] object PolicyDocument:
   /** An action that is served needs a resource it applies to. Others are refused anyway. */
   private def checkApplies(action: String, resources: Vector[Resource]): Either[S3Error, Unit] =
     val applies: Resource => Boolean = lowercase(action) match
-      case GetObject => _ != Resource.TheBucket
+      case onKeys if OnKeys(onKeys) => _ != Resource.TheBucket
       case ListBucket | GetBucketLocation => r => r == Resource.TheBucket || r == Resource.Unknown
       case _ => _ => true
     check(resources.exists(applies), s"The action $action applies to no resource of its statement")

@@ -96,6 +96,67 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
       assert(read(who, AccountId.hashOf("else").toString).authorize(On) == Denied, who)
       assert(read(who, Creds.account.toString).authorize(On) == Passed, who)
 
+  private val AllKeys = Vector(KeyPattern("", prefix = true))
+  private val Attributes = Set(S3Action.GetObject, S3Action.GetObjectAttributes)
+  private val Tags = Set(S3Action.GetObjectTagging)
+
+  private def reading(requester: Requester, reads: Set[S3Action]): JudgedRead = JudgedRead(requester, "k", Nil, reads)
+
+  test("only GetObject may be left to the object's ACL: a further right is needed at once"):
+    val public = info(CannedAcl.PublicRead)
+    val attributes = On.copy(publicRules = PublicRules(readAttributes = AllKeys))
+    for who <- Seq(Anonymous, Other.account) do
+      val lacking = reading(who, Attributes)
+      assert(lacking.authorize(On) == Denied, who)
+      assert(lacking.found(public) == Denied && !lacking.isJudged, who)
+      val having = reading(who, Attributes)
+      assert(having.authorize(attributes) == Passed && !having.isJudged, who)
+      assert(having.found(info(CannedAcl.Private)) == Denied && !having.isJudged, who)
+      assert(having.found(public) == Passed && having.isJudged, who)
+      // GetObject alone is not enough either
+      assert(reading(who, Attributes).authorize(On.copy(publicRules = PublicRules(read = AllKeys))) == Denied, who)
+      // With ACLs off, nothing gives GetObject
+      assert(reading(who, Attributes).authorize(Off.copy(publicRules = attributes.publicRules)) == Denied, who)
+    val owner = reading(Creds.account, Attributes)
+    assert(owner.authorize(Off) == Passed && owner.isJudged)
+
+  test("a read without GetObject needs no info judged, and no ACL gives it"):
+    val tags = PublicRules(readTags = AllKeys)
+    for access <- Seq(On, Off) do
+      val judged = reading(Anonymous, Tags)
+      assert(judged.authorize(access.copy(publicRules = tags)) == Passed && judged.isJudged, access)
+      assert(judged.found(info(CannedAcl.Private)) == Passed && judged.isJudged, access)
+      val refused = reading(Anonymous, Tags)
+      assert(refused.authorize(access) == Denied && !refused.isJudged, access)
+      assert(refused.found(info(CannedAcl.PublicRead)) == Denied && !refused.isJudged, access)
+
+  test("a read that names no right is refused"):
+    val judged = reading(Creds.account, Set.empty)
+    assert(judged.authorize(On) == Denied && !judged.isJudged && judged.found(info(CannedAcl.PublicRead)) == Denied)
+
+  test("tags may be seen by who has the right to them on the access last passed, once the read is judged"):
+    val tags = PublicRules(read = AllKeys, readTags = AllKeys)
+    val judged = read(Anonymous)
+    assert(!judged.maySeeTags)
+    judged.authorize(On.copy(publicRules = tags))
+    assert(judged.maySeeTags)
+    judged.authorize(On.copy(publicRules = PublicRules(read = AllKeys)))
+    assert(judged.isJudged && !judged.maySeeTags)
+    judged.authorize(On.copy(publicRules = tags))
+    assert(judged.maySeeTags)
+    // Refused: the earlier pass no longer counts
+    judged.authorize(Off)
+    assert(!judged.maySeeTags)
+
+  test("an object public by its ACL does not show its tags, unless a policy gives them"):
+    val judged = read(Anonymous)
+    judged.authorize(On)
+    assert(judged.found(info(CannedAcl.PublicRead)) == Passed && !judged.maySeeTags)
+    judged.authorize(On.copy(publicRules = PublicRules(readTags = AllKeys)))
+    assert(!judged.maySeeTags, "not judged yet")
+    assert(judged.found(info(CannedAcl.Private)) == Denied && !judged.maySeeTags)
+    assert(judged.found(info(CannedAcl.PublicRead)) == Passed && judged.maySeeTags)
+
   /** What `read` answers for a backend that says the key is missing. */
   private def hidden(read: JudgedRead): S3Error =
     import scala.concurrent.ExecutionContext.Implicits.global
@@ -119,3 +180,16 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
     val owner = read(Creds.account)
     owner.authorize(On)
     assert(hidden(owner).isInstanceOf[S3Error.NoSuchKey])
+
+  test("a missing key is hidden from a reader of tags or attributes too, unless they may list it"):
+    val rules = PublicRules(read = AllKeys, readTags = AllKeys, readAttributes = AllKeys)
+    for reads <- Seq(Tags, Attributes) do
+      def answer(rules: PublicRules): S3Error =
+        val judged = reading(Anonymous, reads)
+        assert(judged.authorize(Off.copy(publicRules = rules)) == Passed)
+        hidden(judged)
+      assert(answer(rules).isInstanceOf[S3Error.AccessDenied], reads)
+      assert(answer(rules.copy(listPrefixes = Vector(KeyPattern("other", prefix = true))))
+        .isInstanceOf[S3Error.AccessDenied], reads)
+      assert(answer(rules.copy(listPrefixes = Vector(KeyPattern("k", prefix = false))))
+        .isInstanceOf[S3Error.NoSuchKey], reads)

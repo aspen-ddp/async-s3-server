@@ -5,14 +5,19 @@ final case class KeyPattern(text: String, prefix: Boolean):
   def matches(s: String): Boolean = if prefix then s.startsWith(text) else s == text
 
 /** What a bucket's policy gives everyone: reading the objects whose keys match `read`; with `listAll` listing whatever
-  * the prefix, else listing those prefixes that match `listPrefixes`; with `location`, the bucket's location.
+  * the prefix, else listing those prefixes that match `listPrefixes`; with `location`, the bucket's location; and
+  * reading the tags of the objects whose keys match `readTags`, and the attributes of those that match
+  * `readAttributes`, neither of which `read` gives.
   */
 final case class PublicRules(
   read: Vector[KeyPattern] = Vector.empty,
   listAll: Boolean = false,
   listPrefixes: Vector[KeyPattern] = Vector.empty,
-  location: Boolean = false):
-  def isEmpty: Boolean = read.isEmpty && !listAll && listPrefixes.isEmpty && !location
+  location: Boolean = false,
+  readTags: Vector[KeyPattern] = Vector.empty,
+  readAttributes: Vector[KeyPattern] = Vector.empty):
+  def isEmpty: Boolean = read.isEmpty && !listAll && listPrefixes.isEmpty && !location && readTags.isEmpty &&
+    readAttributes.isEmpty
 
 object PublicRules:
   /** Nothing: what a bucket without a policy gives. */

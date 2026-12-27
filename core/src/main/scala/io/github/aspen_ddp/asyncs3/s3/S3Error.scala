@@ -138,6 +138,8 @@ object S3Error:
 
   final case class InvalidRequest(message: String) extends S3Error("InvalidRequest", 400, message)
 
+  final case class InvalidTag(message: String) extends S3Error("InvalidTag", 400, message)
+
   final case class InvalidURI(message: String = "Couldn't parse the specified URI.")
       extends S3Error("InvalidURI", 400, message)
 

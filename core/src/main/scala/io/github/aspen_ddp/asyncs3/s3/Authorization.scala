@@ -1,13 +1,16 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, ObjectAcl,
-  ObjectOwnership, Permission, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, KeyPattern,
+  ObjectAcl, ObjectOwnership, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
   case GetObject extends S3Action("s3:GetObject")
   case GetObjectTagging extends S3Action("s3:GetObjectTagging")
+  case PutObjectTagging extends S3Action("s3:PutObjectTagging")
+  case DeleteObjectTagging extends S3Action("s3:DeleteObjectTagging")
+  case GetObjectAttributes extends S3Action("s3:GetObjectAttributes")
   case ListBucket extends S3Action("s3:ListBucket")
   case ListBucketMultipartUploads extends S3Action("s3:ListBucketMultipartUploads")
   case ListMultipartUploadParts extends S3Action("s3:ListMultipartUploadParts")
@@ -69,9 +72,10 @@ object Authorization:
   private def allowed(action: S3Action): Allowed =
     import Allowed.*
     action match
-      case S3Action.GetObject | S3Action.GetObjectTagging | S3Action.ListBucket => Granted(Read)
-      case S3Action.PutObject | S3Action.DeleteObject | S3Action.AbortMultipartUpload |
-          S3Action.ListMultipartUploadParts => Granted(Write)
+      case S3Action.GetObject | S3Action.GetObjectTagging | S3Action.GetObjectAttributes | S3Action.ListBucket =>
+        Granted(Read)
+      case S3Action.PutObject | S3Action.PutObjectTagging | S3Action.DeleteObjectTagging | S3Action.DeleteObject |
+          S3Action.AbortMultipartUpload | S3Action.ListMultipartUploadParts => Granted(Write)
       case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning =>
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
@@ -105,8 +109,11 @@ object Authorization:
   private def everyoneMay(action: S3Action, access: BucketAccess, key: Option[String],
     prefix: Option[String]): Boolean =
     val rules = access.publicRules
+    def onKey(patterns: Vector[KeyPattern]) = key.exists(k => patterns.exists(_.matches(k)))
     !access.block.exists(_.restrictPublicBuckets) && (action match
-      case S3Action.GetObject => key.exists(k => rules.read.exists(_.matches(k)))
+      case S3Action.GetObject => onKey(rules.read)
+      case S3Action.GetObjectTagging => onKey(rules.readTags)
+      case S3Action.GetObjectAttributes => onKey(rules.readAttributes)
       case S3Action.ListBucket => rules.listAll || prefix.exists(p => rules.listPrefixes.exists(_.matches(p)))
       case S3Action.GetBucketLocation => rules.location
       case _ => false)

@@ -24,6 +24,9 @@ class AuthorizationSuite extends AnyFunSuite:
   private val Table: Seq[(S3Action, String, Boolean, Boolean, Boolean)] = Seq(
     (GetObject, "s3:GetObject", true, false, true),
     (GetObjectTagging, "s3:GetObjectTagging", true, false, true),
+    (PutObjectTagging, "s3:PutObjectTagging", false, true, true),
+    (DeleteObjectTagging, "s3:DeleteObjectTagging", false, true, true),
+    (GetObjectAttributes, "s3:GetObjectAttributes", true, false, true),
     (ListBucket, "s3:ListBucket", true, false, true),
     (ListBucketMultipartUploads, "s3:ListBucketMultipartUploads", true, true, true),
     (ListMultipartUploadParts, "s3:ListMultipartUploadParts", false, true, true),
@@ -96,10 +99,12 @@ class AuthorizationSuite extends AnyFunSuite:
     location = true)
 
   /** Rules that give all they can. */
-  private val AllRules = PublicRules(read = Vector(KeyPattern("", prefix = true)), listAll = true, location = true)
+  private val AllRules =
+    val all = Vector(KeyPattern("", prefix = true))
+    PublicRules(read = all, listAll = true, location = true, readTags = all, readAttributes = all)
 
   /** What rules can give. */
-  private val Public = Set(GetObject, ListBucket, GetBucketLocation)
+  private val Public = Set(GetObject, GetObjectTagging, GetObjectAttributes, ListBucket, GetBucketLocation)
 
   test("everyone has what the rules give"):
     val access = Access.copy(publicRules = Rules)
@@ -130,10 +135,21 @@ class AuthorizationSuite extends AnyFunSuite:
         PublicRules(read = AllRules.read) -> GetObject,
         PublicRules(listAll = true) -> ListBucket,
         PublicRules(listPrefixes = AllRules.read) -> ListBucket,
-        PublicRules(location = true) -> GetBucketLocation) do
+        PublicRules(location = true) -> GetBucketLocation,
+        PublicRules(readTags = AllRules.read) -> GetObjectTagging,
+        PublicRules(readAttributes = AllRules.read) -> GetObjectAttributes) do
       val allowed = S3Action.values.filter(
         Authorization.allows(Anonymous, _, Access.copy(publicRules = rules), key = Some("k"), prefix = Some("")))
       assert(allowed.toSeq == Seq(action), rules)
+
+  test("rules of tags and of attributes give those of the keys that match"):
+    val patterns = Vector(KeyPattern("p/", prefix = true), KeyPattern("one", prefix = false))
+    for (rules, action) <- Seq(PublicRules(readTags = patterns) -> GetObjectTagging,
+        PublicRules(readAttributes = patterns) -> GetObjectAttributes) do
+      def allowed(key: Option[String]) =
+        Authorization.allows(Anonymous, action, Access.copy(publicRules = rules), key = key)
+      for key <- Seq("p/x", "p/", "one") do assert(allowed(Some(key)), (action, key))
+      for key <- Seq(Some("two"), Some("one/x"), Some("p"), None) do assert(!allowed(key), (action, key))
 
   test("listAll allows any prefix, and none"):
     val access = Access.copy(publicRules = PublicRules(listAll = true))
