@@ -42,7 +42,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
           seen.id = info.versionId
           for
             _ <- read.found(info)
-            _ <- mayTakeTags(read, tags, info)
+            _ <- mayTakeTags(read, source, tags, info)
             _ <- selectSource(headers, info)
           yield (),
         precondition, AclHeaders.toStore(acl), tags)
@@ -50,16 +50,18 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(((read, seen), copy)) =>
         copied(request, read, backend.copyObject(copy)).flatMap: made =>
-          mayTakeTags(read, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made, seen.id)))
+          mayTakeTags(read, copy.source, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made, seen.id)))
 
   /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
     * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.
     * Only for a requester found to be allowed the object itself, as the refusal tells that it has tags.
     */
-  private def mayTakeTags(read: JudgedRead, replaced: Option[ObjectTags], info: ObjectInfo): Either[S3Error, Unit] =
+  private def mayTakeTags(read: JudgedRead, source: CopySource, replaced: Option[ObjectTags], info: ObjectInfo)
+    : Either[S3Error, Unit] =
+    def needed = Authorization.ofVersion(S3Action.GetObjectTagging, source.versionId).name
     Either.cond(replaced.isDefined || info.tags.isEmpty || read.maySeeTags, (), S3Error.AccessDenied(
-      "Access Denied: the source has tags, which you may not read (s3:GetObjectTagging). To copy it without them, " +
-        "send x-amz-tagging-directive: REPLACE."))
+      s"Access Denied: the source has tags, which you may not read ($needed). To copy it without them, send " +
+        "x-amz-tagging-directive: REPLACE."))
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
@@ -106,11 +108,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     w.leaf("ETag", "\"" + part.etag + "\"")
     part.checksum.foreach(c => w.leaf("Checksum" + c.algorithm.name, c.base64))
     w.close()
-    val response = S3Handler.xmlResponse(200, w.toBytes)
-    response.copy(headers = Headers(response.headers.entries ++ sourceHeader(sourceVersion)))
-
-  private def sourceHeader(versionId: Option[String]): Seq[(String, String)] =
-    ObjectHeaders.versionHeader(versionId, "x-amz-copy-source-version-id")
+    ObjectHeaders.versioned(S3Handler.xmlResponse(200, w.toBytes), sourceVersion, SourceVersionHeader)
 
   private def result(info: ObjectInfo, sourceVersion: Option[String]): HttpResponse =
     val w = XmlWriter()
@@ -120,8 +118,9 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     MultipartOperations.checksumResult(w, info)
     w.close()
     val response = S3Handler.xmlResponse(200, w.toBytes)
-    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info) ++
-      ObjectHeaders.writtenVersionHeader(info.versionId) ++ sourceHeader(sourceVersion)))
+    val written = response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info) ++
+      ObjectHeaders.writtenVersionHeader(info.versionId)))
+    ObjectHeaders.versioned(written, sourceVersion, SourceVersionHeader)
 
 object CopyOperation:
   /** The id of the source last judged, whichever thread the backend judged it on */
@@ -129,6 +128,7 @@ object CopyOperation:
     @volatile var id: Option[String] = None
 
   private val SourceHeader = "x-amz-copy-source"
+  private val SourceVersionHeader = "x-amz-copy-source-version-id"
   private val VersionParameter = "versionId="
   /** Of the source's bucket. */
   private val ExpectedOwnerHeader = "x-amz-source-expected-bucket-owner"

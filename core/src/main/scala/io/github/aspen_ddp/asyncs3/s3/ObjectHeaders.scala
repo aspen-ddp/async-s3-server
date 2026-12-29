@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.SigV4
-import io.github.aspen_ddp.asyncs3.http.Headers
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata, VersionIds,
   WritePrecondition}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -90,6 +90,10 @@ object ObjectHeaders:
   /** `name` with the id of a version read or changed, none in a bucket whose versioning was never set */
   def versionHeader(versionId: Option[String], name: String = "x-amz-version-id"): Seq[(String, String)] =
     versionId.toSeq.map(name -> _)
+
+  /** `response` with the header of `versionHeader` */
+  def versioned(response: HttpResponse, versionId: Option[String], name: String = "x-amz-version-id"): HttpResponse =
+    response.copy(headers = Headers(response.headers.entries ++ versionHeader(versionId, name)))
 
   /** `x-amz-version-id` of a version written: none for the null one */
   def writtenVersionHeader(versionId: Option[String]): Seq[(String, String)] =

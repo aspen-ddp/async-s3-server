@@ -12,8 +12,8 @@ import org.scalatest.Assertion
 import scala.concurrent.Future
 
 /** The versions of objects: their ids, delete markers, and reads, writes and deletes by id. A backend that keeps none
-  * has `keepsVersions` false, which cancels these tests. An id is judged by no more than that it is 32 lowercase hex
-  * digits, or `null`.
+  * has `keepsVersions` false, which cancels these tests and runs, instead, those that it refuses a `versionId`. An id
+  * is judged by no more than that it is 32 lowercase hex digits, or `null`.
   */
 trait VersioningConformance extends CopyConformance:
 
@@ -25,6 +25,12 @@ trait VersioningConformance extends CopyConformance:
   private def versioned(name: String)(body: => Future[Assertion]): Unit =
     conformance(name):
       assume(keepsVersions, "The backend keeps no versions")
+      body
+
+  /** A test of a backend that keeps no versions */
+  private def unversioned(name: String)(body: => Future[Assertion]): Unit =
+    conformance(name):
+      assume(!keepsVersions, "The backend keeps versions")
       body
 
   private def version(bucket: String, state: BucketVersioning): Future[Unit] =
@@ -90,6 +96,15 @@ trait VersioningConformance extends CopyConformance:
     precondition: Option[WritePrecondition] = None): Future[ObjectInfo] =
     backend.copyObject(CopyObjectRequest(Always, Always, to._1, to._2, CopySource(from._1, from._2, id), ObjectOwner,
       precondition = precondition))
+
+  /** A multipart object of the one part `text`, completed at `key` */
+  private def completed(bucket: String, key: String, text: String,
+    precondition: Option[WritePrecondition] = None): Future[ObjectInfo] =
+    for
+      u <- upload(bucket, key)
+      sent <- part(bucket, key, u.uploadId, 1, bytes(text))
+      done <- backend.completeMultipartUpload(completing(bucket, key, u.uploadId, sent).copy(precondition = precondition))
+    yield done
 
   private def mentions(bucket: String, ids: ObjectIdentifier*): Future[Vector[Either[S3Error, DeleteResult]]] =
     backend.deleteObjects(DeleteObjectsRequest(_ => Always, bucket, ids.toVector)).map: results =>
@@ -199,6 +214,79 @@ trait VersioningConformance extends CopyConformance:
       _ <- deleteBucket(b)
     yield assert(now == "two" && back.versionId.contains(first))
 
+  versioned("a Complete when Enabled keeps the version it replaces"):
+    for
+      b <- enabledBucket()
+      first <- putId(b, "k", "one")
+      done <- completed(b, "k", "two")
+      old <- text(b, "k", Some(first))
+      current <- head(b, "k")
+      read <- text(b, "k")
+    yield
+      assert(done.versionId.exists(id => isId(id) && id != VersionIds.Null && id != first))
+      assert(current.versionId == done.versionId && old == "one" && read == "two")
+
+  versioned("a Complete when Suspended keeps a version with an id, and replaces the null version"):
+    for
+      b <- enabledBucket()
+      first <- putId(b, "k", "one")
+      _ <- version(b, BucketVersioning.Suspended)
+      overId <- completed(b, "k", "two")
+      kept <- text(b, "k", Some(first))
+      overNull <- completed(b, "k", "three")
+      replaced <- text(b, "k", Some(VersionIds.Null))
+      _ <- remove(b, "k", VersionIds.Null)
+      back <- head(b, "k")
+      _ <- gone(b, "k", VersionIds.Null)
+    yield
+      assert(Seq(overId, overNull).forall(_.versionId.contains(VersionIds.Null)))
+      assert(kept == "one" && replaced == "three" && back.versionId.contains(first))
+
+  versioned("a copy when Suspended keeps a version with an id, and replaces the null version"):
+    for
+      b <- enabledBucket()
+      first <- putId(b, "k", "one")
+      _ <- version(b, BucketVersioning.Suspended)
+      _ <- put(b, "source", "two")
+      _ <- put(b, "other", "three")
+      overId <- copy((b, "source"), None, (b, "k"))
+      kept <- text(b, "k", Some(first))
+      overNull <- copy((b, "other"), None, (b, "k"))
+      replaced <- text(b, "k", Some(VersionIds.Null))
+      _ <- remove(b, "k", VersionIds.Null)
+      back <- head(b, "k")
+      _ <- gone(b, "k", VersionIds.Null)
+    yield
+      assert(Seq(overId, overNull).forall(_.versionId.contains(VersionIds.Null)))
+      assert(kept == "one" && replaced == "three" && back.versionId.contains(first))
+
+  versioned("a DELETE when Suspended over a version with an id removes the archived null version"):
+    for
+      b <- newBucket()
+      _ <- put(b, "k", "old")
+      _ <- version(b, BucketVersioning.Enabled)
+      first <- putId(b, "k", "one")
+      _ <- version(b, BucketVersioning.Suspended)
+      deleted <- delete(b, "k")
+      named <- marker(b, "k")
+      _ <- failure[S3Error.DeleteMarkerRead](head(b, "k", Some(VersionIds.Null)))
+      kept <- text(b, "k", Some(first))
+      _ <- remove(b, "k", VersionIds.Null)
+      back <- head(b, "k")
+      _ <- gone(b, "k", VersionIds.Null)
+    yield
+      assert(deleted == DeleteResult(Some(VersionIds.Null), true) && named.contains(VersionIds.Null))
+      assert(kept == "one" && back.versionId.contains(first))
+
+  versioned("a delete marker read by its id has one time, not before that of the PUT it followed"):
+    for
+      b <- enabledBucket()
+      made <- put(b, "k", "one")
+      deleted <- deleteMarker(b, "k")
+      headed <- failure[S3Error.DeleteMarkerRead](head(b, "k", Some(deleted)))
+      got <- failure[S3Error.DeleteMarkerRead](get(b, "k", Some(deleted)))
+    yield assert(headed.lastModified == got.lastModified && !headed.lastModified.isBefore(made.lastModified))
+
   versioned("a DELETE of a missing key makes a marker, two make two; with a condition it makes none"):
     val condition = Some(DeleteCondition(etag = Some("*")))
     for
@@ -229,7 +317,16 @@ trait VersioningConformance extends CopyConformance:
       made <- conditional(b, "k", bytes("two"), WritePrecondition.IfNoneMatch)
       _ <- failure[S3Error.PreconditionFailed](conditional(b, "k", bytes("no"), WritePrecondition.IfNoneMatch))
       current <- text(b, "k")
-    yield assert(named.contains(deleted) && made.versionId.exists(_ != deleted) && current == "two")
+      _ <- deleteMarker(b, "k")
+      copied <- copy((b, "source"), None, (b, "k"), Some(WritePrecondition.IfNoneMatch))
+      afterCopy <- text(b, "k")
+      _ <- deleteMarker(b, "k")
+      done <- completed(b, "k", "three", Some(WritePrecondition.IfNoneMatch))
+      afterComplete <- text(b, "k")
+    yield
+      assert(named.contains(deleted) && made.versionId.exists(_ != deleted) && current == "two")
+      assert(copied.versionId.exists(isId) && afterCopy == "copied")
+      assert(done.versionId.exists(isId) && afterComplete == "three")
 
   versioned("a DeleteCondition on a named version is judged on that version, and a missing version is success"):
     for
@@ -413,6 +510,44 @@ trait VersioningConformance extends CopyConformance:
           assert(markers == Vector(made1, made2))
         case other => fail(s"unexpected results: $other")
 
+  versioned("deleteObjects judges a condition on the version it names"):
+    for
+      b <- enabledBucket()
+      old <- put(b, "k", "one")
+      newer <- put(b, "k", "three")
+      unmet <- mentions(b,
+        ObjectIdentifier("k", old.versionId, Some(DeleteCondition(etag = Some(newer.etag)))))
+      _ <- head(b, "k", old.versionId)
+      met <- mentions(b,
+        ObjectIdentifier("k", old.versionId, Some(DeleteCondition(etag = Some(old.etag), size = Some(3)))))
+      _ <- failure[S3Error.NoSuchVersion](head(b, "k", old.versionId))
+      current <- head(b, "k")
+    yield
+      unmet match
+        case Vector(Left(_: S3Error.PreconditionFailed)) => ()
+        case other => fail(s"unexpected results: $other")
+      assert(met == Vector(Right(DeleteResult(old.versionId))) && current.versionId == newer.versionId)
+
+  versioned("deleteObjects of plain keys and ids when Suspended"):
+    for
+      b <- newBucket()
+      _ <- put(b, "a", "old")
+      _ <- version(b, BucketVersioning.Enabled)
+      a <- putId(b, "a", "one")
+      c1 <- putId(b, "c", "one")
+      c2 <- putId(b, "c", "two")
+      _ <- version(b, BucketVersioning.Suspended)
+      results <- mentions(b, ObjectIdentifier("a"), ObjectIdentifier("c", Some(c1)), ObjectIdentifier("d"))
+      markers <- oneAfterAnother(Seq("a", "d"))(marker(b, _))
+      _ <- failure[S3Error.DeleteMarkerRead](head(b, "a", Some(VersionIds.Null)))
+      kept <- text(b, "a", Some(a))
+      _ <- gone(b, "c", c1)
+      current <- head(b, "c")
+    yield
+      val made = Right(DeleteResult(Some(VersionIds.Null), true))
+      assert(results == Vector(made, Right(DeleteResult(Some(c1))), made))
+      assert(markers.forall(_.contains(VersionIds.Null)) && kept == "one" && current.versionId.contains(c2))
+
   versioned("a bucket with only a marker, or only old versions under one, is not empty"):
     for
       b <- enabledBucket()
@@ -455,3 +590,22 @@ trait VersioningConformance extends CopyConformance:
     yield
       assert(ids.distinct.size == 5 && read == texts.toVector)
       assert(current.versionId.exists(ids.contains))
+
+  unversioned("a versionId is NotImplemented, and leaves the object"):
+    for
+      b <- newBucket()
+      _ <- put(b, "k", "one")
+      _ <- oneAfterAnother(Seq("v", VersionIds.Null).map(Some(_)))(id =>
+        oneAfterAnother(Seq[() => Future[?]](() => get(b, "k", id), () => head(b, "k", id), () => delete(b, "k", id)))(
+          f => failure[S3Error.NotImplemented](f())))
+      current <- text(b, "k")
+    yield assert(current == "one")
+
+  unversioned("deleteObjects with a versionId is NotImplemented and deletes nothing"):
+    for
+      b <- newBucket()
+      _ <- put(b, "a", "one")
+      _ <- oneAfterAnother(Seq("v1", VersionIds.Null))(id => failure[S3Error.NotImplemented](
+        mentions(b, ObjectIdentifier("a"), ObjectIdentifier("a", Some(id)))))
+      current <- text(b, "a")
+    yield assert(current == "one")

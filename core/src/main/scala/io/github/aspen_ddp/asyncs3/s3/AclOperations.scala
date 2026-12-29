@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
-import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
+import io.github.aspen_ddp.asyncs3.http.HttpResponse
 import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, HeadBucketRequest, HeadObjectRequest, ObjectAcl,
   PutBucketAclRequest, PutObjectAclRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
@@ -30,7 +30,7 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
     ObjectOperations.unnamed(request)(backend.headObject(head)).map: info =>
       val access = seen.last
       val response = describe(Authorization.shownOwner(access, info.owner, info.acl), access, info.acl.canned)
-      versioned(response, info.versionId)
+      ObjectHeaders.versioned(response, info.versionId)
 
   /** The headers are checked first. Then the bucket is, with the requester's right and with what a header asks for;
     * then the body is read. The backend judges both again as it takes the ACL.
@@ -69,10 +69,7 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
           taking = Authorization.alsoTaking(rights, Some(AskedAcl.Served(ObjectAcl(acl))), onObject = true)
           change = PutObjectAclRequest(taking, bucket, key, acl, versionId)
           changed <- ObjectOperations.unnamed(request)(backend.putObjectAcl(change))
-        yield versioned(HttpResponse(200), changed)
-
-  private def versioned(response: HttpResponse, versionId: Option[String]): HttpResponse =
-    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.versionHeader(versionId)))
+        yield ObjectHeaders.versioned(HttpResponse(200), changed)
 
   /** The ACL that a PUT asks for: by `header`, already judged on `access`, or else by its body, which is judged here,
     * for a resource whose owner shown is `owner`. The body is read either way, as there may be only one of them.

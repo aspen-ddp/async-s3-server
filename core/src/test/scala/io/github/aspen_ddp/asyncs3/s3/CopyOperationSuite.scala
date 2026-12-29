@@ -455,3 +455,12 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
         ("?versionId=", 400, "InvalidArgument"), ("?versionId=x", 400, "InvalidArgument")) do
       val answer = copying(world, s"/bucket/k$query")
       assert(answer._1.status == status && code(answer._2).contains(error) && marked(answer) == (None, None), query)
+
+  test("a refusal for a source's tags names the right that the source needs"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one", Seq("x-amz-tagging" -> "a=1", "x-amz-acl" -> "public-read")).get
+    Await.result(world.backend.createBucket(CreateBucketRequest("target", Other.account)), 5.seconds)
+    for (query, needed) <- Seq((s"?versionId=$first", "s3:GetObjectVersionTagging"), ("", "s3:GetObjectTagging")) do
+      val (r, body) = world.request("PUT", "/target/c", headers = Seq("x-amz-copy-source" -> s"/bucket/k$query"),
+        who = Some(Other))
+      assert(r.status == 403 && TestXml.child(TestXml.parse(body), "Message").exists(_.contains(s"($needed)")), query)

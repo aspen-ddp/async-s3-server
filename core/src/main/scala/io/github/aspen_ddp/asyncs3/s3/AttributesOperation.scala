@@ -88,7 +88,7 @@ object AttributesOperation:
     w.close()
     val response = S3Handler.xmlResponse(200, w.toBytes)
     val headers = response.headers.set("Last-Modified", S3Error.HttpDate.format(info.lastModified))
-    response.copy(headers = Headers(headers.entries ++ ObjectHeaders.versionHeader(info.versionId)))
+    ObjectHeaders.versioned(response.copy(headers = headers), info.versionId)
 
   /** `count` is of all the object's parts, whatever the page. */
   private def objectParts(w: XmlWriter, count: Int, page: Page): Unit =
