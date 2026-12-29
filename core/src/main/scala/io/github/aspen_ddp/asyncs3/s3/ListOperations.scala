@@ -1,9 +1,9 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.auth.{AccountId, SigV4}
 import io.github.aspen_ddp.asyncs3.http.HttpResponse
-import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, ChecksumType, ListObjectsRequest, ListObjectsResult,
-  ObjectInfo, StorageBackend}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, ChecksumType, ListedVersion, ListObjectVersionsRequest,
+  ListObjectsRequest, ListObjectsResult, ObjectAcl, ObjectInfo, StorageBackend, VersionIds}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -12,8 +12,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.{Base64, Locale}
 import scala.concurrent.{ExecutionContext, Future}
 
-/** ListObjects (V1) and ListObjectsV2. Marker, start-after and continuation tokens all map onto the backend's
-  * `after`; a continuation token is the URL-safe Base64 of the last key or common prefix returned.
+/** ListObjects (V1), ListObjectsV2 and ListObjectVersions. Marker, start-after and continuation tokens all map onto
+  * the backend's `after`; a continuation token is the URL-safe Base64 of the last key or common prefix returned.
   */
 final class ListOperations(backend: StorageBackend)(using ExecutionContext):
   import ListOperations.*
@@ -104,6 +104,41 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
           w.close()
           S3Handler.xmlResponse(200, w.toBytes)
 
+  def listObjectVersions(request: S3Request, context: RequestContext): Future[HttpResponse] =
+    val q = request.query
+    val keyMarker = q.get("key-marker").filter(_.nonEmpty)
+    val versionIdMarker = q.get("version-id-marker").filter(_.nonEmpty)
+    val parsed = common(q).flatMap: c =>
+      versionIdMarker.filter(_ => keyMarker.isEmpty) match
+        case Some(id) => Left(S3Error.InvalidArgument("A version-id marker cannot be specified without a key marker.",
+          Some("version-id-marker" -> id)))
+        case None => Right(c)
+    parsed match
+      case Left(error) => Future.failed(error)
+      case Right(c) =>
+        val bucket = bucketName(request)
+        val seen = SeenAccess(Authorization.authorize(context.requester, S3Action.ListBucketVersions, bucket, None,
+          Authorization.expectedOwners(request), q.get("prefix")))
+        val list = ListObjectVersionsRequest(seen.authorize, bucket, c.prefix, c.delimiter, keyMarker,
+          versionIdMarker, c.maxKeys)
+        backend.listObjectVersions(list).map: r =>
+          val access = seen.last
+          val w = Writer(c.urlEncoded)
+          w.open("ListVersionsResult", "xmlns" -> XmlWriter.S3Namespace)
+          w.leaf("Name", bucket)
+          w.encoded("Prefix", c.prefix)
+          w.encoded("KeyMarker", keyMarker.getOrElse(""))
+          w.leaf("VersionIdMarker", versionIdMarker.getOrElse(""))
+          r.nextAfterKey.foreach(w.encoded("NextKeyMarker", _))
+          r.nextAfterVersionId.foreach(w.leaf("NextVersionIdMarker", _))
+          w.leaf("MaxKeys", c.maxKeys.toString)
+          header(w, c)
+          w.leaf("IsTruncated", r.truncated.toString)
+          r.versions.foreach(version(w, _, access))
+          commonPrefixes(w, r.commonPrefixes)
+          w.close()
+          S3Handler.xmlResponse(200, w.toBytes)
+
   private def header(w: Writer, c: Common): Unit =
     c.delimiter.foreach(w.encoded("Delimiter", _))
     if c.urlEncoded then w.leaf("EncodingType", "url")
@@ -111,7 +146,10 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
   /** The page's objects, with their owners as `ownersBy` has them shown, if set, and its common prefixes. */
   private def entries(w: Writer, r: ListObjectsResult, ownersBy: Option[BucketAccess]): Unit =
     for o <- r.objects do contents(w, o, ownersBy)
-    for p <- r.commonPrefixes do
+    commonPrefixes(w, r.commonPrefixes)
+
+  private def commonPrefixes(w: Writer, prefixes: Vector[String]): Unit =
+    for p <- prefixes do
       w.open("CommonPrefixes")
       w.encoded("Prefix", p)
       w.close()
@@ -119,19 +157,42 @@ final class ListOperations(backend: StorageBackend)(using ExecutionContext):
   private def contents(w: Writer, o: ObjectInfo, ownersBy: Option[BucketAccess]): Unit =
     w.open("Contents")
     w.encoded("Key", o.key)
+    properties(w, o, ownersBy)
+    w.close()
+
+  /** A `Version` or `DeleteMarker` element, its owner as `access` has it shown */
+  private def version(w: Writer, listed: ListedVersion, access: BucketAccess): Unit =
+    def head(element: String, key: String, id: String, isLatest: Boolean): Unit =
+      w.open(element)
+      w.encoded("Key", key)
+      w.leaf("VersionId", id)
+      w.leaf("IsLatest", isLatest.toString)
+    listed match
+      case ListedVersion.Object(info, isLatest) =>
+        head("Version", info.key, info.versionId.getOrElse(VersionIds.Null), isLatest)
+        properties(w, info, Some(access))
+      case ListedVersion.Marker(key, id, lastModified, writer, isLatest) =>
+        head("DeleteMarker", key, id, isLatest)
+        w.leaf("LastModified", BucketOperations.IsoDate.format(lastModified))
+        owner(w, Authorization.shownOwner(access, writer, ObjectAcl()))
+    w.close()
+
+  /** What `Contents` and `Version` say of an object */
+  private def properties(w: Writer, o: ObjectInfo, ownersBy: Option[BucketAccess]): Unit =
     w.leaf("LastModified", BucketOperations.IsoDate.format(o.lastModified))
     w.leaf("ETag", "\"" + o.etag + "\"")
     w.leaf("Size", o.size.toString)
     w.leaf("StorageClass", "STANDARD")
-    for access <- ownersBy do
-      val id = Authorization.shownOwner(access, o.owner, o.acl).toString
-      w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
+    for access <- ownersBy do owner(w, Authorization.shownOwner(access, o.owner, o.acl))
     for c <- o.checksum do
       w.leaf("ChecksumAlgorithm", c.algorithm.name)
       w.leaf("ChecksumType", c.checksumType match
         case ChecksumType.FullObject => "FULL_OBJECT"
         case ChecksumType.Composite => "COMPOSITE")
-    w.close()
+
+  private def owner(w: Writer, account: AccountId): Unit =
+    val id = account.toString
+    w.open("Owner").leaf("ID", id).leaf("DisplayName", id).close()
 
 object ListOperations:
   /** The most items one listing page returns; larger `max-keys` values are clamped to it. */

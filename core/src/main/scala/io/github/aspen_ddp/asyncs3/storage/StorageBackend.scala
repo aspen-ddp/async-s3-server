@@ -672,6 +672,11 @@ trait StorageBackend:
     */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]
+  /** See `ListObjectVersionsRequest`. A bucket whose versioning was never set lists its objects, each the latest, with
+    * the id `null`. The default refuses it, so backends need not implement it.
+    */
+  def listObjectVersions(request: ListObjectVersionsRequest): Future[ListObjectVersionsResult] =
+    Future.failed(S3Error.NotImplemented("ListObjectVersions is not implemented"))
 
   def createMultipartUpload(request: CreateUploadRequest): Future[UploadInfo]
   def uploadPart(request: UploadPartRequest): Future[PartInfo]

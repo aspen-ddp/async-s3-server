@@ -329,6 +329,133 @@ trait VersioningConformance extends CopyConformance:
       assert(copied.versionId.exists(isId) && afterCopy == "copied")
       assert(done.versionId.exists(isId) && afterComplete == "three")
 
+  private def versionsPage(bucket: String, maxKeys: Int = 1000, prefix: String = "", delimiter: Option[String] = None,
+    afterKey: Option[String] = None, afterVersionId: Option[String] = None): Future[ListObjectVersionsResult] =
+    backend.listObjectVersions(
+      ListObjectVersionsRequest(Always, bucket, prefix, delimiter, afterKey, afterVersionId, maxKeys))
+
+  /** Every page of `maxKeys` of the versions, following each page's markers */
+  private def versionPages(bucket: String, maxKeys: Int, delimiter: Option[String] = None)
+    : Future[Vector[ListObjectVersionsResult]] =
+    def from(key: Option[String], id: Option[String], done: Vector[ListObjectVersionsResult])
+      : Future[Vector[ListObjectVersionsResult]] =
+      assert(done.size < 100, "the listing does not end")
+      versionsPage(bucket, maxKeys, delimiter = delimiter, afterKey = key, afterVersionId = id).flatMap: page =>
+        val size = page.versions.size + page.commonPrefixes.size
+        assert(size <= maxKeys)
+        if !page.truncated then
+          assert(page.nextAfterKey.isEmpty && page.nextAfterVersionId.isEmpty)
+          Future.successful(done :+ page)
+        else
+          assert(size > 0 && page.nextAfterKey.isDefined)
+          from(page.nextAfterKey, page.nextAfterVersionId, done :+ page)
+    from(None, None, Vector.empty)
+
+  /** The key, id, whether it is the latest, and whether it is a marker */
+  private def brief(listed: ListedVersion): (String, String, Boolean, Boolean) = listed match
+    case ListedVersion.Object(info, latest) =>
+      (info.key, info.versionId.getOrElse(fail("a listed version has no id")), latest, false)
+    case ListedVersion.Marker(key, id, _, _, latest) => (key, id, latest, true)
+
+  versioned("versions are listed by key and then newest first, and pages of any size give each once"):
+    for
+      b <- enabledBucket()
+      made <- oneAfterAnother(Seq("c", "a", "b")): k =>
+        for
+          one <- put(b, k, "one")
+          marked <- deleteMarker(b, k)
+          two <- put(b, k, "three")
+        yield k -> ((one, marked, two))
+      whole <- versionsPage(b)
+      paged <- oneAfterAnother(Seq(1, 2, 4))(versionPages(b, _))
+    yield
+      val expected = made.sortBy(_._1).flatMap: (k, of) =>
+        val (one, marked, two) = of
+        Vector((k, two.versionId.get, true, false), (k, marked, false, true), (k, one.versionId.get, false, false))
+      assert(whole.versions.map(brief) == expected && !whole.truncated && whole.commonPrefixes.isEmpty)
+      for pages <- paged do assert(pages.flatMap(_.versions) == whole.versions)
+      assert(paged.map(_.size) == Vector(9, 5, 3))
+      val objects = whole.versions.collect { case ListedVersion.Object(info, _) => info }
+      assert(objects.map(_.size) == Vector(5L, 3L, 5L, 3L, 5L, 3L))
+      assert(objects.head.etag == made.sortBy(_._1).head._2._3.etag)
+      assert(whole.versions.collect { case m: ListedVersion.Marker => m.lastModified }.size == 3)
+
+  versioned("a page ending on a null version or marker goes on after it, and after all of them if it is gone"):
+    for
+      b <- newBucket()
+      _ <- put(b, "k", "old")
+      _ <- version(b, BucketVersioning.Enabled)
+      first <- putId(b, "k", "one")
+      _ <- version(b, BucketVersioning.Suspended)
+      _ <- delete(b, "k")
+      _ <- version(b, BucketVersioning.Enabled)
+      last <- putId(b, "k", "two")
+      _ <- put(b, "l", "other")
+      page <- versionsPage(b, maxKeys = 2)
+      next <- versionsPage(b, afterKey = page.nextAfterKey, afterVersionId = page.nextAfterVersionId)
+      _ <- remove(b, "k", VersionIds.Null)
+      again <- versionsPage(b, afterKey = Some("k"), afterVersionId = Some(VersionIds.Null))
+    yield
+      assert(page.versions.map(brief) == Vector(("k", last, true, false), ("k", VersionIds.Null, false, true)))
+      assert(page.nextAfterKey.contains("k") && page.nextAfterVersionId.contains(VersionIds.Null))
+      assert(next.versions.map(brief).take(1) == Vector(("k", first, false, false)))
+      assert(next.versions.map(brief(_)._1) == Vector("k", "l"))
+      assert(again.versions.map(brief(_)._1) == Vector("k", "k", "l") && brief(again.versions.head)._2 == last)
+
+  versioned("a version-id-marker whose version is gone goes on at the next older one"):
+    for
+      b <- enabledBucket()
+      ids <- oneAfterAnother(Seq("one", "two", "three"))(putId(b, "k", _))
+      marked <- deleteMarker(b, "k")
+      _ <- put(b, "l", "other")
+      _ <- remove(b, "k", ids(2))
+      afterObject <- versionsPage(b, afterKey = Some("k"), afterVersionId = Some(ids(2)))
+      _ <- remove(b, "k", marked)
+      afterMarker <- versionsPage(b, afterKey = Some("k"), afterVersionId = Some(marked))
+    yield
+      assert(afterObject.versions.map(brief(_)._2).take(2) == Vector(ids(1), ids(0)))
+      assert(afterObject.versions.map(brief(_)._1) == Vector("k", "k", "l"))
+      assert(afterObject.versions.map(brief(_)._3) == Vector(false, false, true))
+      // The version under the marker is the latest once the marker is gone
+      assert(afterMarker.versions.map(brief(_)._2) == afterObject.versions.map(brief(_)._2))
+      assert(afterMarker.versions.map(brief(_)._3) == Vector(true, false, true))
+
+  versioned("a listing of versions groups and skips by prefix and delimiter, a group of many versions once"):
+    for
+      b <- enabledBucket()
+      _ <- oneAfterAnother(Seq("a", "d/1", "d/1", "d/2", "e", "e", "f/1"))(put(b, _, "one"))
+      _ <- deleteMarker(b, "f/1")
+      whole <- versionsPage(b, delimiter = Some("/"))
+      paged <- versionPages(b, 1, delimiter = Some("/"))
+      under <- versionsPage(b, prefix = "d/")
+      skipped <- versionsPage(b, delimiter = Some("/"), afterKey = Some("d/"))
+    yield
+      assert(whole.versions.map(brief(_)._1) == Vector("a", "e", "e") && whole.commonPrefixes == Vector("d/", "f/"))
+      assert(paged.flatMap(_.versions) == whole.versions)
+      assert(paged.flatMap(_.commonPrefixes) == whole.commonPrefixes)
+      assert(paged.size == 5 && paged(1).nextAfterKey.contains("d/") && paged(1).nextAfterVersionId.isEmpty)
+      assert(under.versions.map(brief(_)._1) == Vector("d/1", "d/1", "d/2") && under.commonPrefixes.isEmpty)
+      assert(skipped.versions.map(brief(_)._1) == Vector("e", "e") && skipped.commonPrefixes == Vector("f/"))
+
+  versioned("a bucket whose versioning was never set lists its objects as null versions, each the latest"):
+    for
+      b <- newBucket()
+      _ <- put(b, "b", "old")
+      _ <- put(b, "b", "new")
+      _ <- put(b, "a", "one")
+      listed <- versionsPage(b)
+    yield
+      assert(listed.versions.map(brief) == Vector("a", "b").map((_, VersionIds.Null, true, false)))
+      assert(!listed.truncated)
+
+  versioned("a listing of versions takes no version-id-marker that is no id"):
+    for
+      b <- newBucket()
+      _ <- oneAfterAnother(NotIds)(id => failure[S3Error.InvalidArgument](
+        versionsPage(b, afterKey = Some("k"), afterVersionId = Some(id))))
+      none <- versionsPage(b, maxKeys = 0)
+    yield assert(none.versions.isEmpty && !none.truncated && none.nextAfterKey.isEmpty)
+
   versioned("a DeleteCondition on a named version is judged on that version, and a missing version is success"):
     for
       b <- enabledBucket()

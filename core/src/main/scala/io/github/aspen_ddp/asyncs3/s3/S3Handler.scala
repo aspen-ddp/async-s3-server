@@ -156,6 +156,7 @@ class S3Handler(
       case Operation.PutBucketVersioning => versionings.putBucketVersioning(request, context)
       case Operation.ListObjects => lists.listObjects(request, context)
       case Operation.ListObjectsV2 => lists.listObjectsV2(request, context)
+      case Operation.ListObjectVersions => lists.listObjectVersions(request, context)
       case Operation.PutObject => objects.putObject(request, context)
       case Operation.CopyObject => copies.copyObject(request, context)
       case Operation.GetObject => objects.getObject(request, context)

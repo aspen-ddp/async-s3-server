@@ -363,6 +363,32 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
     ListObjectsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter)
 
+  override def listObjectVersions(request: ListObjectVersionsRequest): Future[ListObjectVersionsResult] = locked:
+    val ListObjectVersionsRequest(authorize, name, prefix, delimiter, afterKey, afterVersionId, maxKeys) = request
+    val b = authorized(name, authorize)
+    afterVersionId.flatMap(invalidId).foreach(e => throw e)
+    // Past (afterKey, afterVersionId) when both are given; else past every version of afterKey (Listing's `after`).
+    val within = afterKey.zip(afterVersionId)
+    val entries = b.versions.iteratorFrom(Listing.start(prefix, afterKey)).flatMap: (key, versions) =>
+      val following = within match
+        case Some((`key`, id)) => b.versions.olderThan(versions, id)
+        case _ => versions
+      following.map(v => key -> listed(b, key, v, isLatest = v.id == versions.head.id))
+    val after = if within.isDefined then None else afterKey
+    val page = Listing.page(entries, prefix, delimiter, after, maxKeys)
+    val lastId = if !page.truncated then None
+      else
+        page.items.lastOption.collect:
+          case Listed.Entry(_, ListedVersion.Object(info, _)) => info.versionId.get
+          case Listed.Entry(_, marker: ListedVersion.Marker) => marker.versionId
+    ListObjectVersionsResult(page.entries, page.commonPrefixes, page.truncated, page.nextAfter, lastId)
+
+  private def listed(b: BucketState, key: String, version: b.versions.Version, isLatest: Boolean): ListedVersion =
+    version.content match
+      case Some(o) => ListedVersion.Object(o.info.copy(versionId = Some(version.id)), isLatest)
+      case None =>
+        ListedVersion.Marker(key, version.id, Instant.ofEpochMilli(version.millis), version.owner, isLatest)
+
   private def now(): Instant = clock.instant().truncatedTo(ChronoUnit.MILLIS)
 
   /** The upload `uploadId` of `key`, or `NoSuchUpload` (also when the id names an upload of another key). */

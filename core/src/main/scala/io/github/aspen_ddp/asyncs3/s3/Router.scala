@@ -35,7 +35,8 @@ enum Resource:
 
 /** The operations served, named as S3's API actions. */
 enum Operation:
-  case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects, ListObjectsV2,
+  case ListBuckets, GetBucketLocation, GetBucketVersioning, CreateBucket, DeleteBucket, HeadBucket, ListObjects,
+    ListObjectsV2, ListObjectVersions,
     ListMultipartUploads, DeleteObjects, GetObject, HeadObject, PutObject, DeleteObject, CreateMultipartUpload,
     UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts, CopyObject, UploadPartCopy, GetObjectTagging,
     PutObjectTagging, DeleteObjectTagging, GetObjectAttributes,
@@ -83,7 +84,8 @@ object Router:
     "policyStatus" -> Map("GET" -> Operation.GetBucketPolicyStatus),
     "publicAccessBlock" -> Map("GET" -> Operation.GetPublicAccessBlock, "PUT" -> Operation.PutPublicAccessBlock,
       "DELETE" -> Operation.DeletePublicAccessBlock),
-    "versioning" -> Map("GET" -> Operation.GetBucketVersioning, "PUT" -> Operation.PutBucketVersioning))
+    "versioning" -> Map("GET" -> Operation.GetBucketVersioning, "PUT" -> Operation.PutBucketVersioning),
+    "versions" -> Map("GET" -> Operation.ListObjectVersions))
 
   private val ObjectSubresources = Seq("acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore",
     "select")

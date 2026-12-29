@@ -136,6 +136,7 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),
+        Op("ListObjectVersions", true, false, "GET", s"/$bucket", "versions"),
         Op("GetObject", true, false, "GET", s"/$bucket/$k"),
         Op("GetObject of a part", true, false, "GET", s"/$bucket/$k", "partNumber=1"),
         Op("HeadObject", true, false, "HEAD", s"/$bucket/$k"),

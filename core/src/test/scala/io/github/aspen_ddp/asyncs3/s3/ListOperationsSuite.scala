@@ -2,9 +2,9 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
-import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers}
-import io.github.aspen_ddp.asyncs3.storage.{CreateBucketRequest, InMemoryBackend, KeyPattern, Permission,
-  PublicRules}
+import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketVersioning, CreateBucketRequest, InMemoryBackend,
+  KeyPattern, Permission, PublicRules, PutBucketVersioningRequest}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -245,3 +245,124 @@ class ListOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       val expected = Map("full" -> full, "plain" -> plain).withDefaultValue(Creds.account)
       assert(shown.map(_._1) == Vector("accounts", "full", "plain", "private", "public"))
       assert(shown.forall((key, owner) => owner == expected(key).toString), (ownership, query))
+
+  private val Me = Creds.account.toString
+
+  /** `bkt1` with versioning on: `a` written twice, deleted and written again, and `b` written once */
+  private def versioned(): (InMemoryBackend, S3Handler) =
+    val backend = InMemoryBackend(clock)
+    Await.result(backend.createBucket(CreateBucketRequest("bkt1", Creds.account)), 5.seconds)
+    Await.result(backend.putBucketVersioning(
+      PutBucketVersioningRequest(Authorize.Always, "bkt1", BucketVersioning.Enabled)), 5.seconds)
+    val h = new S3Handler(S3Config(), provider, backend, clock)
+    put(h, "a"); put(h, "a")
+    assert(run(h, "DELETE", "/bkt1/a")._1.status == 204)
+    put(h, "a"); put(h, "b")
+    (backend, h)
+
+  private def versionsOf(h: S3Handler, query: String = "", bucket: String = "bkt1"): Element =
+    val (status, doc) = list(h, if query.isEmpty then "versions" else s"versions&$query", bucket)
+    assert(status == 200)
+    assert(doc.getLocalName == "ListVersionsResult" && doc.getNamespaceURI == XmlWriter.S3Namespace)
+    doc
+
+  /** The `Version` and `DeleteMarker` elements, in the document's order */
+  private def listed(doc: Element): Vector[Element] =
+    val nodes = doc.getChildNodes
+    (0 until nodes.getLength).map(nodes.item).collect {
+      case c: Element if c.getLocalName == "Version" || c.getLocalName == "DeleteMarker" => c
+    }.toVector
+
+  private def child(e: Element, name: String): String = TestXml.child(e, name).getOrElse(fail(s"no $name"))
+
+  test("ListObjectVersions answers versions and delete markers in one order, by key and then newest first"):
+    val (_, h) = versioned()
+    val doc = versionsOf(h)
+    assert(field(doc, "Name").contains("bkt1") && field(doc, "Prefix").contains(""))
+    assert(field(doc, "KeyMarker").contains("") && field(doc, "VersionIdMarker").contains(""))
+    assert(field(doc, "MaxKeys").contains("1000") && field(doc, "IsTruncated").contains("false"))
+    assert(Seq("Delimiter", "EncodingType", "NextKeyMarker", "NextVersionIdMarker").forall(field(doc, _).isEmpty))
+    val all = listed(doc)
+    assert(all.map(_.getLocalName) == Vector("Version", "DeleteMarker", "Version", "Version", "Version"))
+    assert(all.map(child(_, "Key")) == Vector("a", "a", "a", "a", "b"))
+    assert(all.map(child(_, "IsLatest")) == Vector("true", "false", "false", "false", "true"))
+    val ids = all.map(child(_, "VersionId"))
+    assert(ids.distinct.size == 5 && ids.forall(_.matches("[0-9a-f]{32}")))
+    for e <- all do
+      assert(child(e, "LastModified") == "2026-12-06T08:09:10.000Z")
+      val owner = elements(e, "Owner").head
+      assert(child(owner, "ID") == Me && child(owner, "DisplayName") == Me)
+    for e <- all if e.getLocalName == "Version" do
+      assert(child(e, "ETag") == XEtag && child(e, "Size") == "1" && child(e, "StorageClass") == "STANDARD")
+    val marker = all(1)
+    assert(Seq("ETag", "Size", "StorageClass").forall(TestXml.child(marker, _).isEmpty))
+
+  test("ListObjectVersions pages with key-marker and version-id-marker, and names the next ones when truncated"):
+    val (_, h) = versioned()
+    val ids = listed(versionsOf(h)).map(child(_, "VersionId"))
+    val first = versionsOf(h, "max-keys=2")
+    assert(listed(first).map(child(_, "VersionId")) == ids.take(2))
+    assert(field(first, "IsTruncated").contains("true") && field(first, "MaxKeys").contains("2"))
+    assert(field(first, "NextKeyMarker").contains("a") && field(first, "NextVersionIdMarker").contains(ids(1)))
+    val rest = versionsOf(h, s"key-marker=a&version-id-marker=${ids(1)}")
+    assert(field(rest, "KeyMarker").contains("a") && field(rest, "VersionIdMarker").contains(ids(1)))
+    assert(listed(rest).map(child(_, "VersionId")) == ids.drop(2) && field(rest, "IsTruncated").contains("false"))
+    assert(field(rest, "NextKeyMarker").isEmpty && field(rest, "NextVersionIdMarker").isEmpty)
+    // Without a version id, after every version of the key; an empty one is none
+    for query <- Seq("key-marker=a", "key-marker=a&version-id-marker=") do
+      val after = versionsOf(h, query)
+      assert(listed(after).map(child(_, "Key")) == Vector("b") && field(after, "VersionIdMarker").contains(""))
+
+  test("ListObjectVersions ending a page on a common prefix names no version id"):
+    val (_, h) = versioned()
+    put(h, "d/1"); put(h, "d/2")
+    val page = versionsOf(h, "delimiter=/&key-marker=b&max-keys=1")
+    assert(prefixesOf(page) == Vector("d/") && listed(page).isEmpty && field(page, "Delimiter").contains("/"))
+    assert(field(page, "IsTruncated").contains("false"))
+    put(h, "e")
+    val cut = versionsOf(h, "delimiter=/&key-marker=b&max-keys=1")
+    assert(field(cut, "NextKeyMarker").contains("d/") && field(cut, "NextVersionIdMarker").isEmpty)
+    assert(listed(versionsOf(h, "delimiter=/&key-marker=d/")).map(child(_, "Key")) == Vector("e"))
+
+  test("ListObjectVersions refuses a version-id-marker without a key-marker, or one that is no id"):
+    val (_, h) = versioned()
+    for query <- Seq("version-id-marker=null", "key-marker=&version-id-marker=null",
+        "key-marker=a&version-id-marker=x", "max-keys=x", "encoding-type=other") do
+      val (status, doc) = list(h, s"versions&$query")
+      assert(status == 400 && field(doc, "Code").contains("InvalidArgument"), query)
+
+  test("ListObjectVersions with encoding-type=url encodes keys, prefixes, the delimiter and the key markers"):
+    val (_, h) = versioned()
+    put(h, "c%20d/x%2By"); put(h, "c%20e%2B"); put(h, "c%20f")
+    val doc = versionsOf(h, "encoding-type=url&prefix=c%20&delimiter=/&key-marker=c%20&max-keys=2")
+    assert(field(doc, "EncodingType").contains("url") && field(doc, "Prefix").contains("c%20"))
+    assert(field(doc, "KeyMarker").contains("c%20") && field(doc, "NextKeyMarker").contains("c%20e%2B"))
+    assert(prefixesOf(doc) == Vector("c%20d/") && listed(doc).map(child(_, "Key")) == Vector("c%20e%2B"))
+    assert(field(doc, "Delimiter").contains("/"))
+
+  test("ListObjectVersions with max-keys=0 is empty and not truncated"):
+    val (_, h) = versioned()
+    val doc = versionsOf(h, "max-keys=0")
+    assert(listed(doc).isEmpty && field(doc, "IsTruncated").contains("false"))
+    assert(field(doc, "NextKeyMarker").isEmpty)
+
+  test("ListObjectVersions of a bucket whose versioning was never set lists the null versions"):
+    val h = handler()
+    put(h, "k")
+    val only = listed(versionsOf(h))
+    assert(only.map(child(_, "VersionId")) == Vector("null") && child(only.head, "IsLatest") == "true")
+
+  test("ListObjectVersions is for the owner and a Read grant"):
+    val (backend, h) = versioned()
+    def asOther = send(h, signed("GET", "/bkt1", "versions", creds = Other))
+    def refused(answer: (HttpResponse, Array[Byte])) =
+      assert(answer._1.status == 403 && field(TestXml.parse(answer._2), "Code").contains("AccessDenied"))
+    def grant(permissions: Permission*) =
+      Await.result(backend.setGrants("bkt1", Map(Other.account -> permissions.toSet)), 5.seconds)
+    refused(asOther)
+    grant(Permission.Write)
+    refused(asOther)
+    grant(Permission.Read)
+    assert(asOther._1.status == 200)
+    refused(send(h, HttpRequest("GET", "/bkt1", "versions", Headers.empty, ByteStream.empty)))
+    assert(list(h, "versions", "absent")._1 == 404)
