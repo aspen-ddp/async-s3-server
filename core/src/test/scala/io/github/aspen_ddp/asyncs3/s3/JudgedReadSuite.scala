@@ -212,10 +212,25 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
 
   test("a missing key with a marker is a plain AccessDenied without headers to who may not list"):
     val missing = S3Error.NoSuchKey("k", marker = Some("x"))
-    assert(hidden(missing, None, Listable) == missing)
     hidden(missing, None, PublicRules.None) match
       case error: S3Error => assert(error == S3Error.AccessDenied() && error.responseHeaders.isEmpty)
       case other => fail(other.toString)
+
+  test("a missing key's marker is named only to who may list versions"):
+    val missing = S3Error.NoSuchKey("k", marker = Some("x"))
+    /** What `hiding` makes of `missing`, for `requester`, after a read passed `access`. */
+    def answered(requester: Requester, access: BucketAccess): Throwable =
+      val judged = read(requester)
+      assert(judged.authorize(access) == Passed)
+      Await.result(judged.hiding(Future.failed[Unit](missing)).failed, 5.seconds)
+    // A policy and a bucket ACL each give ListBucket, and not ListBucketVersions
+    for access <- Seq(On.copy(publicRules = Listable), On.copy(acl = CannedAcl.PublicRead));
+        requester <- Seq[Requester](Anonymous, Other.account) do
+      answered(requester, access) match
+        case error: S3Error => assert(error == S3Error.NoSuchKey("k") && error.responseHeaders.isEmpty)
+        case other => fail(other.toString)
+    assert(answered(Creds.account, On) == missing)
+    assert(answered(Other.account, On.copy(grants = Map(Other.account -> Set(Permission.Read)))) == missing)
 
   test("a read of a version is checked for the version's actions"):
     val rules = PublicRules(read = Vector(KeyPattern("", prefix = true)))

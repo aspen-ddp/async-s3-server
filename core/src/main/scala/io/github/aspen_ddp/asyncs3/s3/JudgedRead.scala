@@ -14,7 +14,8 @@ import scala.util.control.NonFatal
   *
   * It keeps from a requester who may read but not list that the key is missing, as S3 does: they get `AccessDenied`,
   * as for an object they may not read. So too with a version that is missing or is a delete marker, of which only who
-  * may list the bucket's versions is told. That is judged on the access the read itself was.
+  * may list the bucket's versions is told: nor is anyone else told of the marker behind a missing key. That is judged
+  * on the access the read itself was.
   */
 private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String],
   reads: Set[S3Action] = Set(S3Action.GetObject), versionId: Option[String] = None):
@@ -57,7 +58,7 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
 
   /** `read`, whose `NoSuchKey`, `NoSuchVersion` or `DeleteMarkerRead`, thrown or not, becomes `AccessDenied`, without
     * its headers, unless the object was found, or the access held lets the requester list `key`: its versions, if the
-    * read names one.
+    * read names one. A `NoSuchKey` of a requester who may list but not list versions loses its `marker`.
     */
   def hiding[T](read: => Future[T])(using ExecutionContext): Future[T] =
     val started =
@@ -67,6 +68,8 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
       case _: (S3Error.NoSuchKey | S3Error.NoSuchVersion | S3Error.DeleteMarkerRead)
           if !exists && !passed.exists(mayList) =>
         Future.failed(S3Error.AccessDenied())
+      case missing @ S3Error.NoSuchKey(_, _, Some(_)) if !exists && !passed.exists(mayListVersions) =>
+        Future.failed(missing.copy(marker = None))
 
   /** What `access` says of all of `reads`, before anything of the object is known. */
   private def rights(access: BucketAccess): ReadAccess =
@@ -80,6 +83,11 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
   private def allows(action: S3Action, access: BucketAccess): Boolean =
     Authorization.allows(requester, Authorization.ofVersion(action, versionId), access, Some(key))
 
+  /** Whether `access` lets the requester list what was read: `key`, or its versions if the read names one. */
   private def mayList(access: BucketAccess): Boolean =
-    val listing = if versionId.isDefined then S3Action.ListBucketVersions else S3Action.ListBucket
+    if versionId.isDefined then mayListVersions(access) else mayListAs(S3Action.ListBucket, access)
+
+  private def mayListVersions(access: BucketAccess): Boolean = mayListAs(S3Action.ListBucketVersions, access)
+
+  private def mayListAs(listing: S3Action, access: BucketAccess): Boolean =
     Authorization.allows(requester, listing, access, prefix = Some(key))
