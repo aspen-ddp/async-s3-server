@@ -307,6 +307,12 @@ class LifecycleDocumentSuite extends AnyFunSuite:
       s"NewerNoncurrentVersions $n" -> noncurrent(
         s"<NoncurrentDays>1</NoncurrentDays><NewerNoncurrentVersions>$n</NewerNoncurrentVersions>")))*)
 
+  test("NewerNoncurrentVersions is at most 100, else InvalidArgument"):
+    def newer(n: Int) =
+      noncurrent(s"<NoncurrentDays>1</NoncurrentDays><NewerNoncurrentVersions>$n</NewerNoncurrentVersions>")
+    assertRule(newer(100), expiration = None, noncurrent = Some(NoncurrentExpiration(1, Some(100))))
+    assertCode("InvalidArgument")("101" -> newer(101), "Int.MaxValue" -> newer(Int.MaxValue))
+
   test("transitions are NotImplemented, which says that there is one storage class"):
     val to = "<Days>1</Days><StorageClass>GLACIER</StorageClass>"
     val old = "<NoncurrentDays>1</NoncurrentDays><StorageClass>GLACIER</StorageClass>"

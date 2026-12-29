@@ -164,3 +164,104 @@ class LifecycleSuite extends AnyFunSuite:
       prefixed("c"), prefixed("d", enabled = false, abortAfter = Some(1)))
     assert(LifecycleConfiguration(rules).abortingPrefixes == Vector("a/"))
     assert(LifecycleConfiguration(rules :+ rule(abortAfter = Some(1))).abortingPrefixes == Vector(""))
+
+  private def noncurrentRule(days: Int = 2, newer: Option[Int] = None, id: String = "r",
+                             filter: LifecycleFilter = LifecycleFilter(), enabled: Boolean = true): LifecycleRule =
+    rule(id, enabled, filter, expiration = None, noncurrent = Some(NoncurrentExpiration(days, newer)))
+
+  private val Content = Some((1L, ObjectTags.Empty))
+
+  private def noncurrent(rules: Seq[LifecycleRule], content: Option[(Long, ObjectTags)] = Content, newer: Int = 0,
+                         key: String = "k", since: Instant = Modified): Option[ObjectExpiration] =
+    LifecycleConfiguration(rules.toVector).noncurrentExpirationOf(key, content, since, newer)
+
+  private def marker(r: LifecycleRule, key: String = "k"): Option[ObjectExpiration] =
+    LifecycleConfiguration(Vector(r)).markerExpirationOf(key, Modified)
+
+  test("noncurrent: the next midnight after the version stopped being current plus the days, of markers too"):
+    val rules = Seq(noncurrentRule())
+    for content <- Seq(Content, None) do
+      assert(noncurrent(rules, content) == at("2014-01-18T00:00:00Z"), content)
+    assert(noncurrent(rules, since = instant("2014-01-15T00:00:00Z")) == at("2014-01-18T00:00:00Z"))
+    assert(LifecycleConfiguration(rules.toVector)
+      .noncurrentExpirationOf("k", None, Instant.ofEpochSecond(1003), 0, 10.seconds) ==
+        Some(ObjectExpiration(Instant.ofEpochSecond(1030), "r")))
+
+  test("noncurrent: with NewerNoncurrentVersions that many newer ones must be there"):
+    val rules = Seq(noncurrentRule(newer = Some(3)))
+    for newer <- 0 to 2 do assert(noncurrent(rules, newer = newer).isEmpty, newer)
+    for newer <- Seq(3, 4) do assert(noncurrent(rules, newer = newer) == at("2014-01-18T00:00:00Z"), newer)
+
+  test("noncurrent: the earliest of the matching enabled rules counts, and of equal ones the first"):
+    val rules = Seq(noncurrentRule(5, id = "five"), noncurrentRule(2, id = "two"), noncurrentRule(2, id = "again"),
+      noncurrentRule(1, id = "off", enabled = false), noncurrentRule(1, newer = Some(1), id = "newer"))
+    assert(noncurrent(rules) == at("2014-01-18T00:00:00Z", "two"))
+    assert(noncurrent(rules, newer = 1) == at("2014-01-17T00:00:00Z", "newer"))
+
+  test("noncurrent: tags, sizes and prefix are judged of the version, and a marker has no tags or size"):
+    val content = Some((15L, tagged("t" -> "v")))
+    for filter <- Seq(LifecycleFilter(tags = Vector("t" -> "v")), LifecycleFilter(sizeGreaterThan = Some(14)),
+        LifecycleFilter(sizeLessThan = Some(16))) do
+      val rules = Seq(noncurrentRule(filter = filter))
+      assert(noncurrent(rules, content).isDefined, filter)
+      assert(noncurrent(rules, None).isEmpty, filter)
+    for filter <- Seq(LifecycleFilter(tags = Vector("t" -> "other")), LifecycleFilter(sizeGreaterThan = Some(15)),
+        LifecycleFilter(sizeLessThan = Some(15)), LifecycleFilter(prefix = Some("a/"))) do
+      assert(noncurrent(Seq(noncurrentRule(filter = filter)), content).isEmpty, filter)
+    val prefixed = Seq(noncurrentRule(filter = LifecycleFilter(prefix = Some("a/"))))
+    assert(noncurrent(prefixed, None, key = "a/k").isDefined && noncurrent(prefixed, None, key = "b/k").isEmpty)
+
+  test("noncurrent: nothing without the action, or of less than a day"):
+    assert(noncurrent(Seq(rule(expiration = Some(Days(1)), abortAfter = Some(1)))).isEmpty)
+    assert(noncurrent(Seq(rule(expiration = Some(ExpiredDeleteMarker(true)))), None).isEmpty)
+    for days <- Seq(0, -1) do assert(noncurrent(Seq(noncurrentRule(days))).isEmpty, days)
+
+  test("marker: ExpiredDeleteMarker(true) removes it at once, false not at all"):
+    assert(marker(rule(expiration = Some(ExpiredDeleteMarker(true)))) ==
+      Some(ObjectExpiration(Modified, "r")))
+    assert(marker(rule(expiration = Some(ExpiredDeleteMarker(false)))).isEmpty)
+
+  test("marker: Days and Date as of an object"):
+    assert(marker(rule(expiration = Some(Days(3)))) == at("2014-01-19T00:00:00Z"))
+    assert(marker(rule(expiration = Some(Date(instant("2015-01-01T00:00:00Z"))))) == at("2015-01-01T00:00:00Z"))
+    assert(marker(rule(expiration = Some(Days(0)))).isEmpty)
+    assert(marker(rule(expiration = None, abortAfter = Some(1), noncurrent = Some(NoncurrentExpiration(1, None))))
+      .isEmpty)
+
+  test("marker: a disabled rule, one of another prefix and one with a tag or size condition never match"):
+    val expire = rule(expiration = Some(ExpiredDeleteMarker(true)))
+    assert(marker(expire.copy(enabled = false)).isEmpty)
+    for filter <- Seq(LifecycleFilter(prefix = Some("a/")), LifecycleFilter(tags = Vector("t" -> "v")),
+        LifecycleFilter(sizeGreaterThan = Some(0)), LifecycleFilter(sizeLessThan = Some(10))) do
+      assert(marker(expire.copy(filter = filter)).isEmpty, filter)
+      assert(marker(rule(filter = filter)).isEmpty, filter)
+      assert(LifecycleConfiguration(Vector(expire.copy(filter = filter))).markerPrefixes ==
+        filter.prefix.toVector, filter)
+
+  test("the earliest removal of a marker counts"):
+    val rules = Vector(rule("days"), rule("at once", expiration = Some(ExpiredDeleteMarker(true))))
+    assert(LifecycleConfiguration(rules).markerExpirationOf("k", Modified) ==
+      Some(ObjectExpiration(Modified, "at once")))
+
+  test("markerPrefixes: those of the enabled rules that remove markers, none a prefix of another"):
+    val rules = Vector(
+      prefixed("a/b/"), prefixed("c", expiration = Some(Date(Modified))),
+      prefixed("a/", expiration = Some(ExpiredDeleteMarker(true))), prefixed("d", enabled = false),
+      prefixed("e", expiration = Some(ExpiredDeleteMarker(false))),
+      prefixed("f", expiration = None, abortAfter = Some(1)), prefixed("g", expiration = Some(Days(0))))
+    assert(LifecycleConfiguration(rules).markerPrefixes == Vector("a/", "c"))
+    assert(LifecycleConfiguration(rules :+ rule()).markerPrefixes == Vector(""))
+
+  test("noncurrentPrefixes: those of the enabled rules of noncurrent versions, those with tags or sizes too"):
+    def of(prefix: String, days: Int = 1, enabled: Boolean = true) =
+      noncurrentRule(days, filter = LifecycleFilter(prefix = Some(prefix)), enabled = enabled)
+    val sized = noncurrentRule(filter = LifecycleFilter(prefix = Some("s/"), sizeGreaterThan = Some(1)))
+    val rules = Vector(of("a/b/"), of("a/"), of("d", enabled = false), of("e", days = 0), prefixed("f"), sized)
+    assert(LifecycleConfiguration(rules).noncurrentPrefixes == Vector("a/", "s/"))
+    assert(LifecycleConfiguration(rules :+ noncurrentRule()).noncurrentPrefixes == Vector(""))
+
+  test("mostNewerVersions: the largest of the enabled rules, 0 without any"):
+    assert(LifecycleConfiguration(Vector(rule(), noncurrentRule())).mostNewerVersions == 0)
+    val rules = Vector(noncurrentRule(newer = Some(3)), noncurrentRule(newer = Some(7)), noncurrentRule(),
+      noncurrentRule(newer = Some(100), enabled = false))
+    assert(LifecycleConfiguration(rules).mostNewerVersions == 7)

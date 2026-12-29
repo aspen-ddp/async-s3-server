@@ -3,8 +3,8 @@ package io.github.aspen_ddp.asyncs3.storage
 import java.time.Instant
 import scala.concurrent.duration.*
 
-/** A bucket's lifecycle rules, in the order given. What they say of an object or upload is judged here alone, for every
-  * backend.
+/** A bucket's lifecycle rules, in the order given. What they say of an object, an old version, a delete marker or an
+  * upload is judged here alone, for every backend.
   *
   * `day` is how long a day of a rule lasts, one day but in tests, and at least 1 ms. Midnight is then a multiple of it
   * since the epoch.
@@ -21,18 +21,39 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
       for
         rule <- rules
         if rule.enabled && rule.filter.matches(key, size, tags)
-        at <- rule.expiration.flatMap:
-          case LifecycleExpiration.Days(days) if days >= 1 => Some(midnightAfter(lastModified, days, day))
-          case LifecycleExpiration.Date(date) => Some(date)
-          case _ => None
+        at <- expiryByTime(rule, lastModified, day)
       yield ObjectExpiration(at, rule.id)
+
+  /** When a current delete marker without older versions is removed: at once by ExpiredDeleteMarker(true), by Days and
+    * Date as an object. A rule with a condition on tags or size never matches a marker */
+  def markerExpirationOf(key: String, lastModified: Instant, day: FiniteDuration = 1.day): Option[ObjectExpiration] =
+    earliest:
+      for
+        rule <- rules
+        if rule.enabled && rule.filter.matchesByKey(key)
+        at <- rule.expiration match
+          case Some(LifecycleExpiration.ExpiredDeleteMarker(true)) => Some(lastModified)
+          case _ => expiryByTime(rule, lastModified, day)
+      yield ObjectExpiration(at, rule.id)
+
+  /** When a version that stopped being current at `since`, `newer` noncurrent ones being newer, is removed. `content`:
+    * size and tags, None for a marker */
+  def noncurrentExpirationOf(key: String, content: Option[(Long, ObjectTags)], since: Instant, newer: Int,
+                             day: FiniteDuration = 1.day): Option[ObjectExpiration] =
+    earliest:
+      for
+        rule <- rules
+        if rule.enabled && content.fold(rule.filter.matchesByKey(key))(rule.filter.matches(key, _, _))
+        action <- rule.noncurrentExpiration
+        if action.days >= 1 && action.newerVersions.forall(newer >= _)
+      yield ObjectExpiration(midnightAfter(since, action.days, day), rule.id)
 
   /** When an upload begun at `initiated` is to be aborted */
   def abortOf(key: String, initiated: Instant, day: FiniteDuration = 1.day): Option[ObjectExpiration] =
     earliest:
       for
         rule <- rules
-        if rule.enabled && rule.filter.matchesUpload(key)
+        if rule.enabled && rule.filter.matchesByKey(key)
         days <- rule.abortUploadsAfterDays
         if days >= 1
       yield ObjectExpiration(midnightAfter(initiated, days, day), rule.id)
@@ -53,8 +74,38 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
     outermost:
       for
         rule <- rules
-        if rule.enabled && rule.abortUploadsAfterDays.exists(_ >= 1) && rule.filter.holdsForUploads
+        if rule.enabled && rule.abortUploadsAfterDays.exists(_ >= 1) && rule.filter.holdsByKey
       yield rule.filter.prefix.getOrElse("")
+
+  /** The prefixes of the enabled rules that remove delete markers */
+  def markerPrefixes: Vector[String] =
+    outermost:
+      for
+        rule <- rules
+        if rule.enabled && rule.filter.holdsByKey && rule.expiration.exists:
+          case LifecycleExpiration.Days(days) => days >= 1
+          case LifecycleExpiration.Date(_) => true
+          case LifecycleExpiration.ExpiredDeleteMarker(value) => value
+      yield rule.filter.prefix.getOrElse("")
+
+  /** The prefixes of the enabled rules that remove noncurrent versions */
+  def noncurrentPrefixes: Vector[String] =
+    outermost:
+      for
+        rule <- rules
+        if rule.enabled && rule.noncurrentExpiration.exists(_.days >= 1)
+      yield rule.filter.prefix.getOrElse("")
+
+  /** The largest `newerVersions` of the enabled rules, 0 without any */
+  def mostNewerVersions: Int =
+    rules.filter(_.enabled).flatMap(_.noncurrentExpiration).flatMap(_.newerVersions).maxOption.getOrElse(0)
+
+  /** When the rule's Days or Date expire what was written at `written` */
+  private def expiryByTime(rule: LifecycleRule, written: Instant, day: FiniteDuration): Option[Instant] =
+    rule.expiration.flatMap:
+      case LifecycleExpiration.Days(days) if days >= 1 => Some(midnightAfter(written, days, day))
+      case LifecycleExpiration.Date(date) => Some(date)
+      case _ => None
 
   /** `time` plus the days, rounded up to the next midnight; exactly midnight is rounded up too */
   private def midnightAfter(time: Instant, days: Int, day: FiniteDuration): Instant =
@@ -92,11 +143,14 @@ final case class LifecycleFilter(
     matchesPrefix(key) && tags.forall(objectTags.entries.contains) &&
       sizeGreaterThan.forall(size > _) && sizeLessThan.forall(size < _)
 
-  /** False with a condition on tags or size, which cannot be judged of an upload: what it cannot judge it leaves */
-  private[storage] def holdsForUploads: Boolean =
+  /** False with a condition on tags or size, which cannot be judged of an upload or a delete marker, as neither has
+    * any: what it cannot judge it leaves
+    */
+  private[storage] def holdsByKey: Boolean =
     tags.isEmpty && sizeGreaterThan.isEmpty && sizeLessThan.isEmpty
 
-  private[storage] def matchesUpload(key: String): Boolean = holdsForUploads && matchesPrefix(key)
+  /** Whether an upload or delete marker of `key` matches */
+  private[storage] def matchesByKey(key: String): Boolean = holdsByKey && matchesPrefix(key)
 
   private def matchesPrefix(key: String): Boolean = prefix.forall(key.startsWith)
 

@@ -21,6 +21,7 @@ private[s3] object LifecycleDocument:
 
   private val MaxRules = 1000
   private val MaxIdCharacters = 255
+  private val MaxNewerVersions = 100
 
   private val Root = "LifecycleConfiguration"
   private val Rule = "Rule"
@@ -236,7 +237,8 @@ private[s3] object LifecycleDocument:
       _ <- argument(g.id.forall(id => id.codePointCount(0, id.length) <= MaxIdCharacters),
         s"The ID of a rule has at most $MaxIdCharacters characters")
       _ <- argument(days.forall(_ >= 1), "The days of a lifecycle action must be at least 1")
-      _ <- argument(noncurrentExpiration.flatMap(_.newerVersions).forall(_ >= 1), s"$NewerVersions must be at least 1")
+      _ <- argument(noncurrentExpiration.flatMap(_.newerVersions).forall(n => n >= 1 && n <= MaxNewerVersions),
+        s"$NewerVersions must be from 1 to $MaxNewerVersions")
       _ <- argument(expiration.forall:
         case LifecycleExpiration.Date(date) => date == date.truncatedTo(ChronoUnit.DAYS)
         case _ => true

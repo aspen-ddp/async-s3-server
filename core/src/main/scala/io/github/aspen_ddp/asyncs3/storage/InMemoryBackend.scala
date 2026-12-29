@@ -126,21 +126,43 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   override def putBucketVersioning(request: PutBucketVersioningRequest): Future[Unit] = locked:
     authorized(request.bucket, request.authorize).versioning = Some(request.versioning)
 
-  /** One run over every bucket: deletes what has expired, and aborts what is to be aborted, as of `now`. It deletes no
-    * object of a bucket whose versioning was ever set: lifecycle does not act on versions yet.
+  /** One run over every bucket: removes the noncurrent versions, objects and delete markers that have expired, and
+    * aborts what is to be aborted, as of `now`. An expired current object is deleted as by a DELETE without a version
+    * id, so a bucket whose versioning was ever set keeps it under a delete marker.
     */
   def runLifecycle(now: Instant, day: FiniteDuration = 1.day): Unit = synchronized:
-    def passed(expiration: Option[ObjectExpiration]) = expiration.exists(!_.at.isAfter(now))
     for b <- buckets.valuesIterator; rules <- b.lifecycle do
-      if b.versioning.isEmpty then
-        val expired =
-          for
-            (key, versions) <- b.versions.iteratorFrom("").toVector
-            o <- versions.head.content
-            if passed(rules.expirationOf(key, o.info.size, o.info.tags, o.info.lastModified, day))
-          yield key
-        expired.foreach(b.versions.remove(_, VersionIds.Null))
-      b.uploads.filterInPlace((_, up) => !passed(rules.abortOf(up.info.key, up.info.initiated, day)))
+      val keys = b.versions.iteratorFrom("").map(_._1).toVector
+      keys.foreach(expire(b, rules, _, now, day))
+      b.uploads.filterInPlace((_, up) => !passed(rules.abortOf(up.info.key, up.info.initiated, day), now))
+
+  private def passed(expiration: Option[ObjectExpiration], now: Instant): Boolean =
+    expiration.exists(!_.at.isAfter(now))
+
+  /** What `rules` expire of the versions of `key` as of `now`. The noncurrent ones first, each counting those newer as
+    * they were before any was removed; then the current one, so that a marker whose last older version has just been
+    * removed goes too. What the current one's expiry archives is noncurrent only from now on, and waits for a later
+    * run.
+    */
+  private def expire(b: BucketState, rules: LifecycleConfiguration, key: String, now: Instant,
+    day: FiniteDuration): Unit =
+    def versions = b.versions.iteratorFrom(key).next()._2
+    for
+      (v, newer) <- versions.tail.zipWithIndex
+      since <- v.noncurrentSince
+      content = v.content.map(o => (o.info.size, o.info.tags))
+      if passed(rules.noncurrentExpirationOf(key, content, Instant.ofEpochMilli(since), newer, day), now)
+    do b.versions.remove(key, v.id)
+    val remaining = versions
+    val current = remaining.head
+    current.content match
+      case Some(o) =>
+        if passed(rules.expirationOf(key, o.info.size, o.info.tags, o.info.lastModified, day), now) then
+          orThrow(delete(b, key, None, None))
+      case None =>
+        val marked = Instant.ofEpochMilli(current.millis)
+        if remaining.sizeIs == 1 && passed(rules.markerExpirationOf(key, marked, day), now) then
+          b.versions.remove(key, current.id)
 
   override def getBucketPolicy(request: GetBucketPolicyRequest)(using ExecutionContext): Future[Option[String]] =
     locked(authorized(request.bucket, request.authorize).policy.map(_.text))

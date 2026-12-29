@@ -525,14 +525,17 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `AbortIncompleteMultipartUpload`, a tag with `ExpiredObjectDeleteMarker`, a character XML 1.0 forbids;
     `InvalidArgument` for an `ID` over 255 characters, days below 1, a `Date` that is not midnight UTC. Then an `ID`
     used twice → `InvalidArgument`
-  - `ExpiredObjectDeleteMarker` and `NoncurrentVersionExpiration` are kept and shown, and do nothing.
-    `x-amz-transition-default-minimum-object-size` is ignored
+  - `NewerNoncurrentVersions` over 100 → `InvalidArgument`. `x-amz-transition-default-minimum-object-size` is ignored
   - `x-amz-expiration` (`expiry-date="<HTTP date>", rule-id="<URL-encoded id>"`) on successful GET (ranges too), HEAD,
     PUT, CopyObject and CompleteMultipartUpload, from `ObjectInfo.expiration`; a date past the year 9999 is left out.
     `x-amz-abort-date` and `x-amz-abort-rule-id` are not sent
   - The library judges (`LifecycleConfiguration`), the backend carries out: by the earliest of the matching enabled
     rules, `Days` after the last write rounded up to midnight UTC, exactly midnight too. A rule with a tag or size
-    condition aborts no upload
+    condition aborts no upload and removes no delete marker
+  - An expired current object is deleted as by a DELETE without a `versionId`. A noncurrent version, marker or not,
+    goes `NoncurrentDays` after it stopped being current, once `NewerNoncurrentVersions` noncurrent ones are newer,
+    matched or not. A current marker without other versions goes at once by `ExpiredObjectDeleteMarker`, and by `Days`
+    or `Date` as an object. A run judges noncurrent versions first. `x-amz-expiration` is for current versions only
 - Policies (`PolicyOperations`, `PolicyDocument`), for the bucket's owner alone (`x-amz-expected-bucket-owner` counts):
   - PutBucketPolicy: checked before the body is read, as PutBucketCors; `204`; it replaces the policy. GetBucketPolicy:
     `200`, `application/json`, the text exactly as put, else `404 NoSuchBucketPolicy`. DeleteBucketPolicy: `204`, also

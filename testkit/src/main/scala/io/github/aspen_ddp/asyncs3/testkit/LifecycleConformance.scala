@@ -7,12 +7,14 @@ import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.{CompletableFuture, TimeUnit}
+import org.scalatest.Assertion
 import scala.concurrent.{Future, Promise}
 
 /** A bucket's lifecycle rules: kept, replaced and deleted with their bucket, each call checked before anything; what a
   * run deletes and aborts by them, and what it leaves; and the expiration that writes and reads answer.
   *
-  * A run is asked for through `runLifecycle`, as of a given time. Without it, the tests that need one are cancelled.
+  * A run is asked for through `runLifecycle`, as of a given time. Without it, the tests that need one are cancelled,
+  * as are those of old versions and delete markers without `keepsVersions`.
   */
 trait LifecycleConformance extends MultipartConformance:
   import LifecycleExpiration.{Date, Days, ExpiredDeleteMarker}
@@ -318,3 +320,259 @@ trait LifecycleConformance extends MultipartConformance:
       assert(unmatched.expiration.isEmpty && copiedOut.expiration.isEmpty)
       assert(listed.objects.size == 6 && listed.objects.forall(_.expiration.isEmpty))
       assert(after.expiration.isEmpty)
+
+  private def versioned(name: String)(body: => Future[Assertion]): Unit =
+    conformance(name):
+      assume(keepsVersions, "The backend keeps no versions")
+      body
+
+  private def versioning(bucket: String, state: BucketVersioning): Future[Unit] =
+    backend.putBucketVersioning(PutBucketVersioningRequest(Always, bucket, state))
+
+  private def enabledBucket(): Future[String] =
+    newBucket().flatMap(b => versioning(b, BucketVersioning.Enabled).map(_ => b))
+
+  /** The id of a PUT in a bucket whose versioning is Enabled */
+  private def putId(bucket: String, key: String, data: String = "data",
+    tags: ObjectTags = ObjectTags.Empty): Future[String] =
+    put(bucket, key, data, tags).map(_.versionId.getOrElse(fail("a PUT answered no version id")))
+
+  private def putIds(bucket: String, key: String, count: Int): Future[Vector[String]] =
+    oneAfterAnother(1 to count)(_ => putId(bucket, key))
+
+  /** The id of the delete marker that a DELETE makes */
+  private def mark(bucket: String, key: String): Future[String] =
+    backend.deleteObject(DeleteObjectRequest(Always, bucket, key)).map:
+      case DeleteResult(Some(id), true) => id
+      case other => fail(s"no delete marker: $other")
+
+  /** A version as listed: its key, its id and whether it is a delete marker */
+  private type Listed = (String, String, Boolean)
+
+  private def objectAt(key: String, id: String): Listed = (key, id, false)
+
+  private def markerAt(key: String, id: String): Listed = (key, id, true)
+
+  /** Every version of the bucket, by key and then newest first, so the first of a key is its current one */
+  private def versionsOf(bucket: String): Future[Vector[Listed]] =
+    backend.listObjectVersions(ListObjectVersionsRequest(Always, bucket)).map: page =>
+      assert(!page.truncated)
+      page.versions.map:
+        case ListedVersion.Object(info, _) => objectAt(info.key, info.versionId.getOrElse(fail("no version id")))
+        case ListedVersion.Marker(key, id, _, _, _) => markerAt(key, id)
+
+  private def noncurrent(days: Int = 1, newer: Option[Int] = None,
+    filter: LifecycleFilter = LifecycleFilter(Some("a/"))): LifecycleRule =
+    LifecycleRule("noncurrent", enabled = true, filter, noncurrentExpiration = Some(NoncurrentExpiration(days, newer)))
+
+  versioned("a run puts a marker over an expired versioned object, and keeps the version"):
+    val name = uniqueBucket()
+    val rules = expiring("a/")
+    for
+      owner <- newAccount()
+      _ <- backend.createBucket(CreateBucketRequest(name, owner))
+      _ <- versioning(name, BucketVersioning.Enabled)
+      _ <- putRules(name, rules)
+      old <- putId(name, "a/k", "old")
+      current <- putId(name, "a/k", "new")
+      other <- putId(name, "b/k")
+      archived <- backend.headObject(HeadObjectRequest(Always, name, "a/k", Some(old)))
+      named <- backend.headObject(HeadObjectRequest(Always, name, "a/k", Some(current)))
+      _ <- runIn(0, name)
+      early <- versionsOf(name)
+      _ <- runIn(3, name)
+      after <- versionsOf(name)
+      listed <- backend.listObjectVersions(ListObjectVersionsRequest(Always, name))
+      gone <- failure[S3Error.NoSuchKey](head(name, "a/k"))
+      kept <- backend.headObject(HeadObjectRequest(Always, name, "a/k", Some(current)))
+      // A marker over versions is not expired, and gets no other marker over it
+      _ <- runIn(3, name)
+      again <- versionsOf(name)
+    yield
+      assert(archived.expiration.isEmpty)
+      assert(named.expiration == rules.expirationOf("a/k", named.size, named.tags, named.lastModified))
+      assert(named.expiration.isDefined && kept.expiration.isEmpty)
+      assert(early == Vector(objectAt("a/k", current), objectAt("a/k", old), objectAt("b/k", other)))
+      val made = gone.marker.getOrElse(fail("the missing key names no marker"))
+      assert(made != VersionIds.Null)
+      assert(after == markerAt("a/k", made) +: early)
+      assert(again == after)
+      val owners = listed.versions.collect { case m: ListedVersion.Marker => m.owner }
+      assert(owners == Vector(owner))
+
+  versioned("what a run expires is noncurrent, and then a marker alone, only for later runs"):
+    val rules = LifecycleConfiguration(Vector(expiring("a/").rules.head, noncurrent()))
+    for
+      b <- enabledBucket()
+      _ <- putRules(b, rules)
+      old <- putId(b, "a/k")
+      _ <- runIn(3, b)
+      first <- versionsOf(b)
+      _ <- runIn(3, b)
+      second <- versionsOf(b)
+    yield
+      assert(first.size == 2 && first.head._3 && first(1) == objectAt("a/k", old))
+      assert(second.isEmpty)
+
+  versioned("noncurrent expiry keeps the current version and the newest NewerNoncurrentVersions of the others"):
+    for
+      b <- newBucket()
+      // The null version, oldest of one key and newest noncurrent one of another
+      _ <- put(b, "a/old-null")
+      _ <- versioning(b, BucketVersioning.Enabled)
+      oldNull <- putIds(b, "a/old-null", 3)
+      older <- putIds(b, "a/new-null", 2)
+      _ <- versioning(b, BucketVersioning.Suspended)
+      _ <- put(b, "a/new-null")
+      _ <- versioning(b, BucketVersioning.Enabled)
+      newest <- putId(b, "a/new-null")
+      five <- putIds(b, "a/five", 5)
+      under <- putIds(b, "a/marker-under", 2)
+      among <- mark(b, "a/marker-under")
+      over <- putIds(b, "a/marker-under", 2)
+      marked <- putIds(b, "a/marked", 3)
+      top <- mark(b, "a/marked")
+      other <- putIds(b, "b/five", 5)
+      _ <- putRules(b, LifecycleConfiguration(Vector(noncurrent(newer = Some(2)))))
+      before <- versionsOf(b)
+      _ <- runIn(0, b)
+      early <- versionsOf(b)
+      _ <- runIn(3, b)
+      after <- versionsOf(b)
+      _ <- runIn(3, b)
+      again <- versionsOf(b)
+    yield
+      def objects(key: String, ids: String*) = ids.toVector.map(objectAt(key, _))
+      assert(early == before && before.size == 27)
+      assert(after ==
+        objects("a/five", five(4), five(3), five(2)) ++
+          (markerAt("a/marked", top) +: objects("a/marked", marked(2), marked(1))) ++
+          (objects("a/marker-under", over(1), over(0)) :+ markerAt("a/marker-under", among)) ++
+          objects("a/new-null", newest, VersionIds.Null, older(1)) ++
+          objects("a/old-null", oldNull(2), oldNull(1), oldNull(0)) ++
+          objects("b/five", other.reverse*))
+      assert(again == after)
+      assert(under.forall(id => !after.exists(_._2 == id)))
+
+  versioned("noncurrent expiry without NewerNoncurrentVersions removes every noncurrent version, markers too"):
+    for
+      b <- newBucket()
+      _ <- put(b, "a/null")
+      _ <- versioning(b, BucketVersioning.Enabled)
+      current <- putId(b, "a/null")
+      _ <- putId(b, "a/under")
+      _ <- mark(b, "a/under")
+      over <- putId(b, "a/under")
+      _ <- putIds(b, "a/marked", 2)
+      top <- mark(b, "a/marked")
+      kept <- putIds(b, "b/two", 2)
+      _ <- putRules(b, LifecycleConfiguration(Vector(noncurrent())))
+      _ <- runIn(3, b)
+      after <- versionsOf(b)
+    yield assert(after == Vector(markerAt("a/marked", top), objectAt("a/null", current), objectAt("a/under", over),
+      objectAt("b/two", kept(1)), objectAt("b/two", kept(0))))
+
+  versioned("noncurrent expiry goes by each version's tags and size, and counts as newer those it does not match"):
+    val tagged = ObjectTags.stored(Seq("t" -> "v"))
+    val filters = Seq(
+      "a tag" -> LifecycleFilter(tags = Vector("t" -> "v")),
+      "a size" -> LifecycleFilter(sizeGreaterThan = Some(4)))
+    oneAfterAnother(filters): (name, filter) =>
+      def matching(b: String, key: String) = putId(b, key, "1234567890", tagged)
+      def unmatched(b: String, key: String) = putId(b, key, "1234")
+      for
+        b <- enabledBucket()
+        _ <- matching(b, "k")
+        second <- unmatched(b, "k")
+        third <- matching(b, "k")
+        current <- matching(b, "k")
+        // A marker has no tags and no size, so it stays, and counts as newer
+        _ <- matching(b, "marked")
+        among <- mark(b, "marked")
+        over <- unmatched(b, "marked")
+        _ <- putRules(b, LifecycleConfiguration(Vector(noncurrent(newer = Some(1), filter = filter))))
+        _ <- runIn(3, b)
+        after <- versionsOf(b)
+      yield assert(after == Vector(objectAt("k", current), objectAt("k", third), objectAt("k", second),
+        objectAt("marked", over), markerAt("marked", among)), name)
+    .map(_ => succeed)
+
+  versioned("a current marker goes in the same run as the last version under it"):
+    val rules = LifecycleConfiguration(Vector(noncurrent(),
+      LifecycleRule("marker", enabled = true, LifecycleFilter(Some("a/")), Some(ExpiredDeleteMarker(true)))))
+    for
+      b <- newBucket()
+      _ <- put(b, "a/null")
+      _ <- versioning(b, BucketVersioning.Enabled)
+      nullMarker <- mark(b, "a/null")
+      version <- putId(b, "a/gone")
+      over <- mark(b, "a/gone")
+      _ <- mark(b, "a/lone")
+      _ <- putId(b, "a/object")
+      current <- putId(b, "a/object")
+      other <- putId(b, "b/marked")
+      top <- mark(b, "b/marked")
+      lone <- mark(b, "b/lone")
+      _ <- putRules(b, rules)
+      // ExpiredObjectDeleteMarker removes a marker alone at once
+      _ <- runIn(0, b)
+      early <- versionsOf(b)
+      _ <- runIn(3, b)
+      after <- versionsOf(b)
+    yield
+      val others = Vector(markerAt("b/lone", lone), markerAt("b/marked", top), objectAt("b/marked", other))
+      assert(early.filter(_._1 != "a/object") ==
+        Vector(markerAt("a/gone", over), objectAt("a/gone", version), markerAt("a/null", nullMarker),
+          objectAt("a/null", VersionIds.Null)) ++ others)
+      assert(after == objectAt("a/object", current) +: others)
+
+  versioned("Days, Date and ExpiredObjectDeleteMarker remove a marker alone, and leave one over a version"):
+    val past = Date(Instant.parse("2020-01-01T00:00:00Z"))
+    val everything = LifecycleFilter(Some("a/"))
+    // Each with whether the marker alone is there after a run now, and after one in 3 days
+    val cases = Seq(
+      ("days", everything, Days(1), true, false),
+      ("a date passed", everything, past, false, false),
+      ("expired markers", everything, ExpiredDeleteMarker(true), false, false),
+      ("markers not expired", everything, ExpiredDeleteMarker(false), true, true),
+      ("a tag", LifecycleFilter(Some("a/"), tags = Vector("t" -> "v")), Days(1), true, true),
+      ("a size", LifecycleFilter(Some("a/"), sizeLessThan = Some(10)), past, true, true))
+    oneAfterAnother(cases): (name, filter, expiration, early, late) =>
+      for
+        b <- enabledBucket()
+        version <- putId(b, "a/over")
+        over <- mark(b, "a/over")
+        lone <- mark(b, "a/lone")
+        other <- mark(b, "b/lone")
+        _ <- putRules(b, ruleOf(filter, expiration))
+        _ <- runIn(0, b)
+        now <- versionsOf(b)
+        _ <- runIn(3, b)
+        after <- versionsOf(b)
+      yield
+        def left(there: Boolean) = Vector(markerAt("a/lone", lone)).filter(_ => there) ++
+          Vector(markerAt("a/over", over), objectAt("a/over", version), markerAt("b/lone", other))
+        assert(now == left(early), name)
+        assert(after == left(late), name)
+    .map(_ => succeed)
+
+  versioned("when Suspended a run replaces the null version with a null marker, and keeps those with an id"):
+    for
+      b <- newBucket()
+      _ <- put(b, "a/null")
+      _ <- put(b, "a/over-null")
+      _ <- put(b, "b/null")
+      _ <- versioning(b, BucketVersioning.Enabled)
+      // Over this one an archived null version, which a delete when Suspended removes
+      id <- putId(b, "a/over-null")
+      under <- putId(b, "a/under-null")
+      _ <- versioning(b, BucketVersioning.Suspended)
+      _ <- put(b, "a/under-null")
+      _ <- putRules(b, expiring("a/"))
+      _ <- runIn(3, b)
+      after <- versionsOf(b)
+      _ <- failure[S3Error.DeleteMarkerRead](
+        backend.headObject(HeadObjectRequest(Always, b, "a/null", Some(VersionIds.Null))))
+    yield assert(after == Vector(markerAt("a/null", VersionIds.Null), markerAt("a/over-null", VersionIds.Null),
+      objectAt("a/over-null", id), markerAt("a/under-null", VersionIds.Null), objectAt("a/under-null", under),
+      objectAt("b/null", VersionIds.Null)))
