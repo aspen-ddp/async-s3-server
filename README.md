@@ -382,6 +382,21 @@ these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `reg
 the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it
 needs `uv` to make and remove its bucket.
 
+Seven scripts take an application through its life cycle with small data. All need `uv`, which fetches the Python
+clients (at fixed versions, but for boto3), and each makes and removes a bucket of its own:
+
+- `duckdb`: a partitioned Parquet dataset and a multipart file written with `COPY`, read back with globs and filters
+- `pyarrow`: the same through PyArrow's S3 filesystem, and directories and files moved and deleted
+- `delta`: a Delta table (delta-rs) to which eight processes append at once, protected by conditional PUTs alone, then
+  deletes, compaction, an old version and a vacuum
+- `iceberg`: PyIceberg with an SQLite catalog: deletes, a new column, an old snapshot, expiry, and a drop with files
+- `spark`: Spark over `s3a`, with the committer that renames and with the "magic" one, and a partition overwritten. It
+  needs Java 21 or 17 (`SPARK_JAVA_HOME`, or in `/usr/lib/jvm`), and first fetches about 700 MB of jars into Ivy's cache
+- `loki`: lines read back by a Loki that starts with an empty disk, compaction and retention. Needs `loki`; takes about
+  100 s, as Loki deletes chunks once a minute
+- `thanos`: a block from a Prometheus sidecar and twelve older ones, queried through a store gateway, compacted and
+  removed by retention. Needs `thanos`, `prometheus` and `promtool`
+
 ```
 scripts/smoke/aws-cli.sh
 scripts/smoke/boto3.sh
@@ -391,6 +406,13 @@ scripts/smoke/mc.sh
 scripts/smoke/s3fs.sh
 scripts/smoke/mountpoint-s3.sh
 scripts/smoke/registry.sh
+scripts/smoke/duckdb.sh
+scripts/smoke/pyarrow.sh
+scripts/smoke/delta.sh
+scripts/smoke/iceberg.sh
+scripts/smoke/spark.sh
+scripts/smoke/loki.sh
+scripts/smoke/thanos.sh
 ```
 
 `scripts/s3-tests/run.sh` runs `test_s3.py` and `test_headers.py` from
@@ -412,7 +434,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-27, 402 of 998 tests pass (40.3%). Most failures are features outside Phase 1 (versioning, public writes
+As of 2026-12-29, 402 of 998 tests pass (40.3%). Most failures are features outside Phase 1 (versioning, public writes
 and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

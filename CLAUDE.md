@@ -673,6 +673,8 @@ sbt testkit/test  # conformance suite against InMemoryBackend (shared, per-test 
 scripts/smoke/aws-cli.sh   # also boto3, rclone, restic, mc, s3fs, mountpoint-s3, registry .sh: clients vs StandaloneServer (77 = missing)
 scripts/s3-tests/run.sh    # ceph/s3-tests vs the pass lists in scripts/s3-tests/ (exit 1 = a listed test regressed)
 python3 -I -m unittest discover -s scripts/s3-tests -p 'test_*.py'   # tests of the pass-list report and cleanup shim
+scripts/smoke/duckdb.sh    # also pyarrow, delta, iceberg, spark, loki, thanos .sh: applications, over lib/clients.sh
+scripts/lib/test-clients.sh      # self-test of clients.sh (bucket removed, servers stopped, logs shown, deadlines)
 scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orphan JVM, log kept, exit hooks, cache)
 ```
 
@@ -697,6 +699,16 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too
+- `scripts/lib/clients.sh`, sourced after `standalone.sh`, is what the application scripts share: a bucket emptied
+  first and removed at the end, servers in the background (stopped before the bucket goes; the end of their logs shown
+  on failure), waits with deadlines, and Python clients through `uv`. `clients_pass` fails a script whose client left an
+  upload unfinished. What was written is read back by another process, with no local state, so it came from S3
+- `delta.sh` checks in the table's log that commits did lose races (`num_retries`). It reads with delta-rs's
+  `datafusion` engine: with the default one a process may hang as it ends, S3 or not
+- `spark.sh` tells the committer that wrote by `_SUCCESS`: empty for the classic one, a JSON report for S3A's. Ivy
+  looks at Maven Central alone, as a pom without its jar in `~/.m2` fails Spark's own lookup
+- Loki writes chunks to S3 on `POST /flush` and its index as it stops, so `loki.sh` does both before it removes the
+  disk. Thanos deletes what retention marks only in its next run. Prometheus gets blocks of 10 s in `thanos.sh`, not 2 h
 - `scripts/lib/keys.sh` holds the access keys of the scripts (`SMOKE_*`, `S3TESTS_MAIN/ALT/TENANT_*`). With
   `S3_ENDPOINT=http://host:port` set, `standalone_start` starts nothing and sets `S3_PORT` from it, so the smoke scripts
   and `run.sh` run against another server (which must know those keys); nothing is stopped on exit.
