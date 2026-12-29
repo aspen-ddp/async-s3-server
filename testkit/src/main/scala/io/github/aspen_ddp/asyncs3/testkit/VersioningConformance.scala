@@ -103,7 +103,8 @@ trait VersioningConformance extends CopyConformance:
     for
       u <- upload(bucket, key)
       sent <- part(bucket, key, u.uploadId, 1, bytes(text))
-      done <- backend.completeMultipartUpload(completing(bucket, key, u.uploadId, sent).copy(precondition = precondition))
+      request = completing(bucket, key, u.uploadId, sent).copy(precondition = precondition)
+      done <- backend.completeMultipartUpload(request)
     yield done
 
   private def mentions(bucket: String, ids: ObjectIdentifier*): Future[Vector[Either[S3Error, DeleteResult]]] =
@@ -592,14 +593,22 @@ trait VersioningConformance extends CopyConformance:
       assert(current.versionId.exists(ids.contains))
 
   unversioned("a versionId is NotImplemented, and leaves the object"):
+    def calls(b: String, id: String, uploadId: String): Seq[() => Future[?]] = Seq(
+      () => get(b, "k", Some(id)), () => head(b, "k", Some(id)), () => delete(b, "k", Some(id)),
+      () => putTags(b, "k", "no", Some(id)), () => putAcl(b, "k", CannedAcl.PublicRead, Some(id)),
+      () => parts(b, "k", Some(id)), () => copy((b, "k"), Some(id), (b, "copy")),
+      () => backend.uploadPartCopy(UploadPartCopyRequest(Always, Always, b, "copy", uploadId, 1,
+        CopySource(b, "k", Some(id)))))
     for
       b <- newBucket()
       _ <- put(b, "k", "one")
-      _ <- oneAfterAnother(Seq("v", VersionIds.Null).map(Some(_)))(id =>
-        oneAfterAnother(Seq[() => Future[?]](() => get(b, "k", id), () => head(b, "k", id), () => delete(b, "k", id)))(
-          f => failure[S3Error.NotImplemented](f())))
-      current <- text(b, "k")
-    yield assert(current == "one")
+      u <- upload(b, "copy")
+      _ <- oneAfterAnother(Seq("v", VersionIds.Null))(id =>
+        oneAfterAnother(calls(b, id, u.uploadId))(f => failure[S3Error.NotImplemented](f())))
+      _ <- failure[S3Error.NoSuchKey](head(b, "copy"))
+      current <- head(b, "k")
+      read <- text(b, "k")
+    yield assert(read == "one" && current.tags == ObjectTags.Empty && current.acl.canned == CannedAcl.Private)
 
   unversioned("deleteObjects with a versionId is NotImplemented and deletes nothing"):
     for

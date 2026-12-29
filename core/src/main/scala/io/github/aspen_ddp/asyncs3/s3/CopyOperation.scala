@@ -50,7 +50,8 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
       case Left(error) => Future.failed(error)
       case Right(((read, seen), copy)) =>
         copied(request, read, backend.copyObject(copy)).flatMap: made =>
-          mayTakeTags(read, copy.source, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made, seen.id)))
+          mayTakeTags(read, copy.source, copy.tags, made)
+            .fold(Future.failed, _ => Future.successful(result(made, seen.id)))
 
   /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
     * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.

@@ -24,7 +24,8 @@ final class TaggingOperations(backend: StorageBackend)(using ExecutionContext):
       read.found(info) match
         case Left(error) => Future.failed(error)
         case Right(_) =>
-          Future.successful(ObjectHeaders.versioned(S3Handler.xmlResponse(200, TagDocument.render(info.tags)), info.versionId))
+          val response = S3Handler.xmlResponse(200, TagDocument.render(info.tags))
+          Future.successful(ObjectHeaders.versioned(response, info.versionId))
 
   /** The object is read first, with the requester's right, then the body. The backend's change is checked again. */
   def putObjectTagging(request: S3Request, context: RequestContext): Future[HttpResponse] =
