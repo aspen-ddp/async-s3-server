@@ -14,6 +14,16 @@ Open
   do not log `ServiceUnavailable`
 - `bucketOf` (called `bucketName` in places), the match that takes the bucket's name from a request, is copied in eight
   files of `s3`. Possible fix: one method of `S3Request`
+- The version actions (`s3:GetObjectVersion`, `s3:GetObjectVersionTagging`, `s3:ListBucketVersions`, ...) are not taken
+  in bucket policies (`NotImplemented`), so a policy cannot make old versions public
+- Not confirmed against AWS: the error for a PutBucketVersioning without a `Status`
+  (`IllegalVersioningConfigurationException`, as rgw), and the errors for a delete marker as a copy's source (`405` or
+  `NoSuchKey` without a `versionId`, `InvalidRequest` by its id)
+- A conditional DELETE or DeleteObjects over a current delete marker succeeds and writes no marker, whatever the
+  condition, as over a missing key (the versioning design's choice). AWS's user guide says `If-Match: *` there is `412`,
+  and s3-tests want `412` for a condition that does not match, though success for `*`. Fails
+  test_delete_object_current_if_match, its _last_modified_time and _size variants, and the three
+  test_delete_objects_current_if_match ones
 - `x-amz-abort-date` and `x-amz-abort-rule-id`, which S3 answers on CreateMultipartUpload and ListParts when a lifecycle
   rule would abort the upload, are not sent
 
@@ -40,9 +50,11 @@ Decided, kept as they are
 - `InvalidChunkSizeError` is answered with status 403 and `Chunk`/`BadChunkSize` elements from memory of AWS's
   response; the code and message are confirmed by client reports, the status is not (AWS's docs could not be read
   when it was written)
-- `If-None-Match` with an ETag on a write stays `NotImplemented` (AWS documents only `*`); four s3-tests fail for it:
-  test_put_object_ifnonmatch_good, test_put_object_ifnonmatch_failed, test_put_object_if_match and
-  test_multipart_put_object_if_match
+- `If-None-Match` with an ETag on a write stays `NotImplemented` (AWS documents only `*`); s3-tests fail for it:
+  test_put_object_ifnonmatch_good, test_put_object_ifnonmatch_failed, test_put_object_if_match,
+  test_multipart_put_object_if_match and, in a versioned bucket, test_put_object_current_if_match,
+  test_put_current_object_if_match, test_put_current_object_if_none_match, test_multipart_put_current_object_if_match
+  and test_multipart_put_current_object_if_none_match
 - CopyObject keeps the source's ETag and parts, as rgw does; AWS gives a copy of a multipart object a new, plain
   ETag, which would mean reading all its data
 - A different `x-amz-checksum-algorithm` on a copy (or any, where the source's checksum is composite or absent) stays
@@ -54,7 +66,11 @@ Decided, kept as they are
 - A request with an `Origin` that no CORS rule matches is served without CORS headers, as AWS does; rgw refuses it with
   403 (test_cors_origin_response, test_cors_presigned_url_non_preflight)
 - A lifecycle `Filter` with several elements outside `And` is refused (`MalformedXML`), as AWS documents it as wrong:
-  applying one of them would delete more than was meant. So test_lifecycle_expiration_tags1 and tags2 fail
+  applying one of them would delete more than was meant. So test_lifecycle_expiration_tags1 and tags2 fail, and
+  test_lifecycle_expiration_noncur_tags1, versioned_tags2, size_gt and size_lt
+- test_delete_marker_nonversioned and test_delete_marker_expiration want `x-amz-delete-marker: false` on a missing key,
+  as rgw answers; the header is sent only for a delete marker, as on AWS
+- test_lifecycle_noncurrent_expiration_skips_locked_version needs Object Lock
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:

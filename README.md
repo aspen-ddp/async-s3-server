@@ -14,13 +14,13 @@ Every access key belongs to an account (an `AccountId`, 64 hex digits), which th
 secret. Buckets, objects and uploads are owned by accounts, and every operation is checked. By default only a bucket's
 owner has access to it; the storage backend may hold grants of read, write or both on a bucket to other accounts.
 
-- Read allows GetObject, HeadObject, GetObjectTagging, GetObjectAttributes, ListObjects, HeadBucket and reading a
-  copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging, DeleteObjectTagging, the
-  deletes and writing a copy's target. It does not include read. Either allows ListMultipartUploads, GetBucketLocation
-  and GetBucketVersioning
-- DeleteBucket, the ACL calls, the [CORS](#cors) and [lifecycle](#lifecycle-rules) calls and those on a bucket's
-  [policy, public access block and Object Ownership](#public-reads) are the owner's alone. Every account may create
-  buckets, and lists its own
+- Read allows GetObject, HeadObject, GetObjectTagging, GetObjectAttributes, ListObjects, ListObjectVersions,
+  HeadBucket and reading a copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging,
+  DeleteObjectTagging, the deletes and writing a copy's target. It does not include read. Either allows
+  ListMultipartUploads, GetBucketLocation and GetBucketVersioning
+- DeleteBucket, PutBucketVersioning, any DELETE that names a [version](#versioning), the ACL calls, the [CORS](#cors)
+  and [lifecycle](#lifecycle-rules) calls and those on a bucket's [policy, public access block and Object
+  Ownership](#public-reads) are the owner's alone. Every account may create buckets, and lists its own
 - Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for every account.
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
 - The check comes before anything about the bucket's content, and before the request's body is read, except that
@@ -159,6 +159,38 @@ A client that repeats a conditional PutObject it had already won, its answer los
 now fails the condition (unless that object meets it, as any does `If-Match: *`). It can read the object back and
 compare. A repeated CompleteMultipartUpload answers the object it made, while the key still holds it.
 
+## Versioning
+
+A bucket can keep every version of its objects, so that an overwrite or a delete loses nothing. The owner turns it on
+with PutBucketVersioning (`Enabled`), and can only suspend it again (`Suspended`); GetBucketVersioning answers an empty
+document for a bucket whose versioning was never set.
+
+```
+aws s3api put-bucket-versioning --endpoint-url http://127.0.0.1:9000 --bucket photos \
+  --versioning-configuration Status=Enabled
+aws s3api list-object-versions --endpoint-url http://127.0.0.1:9000 --bucket photos
+```
+
+- While `Enabled`, a write makes a new version with an id of 32 hex digits, and a DELETE without a `versionId` makes a
+  delete marker, over which the object is `404 NoSuchKey`. While `Suspended`, both make the `null` version, which
+  replaces the one the key had; other versions stay
+- `versionId` is taken by GET, HEAD, DELETE, the tagging and ACL calls, GetObjectAttributes, DeleteObjects and
+  `x-amz-copy-source`. Copying an old version onto its own key restores it
+- `x-amz-version-id` goes on what reads or writes a version in a bucket whose versioning was set (a write while
+  `Suspended` sends none). UploadPartCopy's `x-amz-copy-source-version-id` is not sent once the answer has begun with
+  the [keep-alive](#uploadpartcopy) `200`
+- Rights: reading versions and listing them need read, changing a version's tags write. A DELETE with a `versionId`,
+  which removes that version for good, is the owner's alone, as are the ACL of a version and the setting. A grant of
+  write thus overwrites and deletes but destroys no history. That includes `versionId=null` in a bucket whose versioning
+  was never set, which needs no more than write without the `versionId`
+- A policy or a bucket ACL that lets everyone read or list does not cover old versions. A version's own ACL gives
+  reading it, as an object's does
+- DeleteBucket needs every version and delete marker gone
+- MFA delete is `NotImplemented`. Object Lock and replication are not served
+- A backend implements it with `getBucketVersioning`, `putBucketVersioning`, `listObjectVersions` and the `versionId` of
+  its requests. Without them versioning cannot be turned on, and a backend that keeps no versions must itself refuse
+  every `versionId` (`NotImplemented`): the core passes each on as sent
+
 ## CopyObject
 
 A `PUT` with `x-amz-copy-source` copies an object, within a bucket or between buckets, onto itself included (with
@@ -221,9 +253,11 @@ those of the areas before it: `BucketConformance`, `ObjectConformance`, `Listing
 `MultipartConformance`, `CopyConformance` (for a backend with `copyObject`), `PartCopyConformance`,
 `AccessConformance`, `CorsConformance` (for a backend that keeps CORS rules), `PublicAccessConformance` (for one that
 keeps policies and public access blocks), `AclConformance` (for one that keeps Object Ownership and ACLs),
-`TagConformance` (for one that keeps tags), `AttributesConformance` (for one that lists parts), then
+`TagConformance` (for one that keeps tags), `AttributesConformance` (for one that lists parts),
 `LifecycleConformance` (for one that keeps lifecycle rules; override `runLifecycle` to do a run as of a given time, else
-the tests of what a run deletes are cancelled). `StorageBackendConformance` has them all.
+the tests of what a run deletes are cancelled), then `VersioningConformance` (for one that keeps versions; one that
+does not overrides `keepsVersions` with false, which cancels those tests and checks instead that it refuses a
+`versionId`). `StorageBackendConformance` has them all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -345,7 +379,11 @@ aws s3api put-bucket-lifecycle-configuration --endpoint-url http://127.0.0.1:900
 - `AbortIncompleteMultipartUpload` goes by the upload's key and age, so it takes no tag or size
 - GET, HEAD, PutObject, CopyObject and CompleteMultipartUpload answer `x-amz-expiration` if a rule would expire the
   object: `expiry-date="Fri, 23 Dec 2012 00:00:00 GMT", rule-id="logs"`, the id URL-encoded
-- `ExpiredObjectDeleteMarker` and `NoncurrentVersionExpiration` are kept and shown, and do nothing without versioning
+- With [versioning](#versioning), `Expiration` by `Days` or `Date` deletes the current object as a DELETE does, so it
+  makes a delete marker while `Enabled`. `NoncurrentVersionExpiration` removes a version once `NoncurrentDays` have
+  passed since it stopped being current (its age counts from then, not from its write), keeping the newest
+  `NewerNoncurrentVersions` (1 to 100) of those no longer current. A delete marker with no version under it goes by
+  `ExpiredObjectDeleteMarker`, or by `Days` or `Date` as an object. `x-amz-expiration` is for current versions only
 - Refused: `Transition` and `NoncurrentVersionTransition` (`501 NotImplemented`: there is one storage class); a `Filter`
   with several elements outside `And`, an element that is not known and an XML attribute (`MalformedXML`), so that no
   rule matches more than its writer meant. `x-amz-abort-date` and `x-amz-abort-rule-id` are not sent
@@ -380,7 +418,8 @@ mountpoint-s3 scripts mount a bucket with FUSE, work through files, and unmount 
 delete files. The s3fs one also renames, chmods and touches them, which s3fs does with CopyObject (Mountpoint refuses
 these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `registry`) with its `s3` storage driver on
 the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it
-needs `uv` to make and remove its bucket.
+needs `uv` to make and remove its bucket. The rclone and `mc` ones also go through versioning: rclone reads old versions
+with `--s3-versions` (it cannot turn versioning on, so `curl` does), and `mc` turns it on and undoes a delete.
 
 Seven scripts take an application through its life cycle with small data. All need `uv`, which fetches the Python
 clients (at fixed versions, but for boto3), and each makes and removes a bucket of its own:
@@ -419,13 +458,14 @@ scripts/smoke/thanos.sh
 [ceph/s3-tests](https://github.com/ceph/s3-tests). It needs `uv` and a checkout at `../ceph/src/test/rgw/s3-tests`
 (or `S3TESTS_DIR`). A day of a lifecycle rule lasts `S3TESTS_LC_DAY` seconds in the run (default 10). It asks the server
 for the account id of each of its keys, then writes `target/s3-tests/junit.xml` and compares it with
-`scripts/s3-tests/phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes, CopyObject and what
-followed them), as one list: it fails only if a listed test did not pass, and names the tests that pass but are not
-listed yet. To add them to the Phase 2 list, run
+`scripts/s3-tests/phase1-pass-list.txt`, `phase2-pass-list.txt` (conditional writes and deletes, CopyObject and what
+followed them) and `phase3-pass-list.txt` (versioning), as one list: it fails only if a listed test did not pass, and
+names the tests that pass but are not listed yet. To add them to the Phase 3 list, run
 
 ```
 python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml \
-  --pass-list scripts/s3-tests/phase1-pass-list.txt --pass-list scripts/s3-tests/phase2-pass-list.txt --update
+  --pass-list scripts/s3-tests/phase1-pass-list.txt --pass-list scripts/s3-tests/phase2-pass-list.txt \
+  --pass-list scripts/s3-tests/phase3-pass-list.txt --update
 ```
 
 (it only adds, to the last list given; a test is removed from a list by hand).
@@ -434,7 +474,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-29, 402 of 998 tests pass (40.3%). Most failures are features outside Phase 1 (versioning, public writes
+As of 2026-12-29, 455 of 998 tests pass (45.6%). Most failures are features outside Phase 1 (public writes
 and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the

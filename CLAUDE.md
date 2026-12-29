@@ -13,12 +13,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget; attribute values dropped but `xsi:type`, `XmlElement.hasAttributes` says whether there were any) |
 | `core`  | `io.github.aspen_ddp.asyncs3.json`  | Strict JSON reader (`JsonReader`): a name given twice is an error, at most 32 levels deep |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `LifecycleOperations` (the three calls), `LifecycleDocument` (their XML), `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `LifecycleOperations` (the three calls), `LifecycleDocument` (their XML), `VersioningOperations`, `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `Requester` (an `AccountId`, or `Anonymous`), `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`, `LifecycleConfiguration` and its rules, which judges what expires and what is aborted), `Listing`, `InMemoryBackend` |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`, `BucketVersioning`, `ListedVersion`, `LifecycleConfiguration` and its rules, which judges what expires and what is aborted), `Listing`, `InMemoryBackend` (its objects in `InMemoryVersions`) |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance`, `LifecycleConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance`, `LifecycleConformance`, `VersioningConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -50,15 +50,16 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   In the query, `+` decodes to a space (as rgw does); a parameter without `=` has value `""`. Bad escapes, invalid
   UTF-8 or an empty bucket → `InvalidURI`; a key over 1024 UTF-8 bytes → `KeyTooLongError`
 - `OPTIONS` is a CORS preflight and never routed (below). Methods other than `GET HEAD PUT POST DELETE`, or anything but
-  `GET` on `/` → `MethodNotAllowed` (with `Method` and `ResourceType`). Known subresources outside Phase 1
+  `GET` on `/` → `MethodNotAllowed` (with `Method` and `ResourceType`). Known subresources not served
   (a bucket's `?tagging`, `?website`, `?logging`, ...; one that is served, with a method it is not served for, as
-  `PUT` of `?versioning`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`, or
+  `DELETE` of `?versioning`), POST uploads → `NotImplemented` (501). `PUT` with `uploadId` is always `UploadPart`, or
   `UploadPartCopy` with `x-amz-copy-source` (even without `partNumber`); any other `PUT` of an object with
   `x-amz-copy-source` is `CopyObject`. Other query parameters (`x-id`, `response-*`, `versionId`) do not affect routing
 - `GET`, `PUT` and `DELETE` of a bucket's `?cors` are GetBucketCors, PutBucketCors and DeleteBucketCors, routed before
   the other PUTs and DELETEs, so that none of them creates or deletes the bucket. So are those of `?policy`
   (Get/Put/DeleteBucketPolicy) and `?publicAccessBlock` (Get/Put/DeletePublicAccessBlock), and `GET` of `?policyStatus`
-  (GetBucketPolicyStatus), and of `?lifecycle` (Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle). One
+  (GetBucketPolicyStatus), of `?lifecycle` (Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle), of
+  `?versioning` (`GET` and `PUT`: Get/PutBucketVersioning) and `GET` of `?versions` (ListObjectVersions). One
   subresource is served at a time, of a bucket or an object
 - Of an object, `GET` and `PUT` of `?acl` are Get/PutObjectAcl; `GET`, `PUT` and `DELETE` of `?tagging`
   Get/Put/DeleteObjectTagging; `GET` of `?attributes` GetObjectAttributes. They are routed before the other methods, so
@@ -172,16 +173,22 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   it here. `BucketAccess` also holds what the bucket's policy gives everyone and its ACL and Object Ownership (below).
   The owner may do everything; a grant allows, for the whole bucket (an object's writer gets no rights by it):
   - `Read`: GetObject, HeadObject, GetObjectTagging, GetObjectAttributes (which needs `s3:GetObject` and
-    `s3:GetObjectAttributes`), ListObjects, HeadBucket; a copy's source
+    `s3:GetObjectAttributes`), ListObjects, ListObjectVersions (`s3:ListBucketVersions`), HeadBucket; a copy's source
   - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
     PutObjectTagging, DeleteObjectTagging, DeleteObject, each key of DeleteObjects; a copy's target. A PUT,
     CreateMultipartUpload or CopyObject that sends tags needs `s3:PutObjectTagging` too
   - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning
-  - the owner alone: DeleteBucket, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors (the actions
-    `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`), Get/Put/DeleteBucketPolicy,
+  - of a request that names a version (`Authorization.ofVersion`), the action is its version counterpart:
+    `s3:GetObjectVersion`, `s3:GetObjectVersionTagging` and `s3:GetObjectVersionAttributes` are the owner's and
+    `Read`'s; `s3:PutObjectVersionTagging` and `s3:DeleteObjectVersionTagging` the owner's and `Write`'s;
+    `s3:DeleteObjectVersion` (any DELETE with a `versionId`, `null` included), `s3:GetObjectVersionAcl` and
+    `s3:PutObjectVersionAcl` the owner's alone, so a `Write` grant destroys no version. Neither a policy nor a bucket
+    ACL gives any of them, nor `s3:ListBucketVersions`; a version's own ACL gives `s3:GetObjectVersion`
+  - the owner alone: DeleteBucket, PutBucketVersioning, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors
+    (the actions `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`), Get/Put/DeleteBucketPolicy,
     GetBucketPolicyStatus, Get/Put/DeletePublicAccessBlock (`s3:GetBucketPublicAccessBlock` and, for Put and Delete
-    alike, `s3:PutBucketPublicAccessBlock`), Get/Put/DeleteBucketOwnershipControls (`s3:GetBucketOwnershipControls`
-    and, for Put and Delete alike, `s3:PutBucketOwnershipControls`)
+    alike, `s3:PutBucketPublicAccessBlock`), Get/Put/DeleteBucketOwnershipControls (`s3:GetBucketOwnershipControls` and,
+    for Put and Delete alike, `s3:PutBucketOwnershipControls`)
   - every account: CreateBucket, ListBuckets (which lists its own buckets only)
   A refusal is `403 AccessDenied` (DeleteObjects answers `200` with it per key); a missing bucket is `NoSuchBucket`
   for every account, and for the unsigned reads (above). `x-amz-expected-bucket-owner`, and
@@ -206,6 +213,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `s3:GetObjectAttributes` is held), someone who may list but not read by grant or policy gets `NoSuchKey` while ACLs
   are on and not ignored, as the entry is looked up for the object's ACL, and `AccessDenied` otherwise, refused before
   it
+  - A version that is missing or a delete marker (`NoSuchVersion`, `405`) is told of only to who may list the bucket's
+    versions; who may not gets `AccessDenied`, and none of the marker headers. A `NoSuchKey` behind which is a marker
+    loses those headers for who may list the bucket but not its versions
 - Object Ownership (`OwnershipOperations`): `BucketOwnerEnforced` turns ACLs off and is a new bucket's (CreateBucket
   takes `x-amz-object-ownership`, another value or two → `InvalidArgument`); `BucketOwnerPreferred` and `ObjectWriter`
   have them on, as has a bucket whose setting was deleted. `?ownershipControls`: PUT `200`, one `Rule` with one
@@ -239,6 +249,28 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `JudgedRead` passes the third to the backend, and judges the info it is shown before conditions, ranges and part
   numbers; an answer whose info was not judged is refused. Every other operation counts it as refused. The ACL gives
   `s3:GetObject` alone: an object public by its ACL only shows neither its tags nor its attributes to the public
+- Versioning (`VersioningOperations`, `ListOperations.listObjectVersions`):
+  - PUT `?versioning` (owner): a `VersioningConfiguration`, at most 64 KiB, with `Status` `Enabled` or `Suspended`;
+    `MfaDelete` `Disabled` is taken, `Enabled` is `NotImplemented`; no `Status` → `400
+    IllegalVersioningConfigurationException`, anything else in it `MalformedXML`; the bucket is checked before the body is
+    read. `200`. GET `?versioning`: the `Status`, or an empty document if never set
+  - `?versions`: `ListVersionsResult` of `Version` and `DeleteMarker` elements in one order, by key and then newest
+    first, `IsLatest`, `CommonPrefixes`, paging by `key-marker` and `version-id-marker` (without `key-marker`:
+    `InvalidArgument`), `NextKeyMarker` and `NextVersionIdMarker`, `encoding-type` as ListObjects. A bucket never
+    versioned lists its objects with the id `null`
+  - `versionId` (and `?versionId=` of `x-amz-copy-source`) is passed to the backend as sent, the empty one included,
+    which judges it: not an id → `400 InvalidArgument`. No such version: a read, tags or ACL → `404 NoSuchVersion`,
+    DELETE → `204`. GET or HEAD of a marker by its id → `405 MethodNotAllowed` with `x-amz-delete-marker: true` and
+    `Last-Modified`; without an id, over a current marker → `404 NoSuchKey` with `x-amz-delete-marker: true` and
+    `x-amz-version-id`. Tags, ACL or attributes of a marker, or a marker as a copy's source → `405`, without an id
+    `NoSuchKey`; a copy's source by a marker's id → `InvalidRequest`. In DeleteObjects an empty `VersionId` is none
+  - `x-amz-version-id` on what reads or writes a version in a bucket whose versioning was set; a PUT, copy or Complete
+    that makes the null version sends none. DELETE answers the id of the marker it made or of the version it removed,
+    with `x-amz-delete-marker: true` if that is a marker. A copy also sends `x-amz-copy-source-version-id`;
+    UploadPartCopy does too, but not once its keep-alive answer has begun
+  - A DELETE's conditions apply to the version it names, or to the current object; with a condition and no current
+    object it succeeds and writes no marker. A copy onto itself without `REPLACE` is allowed with a `versionId`: it
+    restores that version
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
   apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules, ACL, ownership and
@@ -250,9 +282,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   DeleteObjects' is per key. A read's pass may leave it to the object's ACL: `select`, or a copy's `selectSource`, must
   be shown the info, again after any later call of that `authorize`.
   Phase 1
-  backends refuse a later-phase field that is set
-  (`versionId`, ...) with `NotImplemented`; `copyObject` has a default that refuses it, so
-  backends need not implement it. `getBucketCors` (`Option[CorsConfiguration]`), `putBucketCors` (replaces all rules)
+  backends refuse a later-phase field that is set with `NotImplemented`; `copyObject` has a default that refuses it, so
+  backends need not implement it. A backend that keeps no versions must refuse every `versionId`, in DeleteObjects by
+  failing the whole call before anything is deleted: the core passes each on as sent. `getBucketVersioning` (`None`: never
+  set), `putBucketVersioning` and `listObjectVersions` have defaults as lifecycle's (get answers `None`, the others
+  `NotImplemented`); `putObjectAcl` and `putObjectTags` answer the id of the version changed, `None` in a bucket whose
+  versioning was never set. `getBucketCors` (`Option[CorsConfiguration]`), `putBucketCors` (replaces all rules)
   and `deleteBucketCors` (succeeds without rules) keep a bucket's CORS rules, which go with the bucket; a put or delete
   that completed is seen by every call that begins later. Their defaults: get checks through `headBucket` and answers
   `None`, the others are `NotImplemented`. The handler also calls `getBucketCors` with `Authorize.Always`, for
@@ -303,8 +338,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `200` in `us-east-1`, changing nothing whatever ACL or ownership is asked for, else `409 BucketAlreadyOwnedByYou`;
     another owner's → `409 BucketAlreadyExists`
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
-  - DeleteBucket `204` (`BucketNotEmpty` if it holds objects; uploads in progress are discarded); HeadBucket `200`
-    with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for `us-east-1`); GetBucketVersioning (`GET ?versioning`, routed before the NotImplemented subresources) needs the bucket and answers an empty `VersioningConfiguration` (PutBucketVersioning stays NotImplemented)
+  - DeleteBucket `204` (`BucketNotEmpty` if it holds objects, versions or delete markers; uploads in progress are
+    discarded); HeadBucket `200` with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for
+    `us-east-1`); the versioning calls are below
   - ListBuckets: the requester's buckets by name, `Owner` ID and DisplayName = the account id, `CreationDate`
     `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, `BucketRegion`; `prefix` (echoed) and `bucket-region` filter; `max-buckets` (1..10000, else `InvalidArgument`) pages with a `ContinuationToken` (the listing token format) while more remain; without it, all buckets
 - Objects (`ObjectOperations`; owner = the requester's account):
@@ -335,8 +371,7 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     overflow) is ignored. `first >= size`, `-0`, or any range of an empty object → `416 InvalidRange`; `last` clipped;
     `206` with `Content-Range: bytes f-l/size` (HEAD too)
   - `x-amz-tagging-count` on GET and HEAD, of a range or part too, if the object has tags and the caller may read them
-  - `versionId=null` is the current object, any other → `InvalidArgument` (GET, HEAD, DELETE, the tagging calls,
-    GetObjectAttributes); `partNumber=N` on GET/HEAD
+  - `versionId` as above (Versioning); `partNumber=N` on GET/HEAD
     (as UploadPart's, else `InvalidArgument`; with `Range` → `InvalidRequest`) reads one part: the conditions apply,
     then a `206` with `Content-Range` and `x-amz-mp-parts-count` for a multipart object (HEAD reads it through
     `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
@@ -349,9 +384,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `If-Modified-Since` is ignored
 - CopyObject (`CopyOperation`; the request's body is not used; owner = the requester):
   - `x-amz-copy-source` is `[/]bucket/key`, percent-decoded (a `+` stays a `+`), with an optional `?versionId=`, split
-    off before decoding; `null` is the current object. Another version, no key, or bad encoding → `InvalidArgument`
+    off before decoding, which names the version to copy. No key, or bad encoding → `InvalidArgument`
   - `x-amz-metadata-directive`: `COPY` (the default) keeps the source's metadata whatever was sent, `REPLACE` takes
-    the request's, anything else → `InvalidArgument`. Onto itself without `REPLACE` → `InvalidRequest`
+    the request's, anything else → `InvalidArgument`. Onto itself without `REPLACE` → `InvalidRequest`, unless the source
+    names a `versionId`
   - `x-amz-tagging-directive`, independent of the metadata's: `COPY` (the default) gives the copy the source's tags and
     ignores `x-amz-tagging`, `REPLACE` the request's, or none; anything else → `InvalidArgument`. Replacing the tags
     alone onto itself is still `InvalidRequest`. With `COPY`, a source that has tags needs `s3:GetObjectTagging`, judged
@@ -407,10 +443,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `Object` are its `condition`, as DeleteObject's headers; one that does not parse, is given twice or holds
     elements makes the whole request `MalformedXML`. `Quiet` is on when its trimmed text is `true` in any case.
     Keys are taken untrimmed; an empty `VersionId` is none
-  - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`, a
-    `VersionId` other than `null` → `InvalidArgument` (`null` is the current object). The backend gets the rest
-    in one `deleteObjects` call, even when none remain. Results not matching the identifiers sent, one each in
-    order, are a broken backend contract → `InternalError`
+  - Per-key errors from the core, never sent to the backend: a key over 1024 UTF-8 bytes → `KeyTooLongError`. The
+    backend, which judges version ids, gets the rest in one `deleteObjects` call, even when none remain. Results not
+    matching the identifiers sent, one each in order, are a broken backend contract → `InternalError`
   - `200` `DeleteResult`, one entry per `Object` in request order: `Deleted` (`Key`, `VersionId` when sent,
     `DeleteMarker`/`DeleteMarkerVersionId` when the backend reports a marker), left out when quiet; `Error`
     (`Key`, `VersionId` when sent, `Code`, `Message`) always. Ignored: `x-amz-mfa`,
@@ -654,7 +689,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   that races the block; over all but CORS); ACLs (ownership and both kinds of ACL, what they give and when it ends;
   over all but CORS and the policy); tags (set by each kind of write, copied, changed; over multipart); attributes
   (`listObjectParts`; over multipart); lifecycle (the three calls, what a run deletes and aborts, the expiration that
-  writes and reads answer; over multipart). A run is asked for through `runLifecycle(bucket, now)`, so no test waits
+  writes and reads answer; over multipart); versioning (the setting, ids and delete markers, every call with a
+  `versionId`, ListObjectVersions, restoring; over copy, part copy, the listing of parts, tags and ACLs; with
+  `keepsVersions` false its tests are cancelled, and instead check that every `versionId` is refused). A run is asked
+  for through `runLifecycle(bucket, now)`, so no test waits
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -664,7 +702,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `PerTestBackendConformanceSuite` (a fresh backend per test on the serial context, in `AspenShapedSuite`, a copy of
   `IntegrationTestSuite`'s members: catches bounded blocking and name clashes); `BucketStageConformanceSuite`,
   `ObjectStageConformanceSuite` and `ListingStageConformanceSuite` (over `StagedBackend`, which refuses later
-  areas' operations, a `partNumber` read counting as multipart: each area stands alone); `ConformanceSupportSuite` (timeout and `settle()` semantics)
+  areas' operations, a `partNumber` read counting as multipart: each area stands alone); `UnversionedConformanceSuite`
+  (a backend with `keepsVersions` false); `ConformanceSupportSuite` (timeout and `settle()` semantics)
 
 ## Build and test
 
@@ -699,6 +738,9 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   HEAD; and it opens the bucket with a policy, reads it without a key and closes it with the block. The `mc` script does
   so with `mc anonymous`, lifting the block with `curl --aws-sigv4`, as `mc` cannot, for a prefix and then for the
   bucket
+- The `rclone` script turns versioning on with `curl`, overwrites and deletes a file, reads the old versions with
+  `--s3-versions` and removes them with `backend cleanup-hidden`; the `mc` one does `version enable`, `ls --versions`,
+  `rm`, `undo` and `rm --versions`
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too
@@ -722,8 +764,7 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   UploadPartCopy in one part (with more, s3fs 1.96 and 1.97 fail on any server: s3fs-fuse issue 2989);
   mountpoint-s3 refuses them. Both FUSE scripts check what the mount wrote through the AWS CLI;
   `aws s3api list-objects-v2` needs `--no-paginate` for `KeyCount` on an empty bucket (the CLI's paginator drops it)
-- s3-tests cleans up with `list_object_versions` (versioning, outside Phase 1); `scripts/s3-tests/cleanup_shim.py`, a
-  pytest plugin, swaps in a ListObjectsV2 listing for cleanup only. It also opens every bucket an S3 client of `boto3`
+- `scripts/s3-tests/cleanup_shim.py`, a pytest plugin, opens every bucket an S3 client of `boto3`
   makes, as Ceph's buckets start unblocked with ACLs on: CreateBucket without a public ACL, DeletePublicAccessBlock,
   DeleteBucketOwnershipControls (unless an ownership was named), then PutBucketAcl for the ACL held back. The defaults,
   blocked and off, are the conformance suite's to check
@@ -731,8 +772,9 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   the server for (`ListBuckets`' `Owner`), so it works against any server;
   `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
-- There are two pass lists, `phase1-pass-list.txt` and `phase2-pass-list.txt` (conditional writes and deletes,
-  CopyObject, and what later work made pass, CORS and policies among it), checked as one (`report.py --pass-list`,
+- There are three pass lists, `phase1-pass-list.txt`, `phase2-pass-list.txt` (conditional writes and deletes,
+  CopyObject, and what later work made pass, CORS and policies among it) and `phase3-pass-list.txt` (versioning), checked
+  as one (`report.py --pass-list`,
   repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
-  replaces both
+  replaces all three
 - A pass list is the tests that passed in two consecutive runs; a run never modifies the ceph checkout

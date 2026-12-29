@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs ceph/s3-tests (test_s3.py and test_headers.py) against the standalone in-memory server and compares the result
-# with the Phase 1 and Phase 2 pass lists. Exits 1 if a pass-listed test did not pass; failing tests outside the lists
+# with the Phase 1, 2 and 3 pass lists. Exits 1 if a pass-listed test did not pass; failing tests outside the lists
 # are expected. Exits 2 if pytest did not complete a run.
 #
 #   scripts/s3-tests/run.sh                    # the full run (several minutes)
@@ -10,10 +10,10 @@
 # scripts/lib/keys.sh) instead of starting the standalone one. S3TESTS_EXCEPTIONS=<file> lists pass-listed tests that
 # are known gaps of that server ("node-id  # reason" per line); see report.py --exceptions.
 #
-# Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (one list, in place of both
-# scripts/s3-tests/phase1-pass-list.txt and phase2-pass-list.txt), S3TESTS_LC_DAY (default 10: how many seconds a day
-# of a lifecycle rule lasts, given to the standalone server and to the tests; a server at S3_ENDPOINT must have been
-# started with that day). Needs uv; the first run builds a venv in
+# Environment: S3TESTS_DIR (default ../ceph/src/test/rgw/s3-tests), S3TESTS_PASS_LIST (one list, in place of
+# scripts/s3-tests/phase1-pass-list.txt, phase2-pass-list.txt and phase3-pass-list.txt), S3TESTS_LC_DAY (default 10: how
+# many seconds a day of a lifecycle rule lasts, given to the standalone server and to the tests; a server at S3_ENDPOINT
+# must have been started with that day). Needs uv; the first run builds a venv in
 # target/s3-tests-venv.
 # Output: target/s3-tests/{junit.xml,pytest.log,s3tests.conf}. The ceph checkout is left untouched.
 set -euo pipefail
@@ -24,7 +24,8 @@ if [[ -n "${S3TESTS_PASS_LIST:-}" ]]; then
   pass_lists=(--pass-list "$S3TESTS_PASS_LIST")
 else
   pass_lists=(--pass-list "$REPO_ROOT/scripts/s3-tests/phase1-pass-list.txt"
-    --pass-list "$REPO_ROOT/scripts/s3-tests/phase2-pass-list.txt")
+    --pass-list "$REPO_ROOT/scripts/s3-tests/phase2-pass-list.txt"
+    --pass-list "$REPO_ROOT/scripts/s3-tests/phase3-pass-list.txt")
 fi
 [[ -f "$S3TESTS_DIR/s3tests/functional/test_s3.py" ]] || {
   echo "run.sh: no s3-tests checkout at $S3TESTS_DIR (set S3TESTS_DIR)" >&2; exit 2; }
