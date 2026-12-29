@@ -475,7 +475,7 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-29, 455 of 998 tests pass (45.6%). Most failures are features outside Phase 1 (public writes
+As of 2026-12-29, 460 of 998 tests pass (46.1%). Most failures are features outside Phase 1 (public writes
 and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
