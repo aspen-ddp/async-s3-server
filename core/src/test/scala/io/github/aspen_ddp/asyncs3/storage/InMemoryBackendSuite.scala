@@ -5,7 +5,8 @@ import io.github.aspen_ddp.asyncs3.body.{BodyDigests, ChecksumAlgorithm}
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
-import java.time.{Clock, Instant, ZoneOffset}
+import java.time.temporal.ChronoUnit
+import java.time.{Clock, Instant, ZoneId, ZoneOffset}
 import org.scalatest.funsuite.AnyFunSuite
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
@@ -18,6 +19,47 @@ class InMemoryBackendSuite extends AnyFunSuite:
   given ExecutionContext = ExecutionContext.global
 
   private def await[T](f: Future[T]): T = Await.result(f, 5.seconds)
+
+  /** A clock that stands where it was last put */
+  private final class SettableClock(var time: Instant) extends Clock:
+    def instant(): Instant = time
+    def getZone: ZoneId = ZoneOffset.UTC
+    override def withZone(zone: ZoneId): Clock = this
+
+  test("a version's age counts from when it stopped being current, and a marker's from when it was made"):
+    val start = Instant.parse("2025-01-01T12:00:00Z")
+    val clock = SettableClock(start)
+    val backend = InMemoryBackend(clock)
+    def put(key: String): String =
+      val body = key.getBytes("UTF-8")
+      val digests = BodyDigests(body.length.toLong, new Array[Byte](16), None)
+      await(backend.putObject(PutObjectRequest(Always, "b1", key, body.length.toLong, ByteStream(body),
+        Future.successful(digests), Owner))).versionId.get
+    /** The key and id of every version, and whether it is a marker */
+    def versions(): Vector[(String, String, Boolean)] =
+      await(backend.listObjectVersions(ListObjectVersionsRequest(Always, "b1"))).versions.map:
+        case ListedVersion.Object(info, _) => (info.key, info.versionId.get, false)
+        case ListedVersion.Marker(key, id, _, _, _) => (key, id, true)
+    def later(days: Int): Instant = clock.time.plus(days, ChronoUnit.DAYS)
+    await(backend.createBucket(CreateBucketRequest("b1", Owner)))
+    await(backend.putBucketVersioning(PutBucketVersioningRequest(Always, "b1", BucketVersioning.Enabled)))
+    await(backend.putBucketLifecycle(PutBucketLifecycleRequest(Always, "b1", LifecycleConfiguration(Vector(
+      LifecycleRule("old", enabled = true, LifecycleFilter(),
+        noncurrentExpiration = Some(NoncurrentExpiration(1, None))),
+      LifecycleRule("marker", enabled = true, LifecycleFilter(Some("m")), Some(LifecycleExpiration.Days(10))))))))
+    val oldK = put("k")
+    val oldM = put("m")
+    clock.time = later(30)
+    val newK = put("k")
+    val marker = await(backend.deleteObject(DeleteObjectRequest(Always, "b1", "m"))).versionId.get
+    val all = Vector(("k", newK, false), ("k", oldK, false), ("m", marker, true), ("m", oldM, false))
+    backend.runLifecycle(clock.time)
+    assert(versions() == all)
+    backend.runLifecycle(later(3))
+    // The marker is alone now, but not yet 10 days old, though the object under it was
+    assert(versions() == Vector(("k", newK, false), ("m", marker, true)))
+    backend.runLifecycle(later(12))
+    assert(versions() == Vector(("k", newK, false)))
 
   test("a bucket's creation time comes from the clock"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123Z"), ZoneOffset.UTC)

@@ -216,6 +216,15 @@ class LifecycleSuite extends AnyFunSuite:
     assert(noncurrent(Seq(rule(expiration = Some(ExpiredDeleteMarker(true)))), None).isEmpty)
     for days <- Seq(0, -1) do assert(noncurrent(Seq(noncurrentRule(days))).isEmpty, days)
 
+  test("noncurrent: NewerNoncurrentVersions below 1, as a damaged record, removes nothing and adds no prefix"):
+    for n <- Seq(0, -1) do
+      val broken = noncurrentRule(1, newer = Some(n), id = "broken")
+      for newer <- Seq(0, 5); content <- Seq(Content, None) do
+        assert(noncurrent(Seq(broken), content, newer).isEmpty, (n, newer, content))
+      val alone = LifecycleConfiguration(Vector(broken))
+      assert(alone.noncurrentPrefixes.isEmpty && alone.mostNewerVersions == 0, n)
+      assert(noncurrent(Seq(broken, noncurrentRule(2))) == at("2014-01-18T00:00:00Z"), n)
+
   test("marker: ExpiredDeleteMarker(true) removes it at once, false not at all"):
     assert(marker(rule(expiration = Some(ExpiredDeleteMarker(true)))) ==
       Some(ObjectExpiration(Modified, "r")))

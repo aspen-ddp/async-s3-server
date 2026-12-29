@@ -15,6 +15,11 @@ import scala.concurrent.{Future, Promise}
   *
   * A run is asked for through `runLifecycle`, as of a given time. Without it, the tests that need one are cancelled,
   * as are those of old versions and delete markers without `keepsVersions`.
+  *
+  * A run may be as of any time, and a backend may stamp what it writes in a run with that time or with its clock's, so
+  * the tests assume neither. All they write is new, so they cannot show that a noncurrent version's age counts from
+  * when it stopped being current, not from when it was written, nor a marker's from when it was made. A backend needs a
+  * test of its own for that, over a clock it can set.
   */
 trait LifecycleConformance extends MultipartConformance:
   import LifecycleExpiration.{Date, Days, ExpiredDeleteMarker}
@@ -378,6 +383,8 @@ trait LifecycleConformance extends MultipartConformance:
       other <- putId(name, "b/k")
       archived <- backend.headObject(HeadObjectRequest(Always, name, "a/k", Some(old)))
       named <- backend.headObject(HeadObjectRequest(Always, name, "a/k", Some(current)))
+      got <- backend.getObject(GetObjectRequest(Always, name, "a/k", versionId = Some(old)))
+      _ = got.body.cancel()
       _ <- runIn(0, name)
       early <- versionsOf(name)
       _ <- runIn(3, name)
@@ -389,7 +396,7 @@ trait LifecycleConformance extends MultipartConformance:
       _ <- runIn(3, name)
       again <- versionsOf(name)
     yield
-      assert(archived.expiration.isEmpty)
+      assert(archived.expiration.isEmpty && got.info.expiration.isEmpty)
       assert(named.expiration == rules.expirationOf("a/k", named.size, named.tags, named.lastModified))
       assert(named.expiration.isDefined && kept.expiration.isEmpty)
       assert(early == Vector(objectAt("a/k", current), objectAt("a/k", old), objectAt("b/k", other)))
@@ -408,13 +415,15 @@ trait LifecycleConformance extends MultipartConformance:
       old <- putId(b, "a/k")
       _ <- runIn(3, b)
       first <- versionsOf(b)
-      _ <- runIn(3, b)
+      _ <- runIn(6, b)
       second <- versionsOf(b)
     yield
       assert(first.size == 2 && first.head._3 && first(1) == objectAt("a/k", old))
       assert(second.isEmpty)
 
   versioned("noncurrent expiry keeps the current version and the newest NewerNoncurrentVersions of the others"):
+    // Each version of one key its own content, some too large to be kept inline
+    val contents = Vector.tabulate(5)(n => Array.fill(if n % 2 == 0 then 300 * 1024 else 10 + n)((n + 1).toByte))
     for
       b <- newBucket()
       // The null version, oldest of one key and newest noncurrent one of another
@@ -426,7 +435,7 @@ trait LifecycleConformance extends MultipartConformance:
       _ <- put(b, "a/new-null")
       _ <- versioning(b, BucketVersioning.Enabled)
       newest <- putId(b, "a/new-null")
-      five <- putIds(b, "a/five", 5)
+      five <- oneAfterAnother(contents)(data => putBytes(b, "a/five", data).map(_.versionId.getOrElse(fail("no id"))))
       under <- putIds(b, "a/marker-under", 2)
       among <- mark(b, "a/marker-under")
       over <- putIds(b, "a/marker-under", 2)
@@ -438,10 +447,17 @@ trait LifecycleConformance extends MultipartConformance:
       _ <- runIn(0, b)
       early <- versionsOf(b)
       _ <- runIn(3, b)
+      _ <- settle()
       after <- versionsOf(b)
+      // What is kept reads as it was written, and what is gone is not there
+      read <- oneAfterAnother(five.drop(2)): id =>
+        backend.getObject(GetObjectRequest(Always, b, "a/five", versionId = Some(id))).flatMap(bodyOf)
+      _ <- oneAfterAnother(five.take(2)): id =>
+        failure[S3Error.NoSuchVersion](backend.headObject(HeadObjectRequest(Always, b, "a/five", Some(id))))
       _ <- runIn(3, b)
       again <- versionsOf(b)
     yield
+      assert(read.zip(contents.drop(2)).forall(_.sameElements(_)))
       def objects(key: String, ids: String*) = ids.toVector.map(objectAt(key, _))
       assert(early == before && before.size == 27)
       assert(after ==
@@ -497,6 +513,22 @@ trait LifecycleConformance extends MultipartConformance:
         objectAt("marked", over), markerAt("marked", among)), name)
     .map(_ => succeed)
 
+  versioned("noncurrent expiry counts the newer versions as they were before the run removed any"):
+    val rules = LifecycleConfiguration(Vector(
+      noncurrent(filter = LifecycleFilter(sizeGreaterThan = Some(4))).copy(id = "large"),
+      noncurrent(newer = Some(2), filter = LifecycleFilter()).copy(id = "all but two")))
+    for
+      b <- enabledBucket()
+      _ <- putId(b, "k", "1")
+      middle <- putId(b, "k", "2")
+      _ <- putId(b, "k", "large one")
+      current <- putId(b, "k", "4")
+      _ <- putRules(b, rules)
+      _ <- runIn(3, b)
+      after <- versionsOf(b)
+    // The oldest has two newer ones when the run begins, though one of them goes in it
+    yield assert(after == Vector(objectAt("k", current), objectAt("k", middle)))
+
   versioned("a current marker goes in the same run as the last version under it"):
     val rules = LifecycleConfiguration(Vector(noncurrent(),
       LifecycleRule("marker", enabled = true, LifecycleFilter(Some("a/")), Some(ExpiredDeleteMarker(true)))))
@@ -543,6 +575,9 @@ trait LifecycleConformance extends MultipartConformance:
         version <- putId(b, "a/over")
         over <- mark(b, "a/over")
         lone <- mark(b, "a/lone")
+        // A marker over a marker: the older one is a version left under it
+        first <- mark(b, "a/two")
+        second <- mark(b, "a/two")
         other <- mark(b, "b/lone")
         _ <- putRules(b, ruleOf(filter, expiration))
         _ <- runIn(0, b)
@@ -551,7 +586,8 @@ trait LifecycleConformance extends MultipartConformance:
         after <- versionsOf(b)
       yield
         def left(there: Boolean) = Vector(markerAt("a/lone", lone)).filter(_ => there) ++
-          Vector(markerAt("a/over", over), objectAt("a/over", version), markerAt("b/lone", other))
+          Vector(markerAt("a/over", over), objectAt("a/over", version), markerAt("a/two", second),
+            markerAt("a/two", first), markerAt("b/lone", other))
         assert(now == left(early), name)
         assert(after == left(late), name)
     .map(_ => succeed)

@@ -9,8 +9,8 @@ import scala.concurrent.duration.*
   * `day` is how long a day of a rule lasts, one day but in tests, and at least 1 ms. Midnight is then a multiple of it
   * since the epoch.
   *
-  * An action of less than a day, which no request can ask for, does nothing: a stored record that lost its number reads
-  * as 0, and must not delete data.
+  * An action of less than a day, or keeping fewer than one newer version, which no request can ask for, does nothing: a
+  * stored record that lost its number reads as 0, and must not delete data.
   */
 final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
 
@@ -45,7 +45,7 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
         rule <- rules
         if rule.enabled && content.fold(rule.filter.matchesByKey(key))(rule.filter.matches(key, _, _))
         action <- rule.noncurrentExpiration
-        if action.days >= 1 && action.newerVersions.forall(newer >= _)
+        if acts(action) && action.newerVersions.forall(newer >= _)
       yield ObjectExpiration(midnightAfter(since, action.days, day), rule.id)
 
   /** When an upload begun at `initiated` is to be aborted */
@@ -93,12 +93,15 @@ final case class LifecycleConfiguration(rules: Vector[LifecycleRule]):
     outermost:
       for
         rule <- rules
-        if rule.enabled && rule.noncurrentExpiration.exists(_.days >= 1)
+        if rule.enabled && rule.noncurrentExpiration.exists(acts)
       yield rule.filter.prefix.getOrElse("")
 
   /** The largest `newerVersions` of the enabled rules, 0 without any */
   def mostNewerVersions: Int =
-    rules.filter(_.enabled).flatMap(_.noncurrentExpiration).flatMap(_.newerVersions).maxOption.getOrElse(0)
+    rules.filter(_.enabled).flatMap(_.noncurrentExpiration).filter(acts).flatMap(_.newerVersions).maxOption.getOrElse(0)
+
+  private def acts(action: NoncurrentExpiration): Boolean =
+    action.days >= 1 && action.newerVersions.forall(_ >= 1)
 
   /** When the rule's Days or Date expire what was written at `written` */
   private def expiryByTime(rule: LifecycleRule, written: Instant, day: FiniteDuration): Option[Instant] =
