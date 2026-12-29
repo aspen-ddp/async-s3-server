@@ -147,8 +147,9 @@ itself refuse every write that carries any (`NotImplemented`): nothing else does
 PutObject and CompleteMultipartUpload take `If-Match` (an ETag or `*`) and `If-None-Match: *`; DeleteObject takes
 `If-Match`, `x-amz-if-match-last-modified-time` and `x-amz-if-match-size`, and DeleteObjects the `ETag`,
 `LastModifiedTime` and `Size` of each `Object`. A condition that does not hold is `412 PreconditionFailed`
-(`404 NoSuchKey` for `If-Match` on a write with no object; a delete of a missing key succeeds). The backend judges
-them: `WritePrecondition.check` when it commits a write, `DeleteCondition.check` when it removes an object.
+(`404 NoSuchKey` for `If-Match` on a write with no object; a delete of a missing key succeeds, but one over a current
+delete marker fails every condition, `If-Match: *` too). The backend judges them: `WritePrecondition.check` when it
+commits a write, `DeleteCondition.check` when it removes an object.
 
 Refused with `NotImplemented`: `If-None-Match` with an ETag and `If-Unmodified-Since` on PutObject and
 CompleteMultipartUpload; `If-None-Match` and `If-Unmodified-Since` on DeleteObject. Ignored: `If-Modified-Since` on

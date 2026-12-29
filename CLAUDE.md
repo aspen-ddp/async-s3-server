@@ -268,9 +268,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     that makes the null version sends none. DELETE answers the id of the marker it made or of the version it removed,
     with `x-amz-delete-marker: true` if that is a marker. A copy also sends `x-amz-copy-source-version-id`;
     UploadPartCopy does too, but not once its keep-alive answer has begun
-  - A DELETE's conditions apply to the version it names, or to the current object; with a condition and no current
-    object it succeeds and writes no marker. A copy onto itself without `REPLACE` is allowed with a `versionId`: it
-    restores that version
+  - A DELETE's conditions apply to the version it names, or to the current one. Without a `versionId`, over a current
+    delete marker every condition, `If-Match: *` too, is `412`; over a key with no version it succeeds and writes no
+    marker. A marker named by its id is removed whatever the condition. A copy onto itself without `REPLACE` is allowed
+    with a `versionId`: it restores that version
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
   apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules, ACL, ownership and
@@ -310,7 +311,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   what is copied. Conditional writes and deletes are part of the contract: a `precondition` (`WritePrecondition.check`,
   judged at commit) or `condition` (`DeleteCondition.check`, judged as the object is removed) is honoured, never
   ignored; PUT and Complete over no object fail `If-Match` with
-  `NoSuchKey`, a delete of one succeeds. Bucket `created` and object `lastModified` are kept to the
+  `NoSuchKey`, a delete of one succeeds, but over a current delete marker it fails every condition
+  (`DeleteCondition.overDeleteMarker`). Bucket `created` and object `lastModified` are kept to the
   millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
   serves read-only views of an object's immutable chunks captured under its lock (an overwrite never alters a GET
   under way). Backends own their `ExecutionContext`, may be called concurrently, are strongly
@@ -377,7 +379,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     `getObject` and cancels the body), the whole object (`200`) for part 1 of a PUT object, `InvalidPart` past
     the count. In checksum mode a part shows its own checksum (`ObjectData.partChecksum`) with the object's
     `x-amz-checksum-type` (s3-tests)
-  - DeleteObject `204`, a missing key too, whatever its conditions. `If-Match` (an ETag or `*`),
+  - DeleteObject `204`, a missing key too, whatever its conditions (a current delete marker is `412` for any).
+    `If-Match` (an ETag or `*`),
     `x-amz-if-match-last-modified-time` (an HTTP date or ISO-8601, compared at whole seconds) and
     `x-amz-if-match-size` (`DeleteConditions`; unparsable → `InvalidArgument`) go to the backend as a `condition`,
     all of which must hold, else `412`. `If-None-Match` and `If-Unmodified-Since` → `NotImplemented`;

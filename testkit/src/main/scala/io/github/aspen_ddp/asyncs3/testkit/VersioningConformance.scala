@@ -290,22 +290,47 @@ trait VersioningConformance extends CopyConformance:
     yield assert(headed.lastModified == got.lastModified && !headed.lastModified.isBefore(made.lastModified))
 
   versioned("a DELETE of a missing key makes a marker, two make two; with a condition it makes none"):
-    val condition = Some(DeleteCondition(etag = Some("*")))
+    val conditions = Vector(DeleteCondition(etag = Some("*")), DeleteCondition(etag = Some(NoVersion)),
+      DeleteCondition(lastModified = Some(Instant.EPOCH)), DeleteCondition(size = Some(99)))
     for
       b <- enabledBucket()
-      unmade <- delete(b, "k", condition = condition)
+      unmade <- oneAfterAnother(conditions)(c => delete(b, "k", condition = Some(c)))
+      mentioned <- mentions(b, conditions.map(c => ObjectIdentifier("k", condition = Some(c)))*)
       none <- marker(b, "k")
       first <- deleteMarker(b, "k")
       second <- deleteMarker(b, "k")
-      over <- delete(b, "k", condition = Some(DeleteCondition(size = Some(99))))
       named <- marker(b, "k")
       _ <- remove(b, "k", second)
       left <- marker(b, "k")
       _ <- remove(b, "k", first)
       _ <- deleteBucket(b)
     yield
-      assert(unmade == DeleteResult() && none.isEmpty && over == DeleteResult())
+      assert(unmade.forall(_ == DeleteResult()) && mentioned.forall(_ == Right(DeleteResult())) && none.isEmpty)
       assert(first != second && named.contains(second) && left.contains(first))
+
+  for state <- Seq(BucketVersioning.Enabled, BucketVersioning.Suspended) do
+    versioned(s"a conditional DELETE over a current delete marker fails and adds no marker when $state"):
+      for
+        b <- enabledBucket()
+        made <- put(b, "k", "one")
+        // With an id of its own, so that a marker written when Suspended would be one more
+        deleted <- deleteMarker(b, "k")
+        _ <- version(b, state)
+        before <- versionsPage(b)
+        // All but `*` hold for the object under the marker
+        conditions = Vector(DeleteCondition(etag = Some("*")), DeleteCondition(etag = Some(made.etag)),
+          DeleteCondition(lastModified = Some(made.lastModified)), DeleteCondition(size = Some(made.size)))
+        single <- oneAfterAnother(conditions): c =>
+          failure[S3Error.PreconditionFailed](delete(b, "k", condition = Some(c)))
+        mentioned <- mentions(b, conditions.map(c => ObjectIdentifier("k", condition = Some(c)))*)
+        after <- versionsPage(b)
+        current <- marker(b, "k")
+      yield
+        assert(single.size == 4)
+        assert(mentioned.size == 4)
+        assert(mentioned.forall { case Left(_: S3Error.PreconditionFailed) => true; case _ => false }, mentioned)
+        assert(before.versions.map(brief) == after.versions.map(brief))
+        assert(current.contains(deleted))
 
   versioned("IfNoneMatch passes over a marker, and IfMatch over one is NoSuchKey"):
     for

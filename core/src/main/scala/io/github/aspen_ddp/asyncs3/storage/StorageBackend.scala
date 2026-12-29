@@ -148,7 +148,8 @@ final case class DeleteCondition(
   size: Option[Long] = None):
 
   /** Whether `existing` may be deleted; else `PreconditionFailed` naming the first condition that does not hold, in
-    * the order ETag, time, size. A delete of a missing object is not checked: it succeeds.
+    * the order ETag, time, size. A delete of a missing object is not checked: it succeeds, but over a current delete
+    * marker (`overDeleteMarker`).
     */
   def check(existing: ObjectInfo): Either[S3Error, Unit] =
     def seconds(t: Instant): Instant = t.truncatedTo(ChronoUnit.SECONDS)
@@ -157,6 +158,15 @@ final case class DeleteCondition(
       Left(S3Error.PreconditionFailed("x-amz-if-match-last-modified-time"))
     else if size.exists(_ != existing.size) then Left(S3Error.PreconditionFailed("x-amz-if-match-size"))
     else Right(())
+
+  /** The failure of a delete without a `versionId` whose key's current version is a delete marker: there is no object,
+    * so no condition holds, `"*"` neither. It names the first condition set, in `check`'s order.
+    */
+  def overDeleteMarker: S3Error =
+    S3Error.PreconditionFailed(
+      if etag.isDefined then "If-Match"
+      else if lastModified.isDefined then "x-amz-if-match-last-modified-time"
+      else "x-amz-if-match-size")
 
 /** The object a copy reads from: the key's current version, or the one `versionId` names, which the backend judges as
   * it does `GetObjectRequest.versionId`.
@@ -296,14 +306,15 @@ final case class ObjectPart(partNumber: Int, size: Long, checksum: Option[Checks
 /** `parts` is empty, and `truncated` false, for an object not uploaded in parts. */
 final case class ListObjectPartsResult(info: ObjectInfo, parts: Vector[ObjectPart], truncated: Boolean)
 
-/** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
-  * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
-  * check's error and the object stays.
+/** A DeleteObject. It succeeds when there is no object, whatever its `condition`, but over a current delete marker
+  * (below). With a condition, an object is removed only if `DeleteCondition.check` passes on it at the moment it is
+  * removed; otherwise the call fails with the check's error and the object stays.
   *
   * Without `versionId`, in a bucket whose versioning was never set the object is removed. When it is `Enabled` a delete
   * marker becomes the current version, over a missing key and over another marker too, and every version stays; when
   * `Suspended` the marker is the null version, and replaces the one the key had. The marker's owner is the bucket's.
-  * With a `condition` and no current object, nothing is written.
+  * With a `condition`, a key that has no version succeeds and gets no marker, and one whose current version is a delete
+  * marker fails with `DeleteCondition.overDeleteMarker`, whatever the condition, and nothing is written.
   *
   * With `versionId` that version alone is removed for good, and if it was current the newest one left becomes current;
   * a version that is not there is success, and an id that is not one `InvalidArgument`, as for `GetObjectRequest`. The

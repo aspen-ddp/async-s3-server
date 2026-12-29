@@ -260,7 +260,10 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     versionId.flatMap(invalidId).toLeft(()).flatMap: _ =>
       val named = versionId.fold(b.versions.current(key))(b.versions.find(key, _))
       val existing = named.flatMap(_.content)
-      val checked = (for c <- condition; o <- existing yield c.check(o.info)).getOrElse(Right(()))
+      // A marker named by its id is removed whatever the condition
+      val overMarker = versionId.isEmpty && named.isDefined && existing.isEmpty
+      val checked = condition.fold(Right(())): c =>
+        if overMarker then Left(c.overDeleteMarker) else existing.fold(Right(()))(o => c.check(o.info))
       checked.map: _ =>
         versionId match
           case Some(id) =>
