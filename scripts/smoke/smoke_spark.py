@@ -53,6 +53,7 @@ def session(committer):
         "spark.ui.enabled": "false",
         "spark.local.dir": f"{work}/local",
         "spark.sql.warehouse.dir": f"{work}/warehouse",
+        "spark.hadoop.hadoop.tmp.dir": f"{work}/hadoop",  # s3a keeps there what it is about to upload
         "spark.hadoop.fs.s3a.endpoint": os.environ["S3_ENDPOINT"],
         "spark.hadoop.fs.s3a.endpoint.region": "us-east-1",
         "spark.hadoop.fs.s3a.path.style.access": "true",

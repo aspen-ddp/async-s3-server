@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Thanos smoke test against the standalone in-memory server: a Prometheus whose sidecar uploads a block, twelve
 # blocks of a day in the past uploaded beside it, all queried through a store gateway that starts with an empty disk;
-# then the old ones compacted, queried again, and removed by retention. Exits 77 if thanos, prometheus, promtool or uv is not
-# installed. Written against Thanos 0.42 and Prometheus 3.17.
+# then the old ones compacted, queried again, and removed by retention. Exits 77 if thanos, prometheus, promtool or uv
+# is not installed. Written against Thanos 0.42 and Prometheus 3.17.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/clients.sh"
@@ -75,9 +75,9 @@ ask() { # what to expect: the samples of the past day, the noted one or none
   clients_stop query
   clients_stop store
 }
-compact() { # more arguments of thanos compact
+compact() { # more arguments of thanos compact. --foreground: or Ctrl-C would not reach it
   rm -rf "$work/compact"
-  timeout 120 thanos compact --data-dir="$work/compact" --objstore.config-file="$work/s3.yaml" \
+  timeout --foreground 120 thanos compact --data-dir="$work/compact" --objstore.config-file="$work/s3.yaml" \
     --http-address="127.0.0.1:$compact_http" --consistency-delay=0s --delete-delay=0s --downsampling.disable "$@" \
     > "$work/compact.log" 2>&1 || { echo "FAIL thanos: compact:" >&2; tail -n 40 "$work/compact.log" >&2; exit 1; }
 }

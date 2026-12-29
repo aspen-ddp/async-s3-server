@@ -15,6 +15,13 @@ delta() { # subcommand and its arguments
 }
 delta create
 writers=()
+# A script cut short must not leave them writing to its bucket. The children of these shells are uv, which passes it on
+stop_writers() {
+  local pid
+  for pid in "${writers[@]}"; do pkill -TERM -P "$pid" || true; done
+  for pid in "${writers[@]}"; do wait "$pid" 2>/dev/null || true; done
+}
+standalone_on_exit stop_writers
 for writer in {0..7}; do
   delta append "$writer" &
   writers+=($!)

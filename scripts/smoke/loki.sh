@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Loki smoke test against the standalone in-memory server: lines pushed and flushed to S3, read back by a Loki that
 # starts with an empty disk, then compacted, and those older than the retention deleted. Loki sweeps deleted chunks once
-# a minute, so this takes about two. Exits 77 if loki or uv is not installed. Written against Loki 3.7.
+# a minute, so this takes over one and a half. Exits 77 if loki or uv is not installed. Written against Loki 3.7.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/standalone.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/clients.sh"

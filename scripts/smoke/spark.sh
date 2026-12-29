@@ -15,7 +15,7 @@ else
     if [[ -x "$candidate/bin/java" ]]; then JAVA_HOME=$candidate; break; fi
   done
 fi
-[[ -x "$JAVA_HOME/bin/java" ]] || { echo "SKIP spark: no Java 21 or 17 (SPARK_JAVA_HOME)"; exit 77; }
+[[ -n "$JAVA_HOME" && -x "$JAVA_HOME/bin/java" ]] || { echo "SKIP spark: no Java 21 or 17 (SPARK_JAVA_HOME)"; exit 77; }
 
 standalone_mktemp work
 clients_start
@@ -35,6 +35,7 @@ spark write-classic
 spark write-magic
 spark read
 spark overwrite
-left=$(clients_keys smoke-spark | grep -E '_temporary|__magic' || true)
+keys=$(clients_keys smoke-spark) # apart, or a failed listing would pass for nothing left
+left=$(grep -E '_temporary|__magic' <<<"$keys" || true)
 [[ -z "$left" ]] || { echo "FAIL spark: temporary objects left: $left" >&2; exit 1; }
 clients_pass spark
