@@ -1,6 +1,7 @@
 package io.github.aspen_ddp.asyncs3.testkit
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
+import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
@@ -358,16 +359,24 @@ trait VersioningConformance extends CopyConformance:
     case ListedVersion.Marker(key, id, _, _, latest) => (key, id, latest, true)
 
   versioned("versions are listed by key and then newest first, and pages of any size give each once"):
+    val Seq(first, second) = Seq(ObjectOwner, AccountId.hashOf("SECOND-WRITER"))
     for
       b <- enabledBucket()
-      made <- oneAfterAnother(Seq("c", "a", "b")): k =>
+      made <- oneAfterAnother(Seq("c", "a", "b").zipWithIndex): (k, i) =>
+        def sized(length: Int, owner: AccountId) =
+          putBytes(b, k, bytes(k * length), owner = owner, checksum = Some(ChecksumAlgorithm.CRC32))
         for
-          one <- put(b, k, "one")
+          one <- sized(1 + i, first)
           marked <- deleteMarker(b, k)
-          two <- put(b, k, "three")
+          two <- sized(11 + i, second)
         yield k -> ((one, marked, two))
       whole <- versionsPage(b)
+      objects = whole.versions.collect { case ListedVersion.Object(info, _) => info }
+      heads <- oneAfterAnother(objects)(o => head(b, o.key, o.versionId))
       paged <- oneAfterAnother(Seq(1, 2, 4))(versionPages(b, _))
+      // A key marker alone passes over every version of its key, the archived ones too
+      afterA <- versionsPage(b, afterKey = Some("a"))
+      afterB <- versionsPage(b, afterKey = Some("b"))
     yield
       val expected = made.sortBy(_._1).flatMap: (k, of) =>
         val (one, marked, two) = of
@@ -375,10 +384,61 @@ trait VersioningConformance extends CopyConformance:
       assert(whole.versions.map(brief) == expected && !whole.truncated && whole.commonPrefixes.isEmpty)
       for pages <- paged do assert(pages.flatMap(_.versions) == whole.versions)
       assert(paged.map(_.size) == Vector(9, 5, 3))
-      val objects = whole.versions.collect { case ListedVersion.Object(info, _) => info }
-      assert(objects.map(_.size) == Vector(5L, 3L, 5L, 3L, 5L, 3L))
-      assert(objects.head.etag == made.sortBy(_._1).head._2._3.etag)
-      assert(whole.versions.collect { case m: ListedVersion.Marker => m.lastModified }.size == 3)
+      assert(objects.map(_.etag).distinct.size == 6 && objects.map(_.size).distinct.size == 6)
+      def told(o: ObjectInfo) = (o.key, o.versionId, o.etag, o.size, o.lastModified, o.checksum, o.owner)
+      assert(objects.map(told) == heads.map(told))
+      assert(objects.map(_.owner) == Vector.fill(3)(Vector(second, first)).flatten)
+      assert(afterA.versions == whole.versions.drop(3) && afterB.versions == whole.versions.drop(6))
+
+  versioned("a key whose current version is a delete marker is listed, the marker the latest"):
+    for
+      b <- enabledBucket()
+      a <- putId(b, "a", "one")
+      overOlder <- deleteMarker(b, "a")
+      only <- deleteMarker(b, "b")
+      c <- putId(b, "c", "one")
+      _ <- version(b, BucketVersioning.Suspended)
+      _ <- delete(b, "c")
+      whole <- versionsPage(b)
+      paged <- versionPages(b, 1)
+    yield
+      assert(whole.versions.map(brief) == Vector(("a", overOlder, true, true), ("a", a, false, false),
+        ("b", only, true, true), ("c", VersionIds.Null, true, true), ("c", c, false, false)))
+      assert(paged.flatMap(_.versions) == whole.versions && paged.size == 5)
+
+  versioned("a listed delete marker is the bucket owner's and has its own time, a version its writer's"):
+    val name = uniqueBucket()
+    for
+      owner <- newAccount()
+      _ <- backend.createBucket(CreateBucketRequest(name, owner))
+      _ <- version(name, BucketVersioning.Enabled)
+      _ <- put(name, "a", "one")
+      _ <- deleteMarker(name, "a")
+      _ <- deleteMarker(name, "b")
+      listed <- versionsPage(name)
+      markers = listed.versions.collect { case m: ListedVersion.Marker => m }
+      read <- oneAfterAnother(markers)(m =>
+        failure[S3Error.DeleteMarkerRead](head(name, m.key, Some(m.versionId))))
+    yield
+      assert(markers.map(_.key) == Vector("a", "b") && markers.forall(_.owner == owner))
+      assert(markers.map(_.lastModified) == read.map(_.lastModified))
+      val writers = listed.versions.collect { case ListedVersion.Object(info, _) => info.owner }
+      assert(writers == Vector(ObjectOwner) && owner != ObjectOwner)
+
+  versioned("keys that begin alike list in the order of their UTF-8 bytes, each with its own versions"):
+    val keys = Vector("a", "a\u0000", "a\u0000b", "\u00e9")
+    for
+      b <- enabledBucket()
+      // Written from the last key to the first, then again
+      olders <- oneAfterAnother(keys.reverse)(k => putId(b, k, "one").map(k -> _))
+      newers <- oneAfterAnother(keys.reverse)(k => putId(b, k, "two").map(k -> _))
+      whole <- versionsPage(b)
+      paged <- versionPages(b, 1)
+    yield
+      val (older, newer) = (olders.toMap, newers.toMap)
+      assert(whole.versions.map(brief) ==
+        keys.flatMap(k => Vector((k, newer(k), true, false), (k, older(k), false, false))))
+      assert(paged.flatMap(_.versions) == whole.versions && paged.size == 8)
 
   versioned("a page ending on a null version or marker goes on after it, and after all of them if it is gone"):
     for
@@ -407,18 +467,20 @@ trait VersioningConformance extends CopyConformance:
       b <- enabledBucket()
       ids <- oneAfterAnother(Seq("one", "two", "three"))(putId(b, "k", _))
       marked <- deleteMarker(b, "k")
+      newest <- putId(b, "k", "four")
       _ <- put(b, "l", "other")
       _ <- remove(b, "k", ids(2))
       afterObject <- versionsPage(b, afterKey = Some("k"), afterVersionId = Some(ids(2)))
       _ <- remove(b, "k", marked)
       afterMarker <- versionsPage(b, afterKey = Some("k"), afterVersionId = Some(marked))
     yield
-      assert(afterObject.versions.map(brief(_)._2).take(2) == Vector(ids(1), ids(0)))
-      assert(afterObject.versions.map(brief(_)._1) == Vector("k", "k", "l"))
-      assert(afterObject.versions.map(brief(_)._3) == Vector(false, false, true))
-      // The version under the marker is the latest once the marker is gone
-      assert(afterMarker.versions.map(brief(_)._2) == afterObject.versions.map(brief(_)._2))
-      assert(afterMarker.versions.map(brief(_)._3) == Vector(true, false, true))
+      // Both times the listing goes on under the marker's place, not from the newest version again
+      for listed <- Seq(afterObject, afterMarker) do
+        assert(listed.versions.map(brief(_)._1) == Vector("k", "k", "l"))
+        assert(listed.versions.map(brief(_)._2).take(2) == Vector(ids(1), ids(0)))
+        assert(listed.versions.map(brief(_)._2).forall(_ != newest))
+        assert(listed.versions.map(brief(_)._3) == Vector(false, false, true))
+      succeed
 
   versioned("a listing of versions groups and skips by prefix and delimiter, a group of many versions once"):
     for
@@ -436,6 +498,18 @@ trait VersioningConformance extends CopyConformance:
       assert(paged.size == 5 && paged(1).nextAfterKey.contains("d/") && paged(1).nextAfterVersionId.isEmpty)
       assert(under.versions.map(brief(_)._1) == Vector("d/1", "d/1", "d/2") && under.commonPrefixes.isEmpty)
       assert(skipped.versions.map(brief(_)._1) == Vector("e", "e") && skipped.commonPrefixes == Vector("f/"))
+
+  versioned("a version-id marker lists the group of its key again, which a key marker alone skips"):
+    for
+      b <- enabledBucket()
+      _ <- put(b, "d/1", "one")
+      newer <- putId(b, "d/1", "two")
+      _ <- put(b, "e", "one")
+      within <- versionsPage(b, delimiter = Some("/"), afterKey = Some("d/1"), afterVersionId = Some(newer))
+      past <- versionsPage(b, delimiter = Some("/"), afterKey = Some("d/1"))
+    yield
+      assert(within.commonPrefixes == Vector("d/") && within.versions.map(brief(_)._1) == Vector("e"))
+      assert(past.commonPrefixes.isEmpty && past.versions.map(brief(_)._1) == Vector("e"))
 
   versioned("a bucket whose versioning was never set lists its objects as null versions, each the latest"):
     for
@@ -733,9 +807,12 @@ trait VersioningConformance extends CopyConformance:
       _ <- oneAfterAnother(Seq("v", VersionIds.Null))(id =>
         oneAfterAnother(calls(b, id, u.uploadId))(f => failure[S3Error.NotImplemented](f())))
       _ <- failure[S3Error.NoSuchKey](head(b, "copy"))
+      copied <- backend.listParts(ListPartsRequest(Always, b, "copy", u.uploadId))
       current <- head(b, "k")
       read <- text(b, "k")
-    yield assert(read == "one" && current.tags == ObjectTags.Empty && current.acl.canned == CannedAcl.Private)
+    yield
+      assert(copied.parts.isEmpty && read == "one")
+      assert(current.tags == ObjectTags.Empty && current.acl.canned == CannedAcl.Private)
 
   unversioned("deleteObjects with a versionId is NotImplemented and deletes nothing"):
     for

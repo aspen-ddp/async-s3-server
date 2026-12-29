@@ -22,8 +22,9 @@ final case class PutBucketVersioningRequest(authorize: Authorize, bucket: String
   * version of `afterKey`. Grouping, and skipping a group, as `ListObjectsRequest`. An `afterVersionId` counts only with
   * an `afterKey`; one that is no id is `InvalidArgument`. It need not name a version that is still there: the listing
   * goes on at the next older one. But for `null`: if the key's null version is gone, the key is listed from its newest
-  * version. A common prefix counts once towards `maxKeys` (0 to 1000; 0 gives an empty page that is not truncated),
-  * each version once.
+  * version. With an `afterVersionId` the group of `afterKey` is not skipped, as it is with `afterKey` alone: if
+  * versions of it follow, its common prefix is listed again. A common prefix counts once towards `maxKeys` (0 to 1000;
+  * 0 gives an empty page that is not truncated), each version once.
   */
 final case class ListObjectVersionsRequest(authorize: Authorize, bucket: String, prefix: String = "",
   delimiter: Option[String] = None, afterKey: Option[String] = None, afterVersionId: Option[String] = None,

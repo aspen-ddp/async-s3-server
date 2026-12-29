@@ -4,13 +4,14 @@ import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpRequest, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketVersioning, CreateBucketRequest, InMemoryBackend,
-  KeyPattern, Permission, PublicRules, PutBucketVersioningRequest}
+  KeyPattern, ListedVersion, ListObjectVersionsRequest, ListObjectVersionsResult, ObjectOwnership, Permission,
+  PublicRules, PutBucketVersioningRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import org.scalatest.funsuite.AnyFunSuite
 import org.w3c.dom.Element
-import scala.concurrent.Await
+import scala.concurrent.{Await, Future}
 import scala.concurrent.duration.*
 
 class ListOperationsSuite extends AnyFunSuite with ObjectAclTesting:
@@ -229,22 +230,41 @@ class ListOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       assert(listings(rules, query) == Seq(status, status), (rules, query))
     assert(headBucket(any) == 403 && headBucket(photos) == 403 && headBucket(all) == 200)
 
-  test("both listings show each object's owner by the bucket's Object Ownership as it is now"):
-    val world = AclWorld()
+  /** `inner`, but that its delete markers are `Other`'s, so that the owner shown of a marker tells what made it */
+  private class MarkersOfOther(inner: InMemoryBackend) extends StorageBackend:
+    export inner.*
+
+    override def listObjectVersions(request: ListObjectVersionsRequest): Future[ListObjectVersionsResult] =
+      inner.listObjectVersions(request).map: r =>
+        r.copy(versions = r.versions.map:
+          case marker: ListedVersion.Marker => marker.copy(owner = Other.account)
+          case version => version)
+
+  test("every listing shows each owner by the bucket's Object Ownership as it is now"):
+    val world = AclWorld(MarkersOfOther(_))
     world.grant(Permission.Write)
     for (key, headers) <- Seq("full" -> FullControl, "plain" -> Nil) do
       assert(world.request("PUT", s"/bucket/$key", headers = headers, who = Some(Other))._1.status == 200)
-    for (ownership, full, plain) <- ShownOwners; query <- Seq("", "list-type=2&fetch-owner=true") do
+    Await.result(world.backend.putBucketVersioning(
+      PutBucketVersioningRequest(Authorize.Always, "bucket", BucketVersioning.Enabled)), 5.seconds)
+    assert(world.request("DELETE", "/bucket/zz")._1.status == 204)
+    val queries = Seq("" -> "Contents", "list-type=2&fetch-owner=true" -> "Contents", "versions" -> "Version")
+    for (ownership, full, plain) <- ShownOwners; (query, element) <- queries do
       world.own(ownership)
       val (r, body) = world.request("GET", "/bucket", query)
       assert(r.status == 200)
-      val shown = elements(TestXml.parse(body), "Contents").map: c =>
-        val owner = elements(c, "Owner").head
+      def owners(name: String) = elements(TestXml.parse(body), name).map: e =>
+        val owner = elements(e, "Owner").head
         assert(TestXml.child(owner, "DisplayName") == TestXml.child(owner, "ID"))
-        TestXml.child(c, "Key").get -> TestXml.child(owner, "ID").get
+        TestXml.child(e, "Key").get -> TestXml.child(owner, "ID").get
+      val shown = owners(element)
       val expected = Map("full" -> full, "plain" -> plain).withDefaultValue(Creds.account)
       assert(shown.map(_._1) == Vector("accounts", "full", "plain", "private", "public"))
       assert(shown.forall((key, owner) => owner == expected(key).toString), (ownership, query))
+      if query == "versions" then
+        // The marker has no ACL that could give it to the bucket's owner: as what its writer wrote plainly
+        val ofMarker = if ownership.contains(ObjectOwnership.BucketOwnerEnforced) then Creds else Other
+        assert(owners("DeleteMarker") == Vector("zz" -> ofMarker.account.toString), ownership)
 
   private val Me = Creds.account.toString
 
