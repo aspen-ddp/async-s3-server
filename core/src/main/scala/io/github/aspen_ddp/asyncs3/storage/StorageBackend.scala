@@ -537,6 +537,17 @@ trait StorageBackend:
   def deleteBucketLifecycle(request: DeleteBucketLifecycleRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("DeleteBucketLifecycle is not implemented"))
 
+  /** The bucket's versioning, `None` if it was never set. A [[putBucketVersioning]] that completed is seen by every
+    * call that begins later, and the setting goes with its bucket. The default, for a backend that keeps no versions,
+    * checks the bucket through `headBucket` and answers `None`.
+    */
+  def getBucketVersioning(request: GetBucketVersioningRequest)(
+    using ExecutionContext): Future[Option[BucketVersioning]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Sets the bucket's versioning. The default refuses it, so backends need not implement it. */
+  def putBucketVersioning(request: PutBucketVersioningRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutBucketVersioning is not implemented"))
+
   /** The text of the bucket's policy, exactly as it was put, `None` if it has none. A [[putBucketPolicy]] or
     * [[deleteBucketPolicy]] that completed is seen by every call that begins later, in the access it is checked on too,
     * and the policy goes with its bucket. The default, for a backend that keeps none, checks the bucket through

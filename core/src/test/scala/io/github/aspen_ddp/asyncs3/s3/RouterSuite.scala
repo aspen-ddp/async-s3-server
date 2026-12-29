@@ -58,6 +58,8 @@ class RouterSuite extends AnyFunSuite:
       ("PUT", "/b", "ownershipControls") -> (Operation.PutBucketOwnershipControls, Resource.Bucket("b")),
       ("DELETE", "/b", "ownershipControls") -> (Operation.DeleteBucketOwnershipControls, Resource.Bucket("b")),
       ("GET", "/b/k", "policy") -> (Operation.GetObject, Resource.Object("b", "k")),
+      ("GET", "/b", "versioning") -> (Operation.GetBucketVersioning, Resource.Bucket("b")),
+      ("PUT", "/b", "versioning") -> (Operation.PutBucketVersioning, Resource.Bucket("b")),
     )
     for ((m, p, q), (op, res)) <- cases do
       route(m, p, q) match
@@ -122,13 +124,13 @@ class RouterSuite extends AnyFunSuite:
 
   test("unimplemented subresources and features are NotImplemented"):
     val cases = Seq(
-      route("PUT", "/b", "versioning"), route("PUT", "/b", "website"),
+      route("DELETE", "/b", "versioning"), route("PUT", "/b", "website"),
       route("DELETE", "/b", "website"), route("POST", "/b", "lifecycle"),
       route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
-    assert(route("PUT", "/b", "versioning") == Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
-    assert(route("GET", "/b", "versioning").map(_.operation) == Right(Operation.GetBucketVersioning))
+    assert(route("DELETE", "/b", "versioning") ==
+      Left(S3Error.NotImplemented("The 'versioning' subresource is not implemented")))
 
   test("acl is served for GET and PUT only, and beside no other subresource"):
     for (m, p) <- Seq("HEAD" -> "/b", "DELETE" -> "/b", "POST" -> "/b", "HEAD" -> "/b/k", "DELETE" -> "/b/k",
@@ -159,7 +161,8 @@ class RouterSuite extends AnyFunSuite:
 
   test("versioning is served beside no other subresource"):
     for q <- Seq("versioning&cors", "cors&versioning", "versioning&acl", "acl&versioning", "versioning&policy") do
-      assert(route("GET", "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), q)
+      for m <- Seq("GET", "PUT") do
+        assert(route(m, "/b", q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
     for q <- Seq("versioning=", "versioning&list-type=2", "versioning&location") do
       assert(route("GET", "/b", q).map(_.operation) == Right(Operation.GetBucketVersioning), q)
 

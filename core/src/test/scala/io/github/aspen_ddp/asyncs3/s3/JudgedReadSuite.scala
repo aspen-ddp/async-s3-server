@@ -193,3 +193,39 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
         .isInstanceOf[S3Error.AccessDenied], reads)
       assert(answer(rules.copy(listPrefixes = Vector(KeyPattern("k", prefix = false))))
         .isInstanceOf[S3Error.NoSuchKey], reads)
+
+  /** What `hiding` makes of `error`, for `Other` with `grants`, after a read was passed. */
+  private def hidden(error: S3Error, versionId: Option[String], rules: PublicRules,
+    grants: Set[Permission] = Set.empty): Throwable =
+    val judged = JudgedRead(Other.account, "k", Nil, versionId = versionId)
+    judged.authorize(On.copy(publicRules = rules, grants = Map(Other.account -> grants)))
+    Await.result(judged.hiding(Future.failed[Unit](error)).failed, 5.seconds)
+
+  /** A policy that lets everyone list: the bucket's current objects, not its versions. */
+  private val Listable = PublicRules(listAll = true)
+
+  test("a missing version, and a delete marker, are told only to who may list versions"):
+    for error <- Seq(S3Error.NoSuchVersion("k", "v"), S3Error.DeleteMarkerRead("v", clock.instant())) do
+      assert(hidden(error, Some("v"), PublicRules.None, Set(Permission.Read)) == error)
+      for rules <- Seq(PublicRules.None, Listable) do
+        assert(hidden(error, Some("v"), rules) == S3Error.AccessDenied(), (error, rules))
+
+  test("a missing key with a marker is a plain AccessDenied without headers to who may not list"):
+    val missing = S3Error.NoSuchKey("k", marker = Some("x"))
+    assert(hidden(missing, None, Listable) == missing)
+    hidden(missing, None, PublicRules.None) match
+      case error: S3Error => assert(error == S3Error.AccessDenied() && error.responseHeaders.isEmpty)
+      case other => fail(other.toString)
+
+  test("a read of a version is checked for the version's actions"):
+    val rules = PublicRules(read = Vector(KeyPattern("", prefix = true)))
+    val public = Off.copy(publicRules = rules)
+    assert(JudgedRead(Other.account, "k", Nil).authorize(public) == Passed)
+    assert(JudgedRead(Other.account, "k", Nil, versionId = Some("v")).authorize(public) == Denied)
+    val reader = Off.copy(grants = Map(Other.account -> Set(Permission.Read)))
+    val judged = JudgedRead(Other.account, "k", Nil, versionId = Some("v"))
+    assert(judged.authorize(reader) == Passed && judged.isJudged && judged.maySeeTags)
+    // The ACL of a version gives reading it, as an object's does
+    val byAcl = JudgedRead(Other.account, "k", Nil, versionId = Some("v"))
+    assert(byAcl.authorize(On) == Passed && !byAcl.isJudged)
+    assert(byAcl.found(info(CannedAcl.PublicRead)) == Passed && byAcl.isJudged && !byAcl.maySeeTags)

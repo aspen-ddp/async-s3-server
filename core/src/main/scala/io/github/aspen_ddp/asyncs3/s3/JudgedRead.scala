@@ -6,16 +6,18 @@ import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
 /** One request's read of the object `key` of a bucket, whose owner must be each of `expectedOwners`. `reads` is all
-  * that the requester must be allowed: `GetObject` may be left to the object's ACL, the others never. Where only the
-  * ACL can allow the read, the backend is let pass (`authorize`), and the object's info is judged as soon as it is
-  * known (`found`): whoever reads through this must do so before anything else is done with the info, and must not
-  * answer unless `isJudged`.
+  * that the requester must be allowed, each given as of the current object: of the version `versionId` names, if any,
+  * its counterpart is what counts (`Authorization.ofVersion`). `GetObject` may be left to the object's ACL, the others
+  * never. Where only the ACL can allow the read, the backend is let pass (`authorize`), and the object's info is judged
+  * as soon as it is known (`found`): whoever reads through this must do so before anything else is done with the info,
+  * and must not answer unless `isJudged`.
   *
   * It keeps from a requester who may read but not list that the key is missing, as S3 does: they get `AccessDenied`,
-  * as for an object they may not read. That is judged on the access the read itself was.
+  * as for an object they may not read. So too with a version that is missing or is a delete marker, of which only who
+  * may list the bucket's versions is told. That is judged on the access the read itself was.
   */
 private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String],
-  reads: Set[S3Action] = Set(S3Action.GetObject)):
+  reads: Set[S3Action] = Set(S3Action.GetObject), versionId: Option[String] = None):
   // All volatile, as the backend may call from any thread.
   /** The access `authorize` last passed, `None` once it has refused one since. */
   @volatile private var passed: Option[BucketAccess] = None
@@ -53,27 +55,31 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
   /** Whether the access last passed lets the requester read the object's tags. False while the read is not judged. */
   def maySeeTags: Boolean = judged && passed.exists(allows(S3Action.GetObjectTagging, _))
 
-  /** `read`, whose `NoSuchKey`, thrown or not, becomes `AccessDenied` unless the object was found, or the access held
-    * lets the requester list `key`.
+  /** `read`, whose `NoSuchKey`, `NoSuchVersion` or `DeleteMarkerRead`, thrown or not, becomes `AccessDenied`, without
+    * its headers, unless the object was found, or the access held lets the requester list `key`: its versions, if the
+    * read names one.
     */
   def hiding[T](read: => Future[T])(using ExecutionContext): Future[T] =
     val started =
       try read
       catch case NonFatal(e) => Future.failed(e)
     started.recoverWith:
-      case _: S3Error.NoSuchKey if !exists && !passed.exists(mayList) => Future.failed(S3Error.AccessDenied())
+      case _: (S3Error.NoSuchKey | S3Error.NoSuchVersion | S3Error.DeleteMarkerRead)
+          if !exists && !passed.exists(mayList) =>
+        Future.failed(S3Error.AccessDenied())
 
   /** What `access` says of all of `reads`, before anything of the object is known. */
   private def rights(access: BucketAccess): ReadAccess =
     if reads.isEmpty || !(reads - S3Action.GetObject).forall(allows(_, access)) then
       ReadAccess.Refused
     else if reads(S3Action.GetObject) then
-      Authorization.reading(requester, access, key)
+      Authorization.reading(requester, access, key, versionId.isDefined)
     else
       ReadAccess.Allowed
 
   private def allows(action: S3Action, access: BucketAccess): Boolean =
-    Authorization.allows(requester, action, access, Some(key))
+    Authorization.allows(requester, Authorization.ofVersion(action, versionId), access, Some(key))
 
   private def mayList(access: BucketAccess): Boolean =
-    Authorization.allows(requester, S3Action.ListBucket, access, prefix = Some(key))
+    val listing = if versionId.isDefined then S3Action.ListBucketVersions else S3Action.ListBucket
+    Authorization.allows(requester, listing, access, prefix = Some(key))

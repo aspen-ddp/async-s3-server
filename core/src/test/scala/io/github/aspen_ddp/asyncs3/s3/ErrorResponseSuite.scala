@@ -123,7 +123,7 @@ class ErrorResponseSuite extends AnyFunSuite:
       S3Error.AuthorizationHeaderMalformed("m"), S3Error.MalformedTrailerError(),
       S3Error.AuthorizationQueryParametersError("m"),
       S3Error.IllegalLocationConstraintException("eu-west-3"), S3Error.MetadataTooLarge(2049, 2048),
-      S3Error.AccessForbidden("m", "GET", "BUCKET"), S3Error.BadRequest("m"))
+      S3Error.AccessForbidden("m", "GET", "BUCKET"), S3Error.BadRequest("m"), S3Error.NoSuchVersion("k", "v"))
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
       assert(e.getMessage.nonEmpty, e.code)
@@ -192,3 +192,30 @@ class ErrorResponseSuite extends AnyFunSuite:
     assert(S3Error.InvalidArgument("m").extraFields.isEmpty)
     assert(S3Error.XAmzContentSHA256Mismatch("c", "s").extraFields == Seq("ClientComputedContentSHA256" -> "c",
       "S3ComputedContentSHA256" -> "s"))
+
+  test("a missing key behind a delete marker, and a marker read by its id, name the marker in headers"):
+    val modified = java.time.Instant.parse("2026-12-06T08:09:10Z")
+    for head <- Seq(false, true) do
+      def answer(error: S3Error) = ErrorResponse(error, "/b/k", "X", "H", headRequest = head)
+      val missing = answer(S3Error.NoSuchKey("k", marker = Some("x")))
+      assert(missing.status == 404)
+      assert(missing.headers.get("x-amz-delete-marker").contains("true"))
+      assert(missing.headers.get("x-amz-version-id").contains("x"))
+      assert(missing.headers.get("Last-Modified").isEmpty)
+      val marker = answer(S3Error.DeleteMarkerRead("x", modified))
+      assert(marker.status == 405)
+      assert(marker.headers.get("x-amz-delete-marker").contains("true"))
+      assert(marker.headers.get("x-amz-version-id").contains("x"))
+      assert(marker.headers.get("Last-Modified").contains("Sun, 06 Dec 2026 08:09:10 GMT"))
+      val plain = answer(S3Error.NoSuchKey("k"))
+      for name <- Seq("x-amz-delete-marker", "x-amz-version-id", "Last-Modified") do
+        assert(plain.headers.get(name).isEmpty, name)
+
+  test("the errors of versioning carry S3's codes"):
+    val missing = S3Error.NoSuchVersion("k", "v")
+    assert(missing.code == "NoSuchVersion" && missing.status == 404)
+    assert(missing.extraFields == Seq("Key" -> "k", "VersionId" -> "v"))
+    val marker = S3Error.DeleteMarkerRead("v", java.time.Instant.EPOCH)
+    assert(marker.code == "MethodNotAllowed" && marker.status == 405)
+    val illegal = S3Error.IllegalVersioningConfiguration("m")
+    assert(illegal.code == "IllegalVersioningConfigurationException" && illegal.status == 400)

@@ -193,6 +193,7 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       request("PUT", "/bucket"),
       request("DELETE", "/bucket"),
       request("GET", "/bucket", "versioning"),
+      request("PUT", "/bucket", "versioning"),
       request("GET", "/bucket", "uploads"),
       request("POST", "/bucket", "delete"),
       request("PUT", "/bucket/k"),

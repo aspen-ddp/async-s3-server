@@ -43,7 +43,7 @@ enum Operation:
     GetBucketLifecycleConfiguration, PutBucketLifecycleConfiguration, DeleteBucketLifecycle,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
     PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
-    DeleteBucketOwnershipControls
+    DeleteBucketOwnershipControls, PutBucketVersioning
 
 /** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
   * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
@@ -83,8 +83,7 @@ object Router:
     "policyStatus" -> Map("GET" -> Operation.GetBucketPolicyStatus),
     "publicAccessBlock" -> Map("GET" -> Operation.GetPublicAccessBlock, "PUT" -> Operation.PutPublicAccessBlock,
       "DELETE" -> Operation.DeletePublicAccessBlock),
-    // An unversioned bucket's versioning state is readable (rclone asks); setting it is Phase 2.
-    "versioning" -> Map("GET" -> Operation.GetBucketVersioning))
+    "versioning" -> Map("GET" -> Operation.GetBucketVersioning, "PUT" -> Operation.PutBucketVersioning))
 
   private val ObjectSubresources = Seq("acl", "tagging", "retention", "legal-hold", "attributes", "torrent", "restore",
     "select")

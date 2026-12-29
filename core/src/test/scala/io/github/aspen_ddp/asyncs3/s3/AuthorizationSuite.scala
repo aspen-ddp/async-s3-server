@@ -52,6 +52,16 @@ class AuthorizationSuite extends AnyFunSuite:
     (PutBucketPublicAccessBlock, "s3:PutBucketPublicAccessBlock", false, false, false),
     (GetBucketOwnershipControls, "s3:GetBucketOwnershipControls", false, false, false),
     (PutBucketOwnershipControls, "s3:PutBucketOwnershipControls", false, false, false),
+    (PutBucketVersioning, "s3:PutBucketVersioning", false, false, false),
+    (ListBucketVersions, "s3:ListBucketVersions", true, false, true),
+    (GetObjectVersion, "s3:GetObjectVersion", true, false, true),
+    (GetObjectVersionTagging, "s3:GetObjectVersionTagging", true, false, true),
+    (GetObjectVersionAttributes, "s3:GetObjectVersionAttributes", true, false, true),
+    (PutObjectVersionTagging, "s3:PutObjectVersionTagging", false, true, true),
+    (DeleteObjectVersionTagging, "s3:DeleteObjectVersionTagging", false, true, true),
+    (DeleteObjectVersion, "s3:DeleteObjectVersion", false, false, false),
+    (GetObjectVersionAcl, "s3:GetObjectVersionAcl", false, false, false),
+    (PutObjectVersionAcl, "s3:PutObjectVersionAcl", false, false, false),
     (CreateBucket, "s3:CreateBucket", true, true, true),
     (ListAllMyBuckets, "s3:ListAllMyBuckets", true, true, true))
 
@@ -373,3 +383,27 @@ class AuthorizationSuite extends AnyFunSuite:
       assert(shown(None, full) == Writer)
     assert(shown(Some(ObjectOwnership.BucketOwnerPreferred), full = true) == Owner)
     assert(shown(Some(ObjectOwnership.BucketOwnerPreferred), full = false) == Writer)
+
+  test("a policy that lets everyone read every object does not cover versions"):
+    val access = Access.copy(publicRules = AllRules)
+    for requester <- Seq[Requester](Anonymous, Stranger); action <- Seq(GetObjectVersion, GetObjectVersionTagging,
+        GetObjectVersionAttributes, ListBucketVersions) do
+      assert(!Authorization.allows(requester, action, access, key = Some("k"), prefix = Some("")), (requester, action))
+
+  test("a request that names a version asks for the action's counterpart"):
+    val counterparts = Map(GetObject -> GetObjectVersion, GetObjectTagging -> GetObjectVersionTagging,
+      GetObjectAttributes -> GetObjectVersionAttributes, PutObjectTagging -> PutObjectVersionTagging,
+      DeleteObjectTagging -> DeleteObjectVersionTagging, DeleteObject -> DeleteObjectVersion,
+      GetObjectAcl -> GetObjectVersionAcl, PutObjectAcl -> PutObjectVersionAcl)
+    for action <- S3Action.values do
+      assert(Authorization.ofVersion(action, None) == action, action)
+      assert(Authorization.ofVersion(action, Some("null")) == counterparts.getOrElse(action, action), action)
+
+  test("reading a version needs GetObjectVersion, and may be left to its ACL while ACLs are on"):
+    val on = Access.copy(publicRules = AllRules, ownership = Some(ObjectOwnership.ObjectWriter))
+    val off = Access.copy(publicRules = AllRules)
+    for requester <- Seq[Requester](Anonymous, Stranger, Writer) do
+      assert(Authorization.reading(requester, on, "k", versioned = true) == ReadAccess.ByObjectAcl, requester)
+      assert(Authorization.reading(requester, off, "k", versioned = true) == ReadAccess.Refused, requester)
+    for requester <- Seq[Requester](Owner, Reader) do
+      assert(Authorization.reading(requester, off, "k", versioned = true) == ReadAccess.Allowed, requester)

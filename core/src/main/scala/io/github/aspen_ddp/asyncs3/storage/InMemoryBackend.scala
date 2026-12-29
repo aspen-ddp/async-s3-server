@@ -35,6 +35,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     var grants = Map.empty[AccountId, Set[Permission]]
     var cors = Option.empty[CorsConfiguration]
     var lifecycle = Option.empty[LifecycleConfiguration]
+    var versioning = Option.empty[BucketVersioning]
     var policy = Option.empty[BucketPolicy]
     var block = Option(PublicAccessBlock.All)
     var acl = CannedAcl.Private
@@ -113,6 +114,14 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   override def deleteBucketLifecycle(request: DeleteBucketLifecycleRequest): Future[Unit] = locked:
     authorized(request.bucket, request.authorize).lifecycle = None
+
+  override def getBucketVersioning(request: GetBucketVersioningRequest)(
+    using ExecutionContext): Future[Option[BucketVersioning]] =
+    locked(authorized(request.bucket, request.authorize).versioning)
+
+  /** The setting is only kept: objects have no versions yet. */
+  override def putBucketVersioning(request: PutBucketVersioningRequest): Future[Unit] = locked:
+    authorized(request.bucket, request.authorize).versioning = Some(request.versioning)
 
   /** One run over every bucket: deletes what has expired, and aborts what is to be aborted, as of `now` */
   def runLifecycle(now: Instant, day: FiniteDuration = 1.day): Unit = synchronized:

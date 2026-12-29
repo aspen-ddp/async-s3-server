@@ -188,9 +188,24 @@ object S3Error:
       extends S3Error("NoSuchCORSConfiguration", 404, message):
     override def extraFields = Seq("BucketName" -> bucket)
 
-  final case class NoSuchKey(key: String, message: String = "The specified key does not exist.")
+  /** `marker`: the id of the delete marker that is the key's current version, if one is, which the answer names. */
+  final case class NoSuchKey(key: String, message: String = "The specified key does not exist.",
+    marker: Option[String] = None)
       extends S3Error("NoSuchKey", 404, message):
     override def extraFields = Seq("Key" -> key)
+    override def responseHeaders = marker.toSeq.flatMap(markerHeaders)
+
+  final case class NoSuchVersion(key: String, versionId: String)
+      extends S3Error("NoSuchVersion", 404, "The specified version does not exist."):
+    override def extraFields = Seq("Key" -> key, "VersionId" -> versionId)
+
+  /** A GET or HEAD of a delete marker by its id. */
+  final case class DeleteMarkerRead(versionId: String, lastModified: java.time.Instant)
+      extends S3Error("MethodNotAllowed", 405, "The specified method is not allowed against this resource."):
+    override def responseHeaders = markerHeaders(versionId) :+ ("Last-Modified" -> HttpDate.format(lastModified))
+
+  final case class IllegalVersioningConfiguration(message: String)
+      extends S3Error("IllegalVersioningConfigurationException", 400, message)
 
   final case class NoSuchLifecycleConfiguration(
     bucket: String,
@@ -273,6 +288,10 @@ object S3Error:
   private[asyncs3] val HttpDate =
     java.time.format.DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
       .withZone(java.time.ZoneOffset.UTC)
+
+  /** The headers that say a delete marker answers, and which. */
+  private def markerHeaders(versionId: String): Seq[(String, String)] =
+    Seq("x-amz-delete-marker" -> "true", "x-amz-version-id" -> versionId)
 
   /** A byte string's bytes as two-digit lowercase hex separated by spaces, as AWS's `...Bytes` fields. */
   private def spacedHex(s: String): String = s.map(c => f"${c & 0xFF}%02x").mkString(" ")

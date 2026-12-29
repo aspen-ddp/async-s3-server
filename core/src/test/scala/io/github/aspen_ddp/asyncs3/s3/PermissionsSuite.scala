@@ -107,6 +107,8 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("HeadBucket", true, false, "HEAD", s"/$bucket"),
         Op("GetBucketLocation", true, true, "GET", s"/$bucket", "location"),
         Op("GetBucketVersioning", true, true, "GET", s"/$bucket", "versioning"),
+        Op("PutBucketVersioning", false, false, "PUT", s"/$bucket", "versioning",
+          body = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"),
         // Its owner is past the check: the bucket is not empty.
         Op("DeleteBucket", false, false, "DELETE", s"/$bucket", allowed = 409),
         Op("GetBucketAcl", false, false, "GET", s"/$bucket", "acl"),

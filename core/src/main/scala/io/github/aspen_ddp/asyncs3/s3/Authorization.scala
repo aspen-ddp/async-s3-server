@@ -40,6 +40,18 @@ enum S3Action(val name: String):
   case GetBucketOwnershipControls extends S3Action("s3:GetBucketOwnershipControls")
   // Deleting the setting asks for this too, as on AWS
   case PutBucketOwnershipControls extends S3Action("s3:PutBucketOwnershipControls")
+  case PutBucketVersioning extends S3Action("s3:PutBucketVersioning")
+  case ListBucketVersions extends S3Action("s3:ListBucketVersions")
+  // Of a request that names a version (`Authorization.ofVersion`), as are the four below it
+  case GetObjectVersion extends S3Action("s3:GetObjectVersion")
+  case GetObjectVersionTagging extends S3Action("s3:GetObjectVersionTagging")
+  case GetObjectVersionAttributes extends S3Action("s3:GetObjectVersionAttributes")
+  case PutObjectVersionTagging extends S3Action("s3:PutObjectVersionTagging")
+  case DeleteObjectVersionTagging extends S3Action("s3:DeleteObjectVersionTagging")
+  // Any DELETE that names a version
+  case DeleteObjectVersion extends S3Action("s3:DeleteObjectVersion")
+  case GetObjectVersionAcl extends S3Action("s3:GetObjectVersionAcl")
+  case PutObjectVersionAcl extends S3Action("s3:PutObjectVersionAcl")
   // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
   // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
@@ -51,7 +63,8 @@ enum ReadAccess:
 
 /** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows, and
   * everyone, account or not, what the bucket's policy and ACL give. An object's ACL gives reading it, which only
-  * `reading` and `objectAclAllows` tell of.
+  * `reading` and `objectAclAllows` tell of. What is given everyone never covers a version by its id, nor the listing of
+  * versions; a grant that only writes can destroy none.
   */
 object Authorization:
   import Permission.{Read, Write}
@@ -76,10 +89,12 @@ object Authorization:
   private def allowed(action: S3Action): Allowed =
     import Allowed.*
     action match
-      case S3Action.GetObject | S3Action.GetObjectTagging | S3Action.GetObjectAttributes | S3Action.ListBucket =>
-        Granted(Read)
+      case S3Action.GetObject | S3Action.GetObjectTagging | S3Action.GetObjectAttributes | S3Action.ListBucket |
+          S3Action.GetObjectVersion | S3Action.GetObjectVersionTagging | S3Action.GetObjectVersionAttributes |
+          S3Action.ListBucketVersions => Granted(Read)
       case S3Action.PutObject | S3Action.PutObjectTagging | S3Action.DeleteObjectTagging | S3Action.DeleteObject |
-          S3Action.AbortMultipartUpload | S3Action.ListMultipartUploadParts => Granted(Write)
+          S3Action.AbortMultipartUpload | S3Action.ListMultipartUploadParts | S3Action.PutObjectVersionTagging |
+          S3Action.DeleteObjectVersionTagging => Granted(Write)
       case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning =>
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
@@ -88,7 +103,8 @@ object Authorization:
           S3Action.GetBucketPolicy | S3Action.PutBucketPolicy | S3Action.DeleteBucketPolicy |
           S3Action.GetBucketPolicyStatus | S3Action.GetBucketPublicAccessBlock |
           S3Action.PutBucketPublicAccessBlock | S3Action.GetBucketOwnershipControls |
-          S3Action.PutBucketOwnershipControls => OwnerOnly
+          S3Action.PutBucketOwnershipControls | S3Action.PutBucketVersioning | S3Action.DeleteObjectVersion |
+          S3Action.GetObjectVersionAcl | S3Action.PutObjectVersionAcl => OwnerOnly
       case S3Action.CreateBucket | S3Action.ListAllMyBuckets => EveryAccount
 
   /** Whether `requester` may perform `action` on the bucket whose access is `access`, or on its object `key`. `prefix`
@@ -135,11 +151,27 @@ object Authorization:
     case CannedAcl.PublicRead => true
     case CannedAcl.AuthenticatedRead => requester != Anonymous
 
-  /** `s3:GetObject` on `key`, before anything of the object is known. Where `allows` refuses it, the object's ACL may
-    * still give it, while ACLs are on and not ignored; whoever cannot see that ACL must refuse.
+  /** `action`, or its counterpart for a version if the request names one */
+  def ofVersion(action: S3Action, versionId: Option[String]): S3Action =
+    if versionId.isEmpty then action
+    else action match
+      case S3Action.GetObject => S3Action.GetObjectVersion
+      case S3Action.GetObjectTagging => S3Action.GetObjectVersionTagging
+      case S3Action.GetObjectAttributes => S3Action.GetObjectVersionAttributes
+      case S3Action.PutObjectTagging => S3Action.PutObjectVersionTagging
+      case S3Action.DeleteObjectTagging => S3Action.DeleteObjectVersionTagging
+      case S3Action.DeleteObject => S3Action.DeleteObjectVersion
+      case S3Action.GetObjectAcl => S3Action.GetObjectVersionAcl
+      case S3Action.PutObjectAcl => S3Action.PutObjectVersionAcl
+      case other => other
+
+  /** `s3:GetObject` on `key`, or `s3:GetObjectVersion` if a version of it is read (`versioned`), before anything of the
+    * object is known. Where `allows` refuses it, the ACL of the object or version may still give it, while ACLs are on
+    * and not ignored; whoever cannot see that ACL must refuse.
     */
-  def reading(requester: Requester, access: BucketAccess, key: String): ReadAccess =
-    if allows(requester, S3Action.GetObject, access, Some(key)) then
+  def reading(requester: Requester, access: BucketAccess, key: String, versioned: Boolean = false): ReadAccess =
+    val action = if versioned then S3Action.GetObjectVersion else S3Action.GetObject
+    if allows(requester, action, access, Some(key)) then
       ReadAccess.Allowed
     else if aclsInForce(access) then
       ReadAccess.ByObjectAcl
