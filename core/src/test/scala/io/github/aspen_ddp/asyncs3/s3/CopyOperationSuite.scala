@@ -55,8 +55,12 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
         "b/a%20b" -> CopySource("b", "a b"),
         "b/a+b" -> CopySource("b", "a+b"),
         "%2Fb%2Fk" -> CopySource("b", "k"),
-        "b/a%3Fb?versionId=null" -> CopySource("b", "a?b"),
-        "b/k?versionId=null" -> CopySource("b", "k"),
+        "b/a%3Fb?versionId=null" -> CopySource("b", "a?b", Some("null")),
+        "b/k?versionId=null" -> CopySource("b", "k", Some("null")),
+        "b/k?versionId=0af3" -> CopySource("b", "k", Some("0af3")),
+        // The backend judges ids
+        "b/k?versionId=" -> CopySource("b", "k", Some("")),
+        "b/k?versionId=%78" -> CopySource("b", "k", Some("x")),
         "b/%E2%9C%93" -> CopySource("b", "✓"),
         // Unencoded, as the byte string a header holds: one char per byte.
         "b/" + String("✓".getBytes(UTF_8), ISO_8859_1) -> CopySource("b", "✓"),
@@ -68,8 +72,8 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
         "b/dir%2Fk/x" -> CopySource("b", "dir/k/x")) do
       assert(CopyOperation.parseSource(header) == Right(expected), header)
 
-  test("parseSource refuses a source without a key, one that does not decode, and another version"):
-    for header <- Seq("", "/", "b", "/b", "b/", "//k", "b/%zz", "b/%C3", "b/k?versionId=x", "b/k?versionId=",
+  test("parseSource refuses a source without a key, one that does not decode, and another parameter"):
+    for header <- Seq("", "/", "b", "/b", "b/", "//k", "b/%zz", "b/%C3", "b/k?versionId=%zz",
         "b/k?other=1", "b/k?", "b/k?versionId=null&x=1") do
       assert(CopyOperation.parseSource(header).left.map(_.code) == Left("InvalidArgument"), header)
 
@@ -127,15 +131,17 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
   test("any other metadata directive is InvalidArgument"):
     for v <- Seq("MOVE", "replace", "") do refused(400, "InvalidArgument", Seq("x-amz-metadata-directive" -> v))
 
-  test("onto itself without REPLACE is InvalidRequest; with it, the backend is asked"):
+  test("onto itself without REPLACE is InvalidRequest; with it, or a versionId, the backend is asked"):
     refused(400, "InvalidRequest", from = "/dst-bucket/dst")
-    refused(400, "InvalidRequest", Seq("x-amz-metadata-directive" -> "COPY"), from = "dst-bucket/d%73t?versionId=null")
+    refused(400, "InvalidRequest", Seq("x-amz-metadata-directive" -> "COPY"), from = "dst-bucket/d%73t")
+    // With a versionId it is the backend's: the stub's source gives no access to a version
+    assert(code(copy(stub(), "/dst-bucket/dst?versionId=null")._2).contains("AccessDenied"))
     val backend = stub()
     assert(copy(backend, "/dst-bucket/dst", Seq("x-amz-metadata-directive" -> "REPLACE"))._1.status == 200)
     assert(backend.requests.size == 1)
 
   test("a bad source is refused before the backend is called"):
-    for from <- Seq("b", "b/", "b/%zz", "b/k?versionId=x") do refused(400, "InvalidArgument", from = from)
+    for from <- Seq("b", "b/", "b/%zz", "b/k?other=1") do refused(400, "InvalidArgument", from = from)
 
   test("a missing source bucket or key is the backend's NoSuchBucket or NoSuchKey"):
     failed(404, "NoSuchBucket", source = Left(S3Error.NoSuchBucket("src")))
@@ -413,3 +419,39 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     val backend = stub(Right(Source.copy(expiration = expiring)), Result.copy(expiration = expiring))
     val (r, _) = copy(backend, headers = Seq("x-amz-copy-source-if-match" -> "other"))
     assert(r.status == 412 && !r.headers.contains("x-amz-expiration"))
+
+
+  private def copying(world: VersionedWorld, from: String, to: String = "/bucket/c"): (HttpResponse, Array[Byte]) =
+    world.request("PUT", to, headers = Seq("x-amz-copy-source" -> from))
+
+  test("a copy of a version by its id answers both ids, and onto itself it restores"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val second = world.put("k", "two").get
+    val (r, _) = copying(world, s"/bucket/k?versionId=$first")
+    assert(r.status == 200 && r.headers.get("x-amz-copy-source-version-id").contains(first))
+    val made = r.headers.get("x-amz-version-id").get
+    assert(made != first && made != second)
+    assert(new String(world.request("GET", "/bucket/c")._2, UTF_8) == "one")
+    assert(copying(world, "/bucket/k")._1.headers.get("x-amz-copy-source-version-id").contains(second))
+    val onto = copying(world, "/bucket/k", "/bucket/k")
+    assert(onto._1.status == 400 && code(onto._2).contains("InvalidRequest"))
+    assert(copying(world, s"/bucket/k?versionId=$first", "/bucket/k")._1.status == 200)
+    assert(new String(world.request("GET", "/bucket/k")._2, UTF_8) == "one")
+
+  test("when Suspended a copy sends no id of its own, and names a null source"):
+    val world = VersionedWorld(Seq(BucketVersioning.Suspended))
+    world.put("k", "one")
+    val (r, _) = copying(world, "/bucket/k")
+    assert(r.status == 200 && !r.headers.contains("x-amz-version-id"))
+    assert(r.headers.get("x-amz-copy-source-version-id").contains("null"))
+
+  test("a copy's source that is missing, or a marker"):
+    val world = VersionedWorld()
+    world.put("k", "one")
+    val marker = world.remove("k").get
+    for (query, status, error) <- Seq((s"?versionId=$NoVersion", 404, "NoSuchVersion"),
+        (s"?versionId=$marker", 400, "InvalidRequest"), ("", 404, "NoSuchKey"),
+        ("?versionId=", 400, "InvalidArgument"), ("?versionId=x", 400, "InvalidArgument")) do
+      val answer = copying(world, s"/bucket/k$query")
+      assert(answer._1.status == status && code(answer._2).contains(error) && marked(answer) == (None, None), query)

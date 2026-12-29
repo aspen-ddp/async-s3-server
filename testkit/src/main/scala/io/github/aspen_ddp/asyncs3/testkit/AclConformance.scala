@@ -284,7 +284,7 @@ trait AclConformance extends ConformanceSupport:
       info
 
   private def putObjectAcl(bucket: String, key: String, acl: CannedAcl, authorize: Authorize = Always): Future[Unit] =
-    backend.putObjectAcl(PutObjectAclRequest(authorize, bucket, key, acl))
+    backend.putObjectAcl(PutObjectAclRequest(authorize, bucket, key, acl)).map(_ => ())
 
   /** One read of `key` by `who`, checked as the core does: on the bucket's access, and where that leaves it to the
     * object's ACL, on the info.

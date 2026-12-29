@@ -28,14 +28,18 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
-        _ <- Either.cond(metadata.isDefined || source.bucket != bucket || source.key != key, (), S3Error.InvalidRequest(
-          "This copy request is illegal because it is trying to copy an object to itself without changing the " +
-            "object's metadata."))
+        // A version named is how an old one is restored
+        _ <- Either.cond(
+          metadata.isDefined || source.versionId.isDefined || source.bucket != bucket || source.key != key, (),
+          S3Error.InvalidRequest("This copy request is illegal because it is trying to copy an object to itself " +
+            "without changing the object's metadata."))
         read = sourceRead(headers, context, source)
-      yield read -> CopyObjectRequest(
+        seen = SourceVersion()
+      yield (read, seen) -> CopyObjectRequest(
         Authorization.ofWrite(request, context, precondition, acl, tags.getOrElse(ObjectTags.Empty)), read.authorize,
         bucket, key, source, context.account, metadata,
         info =>
+          seen.id = info.versionId
           for
             _ <- read.found(info)
             _ <- mayTakeTags(read, tags, info)
@@ -44,9 +48,9 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         precondition, AclHeaders.toStore(acl), tags)
     checked match
       case Left(error) => Future.failed(error)
-      case Right((read, copy)) =>
-        copied(read, backend.copyObject(copy)).flatMap: made =>
-          mayTakeTags(read, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made)))
+      case Right(((read, seen), copy)) =>
+        copied(request, read, backend.copyObject(copy)).flatMap: made =>
+          mayTakeTags(read, copy.tags, made).fold(Future.failed, _ => Future.successful(result(made, seen.id)))
 
   /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
     * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.
@@ -67,36 +71,48 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
         range <- sourceRange(headers)
         read = sourceRead(headers, context, source)
-      yield read -> UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject), read.authorize,
-        bucket, key, request.query.get("uploadId").getOrElse(""), partNumber, source,
-        info => read.found(info).flatMap(_ => selectPart(headers, range, info)))
+        seen = SourceVersion()
+      yield (read, seen) -> UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject),
+        read.authorize, bucket, key, request.query.get("uploadId").getOrElse(""), partNumber, source,
+        info =>
+          seen.id = info.versionId
+          read.found(info).flatMap(_ => selectPart(headers, range, info)))
     checked match
       case Left(error) => Future.failed(error)
-      case Right((read, copy)) => copied(read, backend.uploadPartCopy(copy)).map(partResult)
+      case Right(((read, seen), copy)) =>
+        copied(request, read, backend.uploadPartCopy(copy)).map(partResult(_, seen.id))
 
   /** What `copy` made of its source, if it had the source's info judged. A backend that did not has already written,
-    * but its copy is not answered as made.
+    * but its copy is not answered as made. A source that is a delete marker, named by its id, is `InvalidRequest`.
     */
-  private def copied[T](read: JudgedRead, copy: => Future[T]): Future[T] =
-    read.hiding(copy).flatMap: made =>
+  private def copied[T](request: S3Request, read: JudgedRead, copy: => Future[T]): Future[T] =
+    val judged = read.hiding(copy).recoverWith:
+      case _: S3Error.DeleteMarkerRead => Future.failed(S3Error.InvalidRequest(
+        "The source of a copy request may not specifically refer to a delete marker by version id."))
+    ObjectOperations.unnamed(request)(judged).flatMap: made =>
       if read.isJudged then Future.successful(made) else Future.failed(S3Error.AccessDenied())
 
   /** The read of `source`, which the requester must be allowed, and whose bucket's owner must be the one
     * `x-amz-source-expected-bucket-owner` names, if sent.
     */
   private def sourceRead(headers: Headers, context: RequestContext, source: CopySource): JudgedRead =
-    JudgedRead(context.requester, source.key, headers.getAll(ExpectedOwnerHeader).map(_.trim))
+    JudgedRead(context.requester, source.key, headers.getAll(ExpectedOwnerHeader).map(_.trim),
+      versionId = source.versionId)
 
-  private def partResult(part: PartInfo): HttpResponse =
+  private def partResult(part: PartInfo, sourceVersion: Option[String]): HttpResponse =
     val w = XmlWriter()
     w.open("CopyPartResult", "xmlns" -> XmlWriter.S3Namespace)
     w.leaf("LastModified", BucketOperations.IsoDate.format(part.lastModified))
     w.leaf("ETag", "\"" + part.etag + "\"")
     part.checksum.foreach(c => w.leaf("Checksum" + c.algorithm.name, c.base64))
     w.close()
-    S3Handler.xmlResponse(200, w.toBytes)
+    val response = S3Handler.xmlResponse(200, w.toBytes)
+    response.copy(headers = Headers(response.headers.entries ++ sourceHeader(sourceVersion)))
 
-  private def result(info: ObjectInfo): HttpResponse =
+  private def sourceHeader(versionId: Option[String]): Seq[(String, String)] =
+    ObjectHeaders.versionHeader(versionId, "x-amz-copy-source-version-id")
+
+  private def result(info: ObjectInfo, sourceVersion: Option[String]): HttpResponse =
     val w = XmlWriter()
     w.open("CopyObjectResult", "xmlns" -> XmlWriter.S3Namespace)
     w.leaf("LastModified", BucketOperations.IsoDate.format(info.lastModified))
@@ -104,10 +120,16 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
     MultipartOperations.checksumResult(w, info)
     w.close()
     val response = S3Handler.xmlResponse(200, w.toBytes)
-    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info)))
+    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info) ++
+      ObjectHeaders.writtenVersionHeader(info.versionId) ++ sourceHeader(sourceVersion)))
 
 object CopyOperation:
+  /** The id of the source last judged, whichever thread the backend judged it on */
+  private final class SourceVersion:
+    @volatile var id: Option[String] = None
+
   private val SourceHeader = "x-amz-copy-source"
+  private val VersionParameter = "versionId="
   /** Of the source's bucket. */
   private val ExpectedOwnerHeader = "x-amz-source-expected-bucket-owner"
   /** UploadPartCopy's: a CopyObject copies the whole source. */
@@ -115,15 +137,20 @@ object CopyOperation:
   private val SourceEncryptionPrefix = "x-amz-copy-source-server-side-encryption-"
 
   /** `x-amz-copy-source`: `[/]bucket/key`, percent-decoded (a `+` stays a `+`), with an optional `?versionId=`, split
-    * off before decoding. `versionId=null` is the current object. Another version or parameter, a source without a
-    * bucket or key, or one that does not decode is `InvalidArgument`; a key too long is `KeyTooLongError`.
+    * off before decoding, whose id, decoded likewise, the backend judges. Another parameter, a source without a bucket
+    * or key, or one that does not decode is `InvalidArgument`; a key too long is `KeyTooLongError`.
     */
   def parseSource(header: String): Either[S3Error, CopySource] =
     def invalid(message: String) = S3Error.InvalidArgument(message, Some(SourceHeader -> header))
     val mark = header.indexOf('?')
     val (path, query) = if mark < 0 then (header, None) else (header.take(mark), Some(header.drop(mark + 1)))
     for
-      _ <- Either.cond(query.forall(_ == "versionId=null"), (), invalid("Invalid version id specified"))
+      versionId <- query match
+        case None => Right(None)
+        case Some(q) if q.startsWith(VersionParameter) && !q.contains('&') =>
+          UriCodec.decode(q.stripPrefix(VersionParameter), plusIsSpace = false).map(Some(_))
+            .toRight(invalid("Invalid version id specified"))
+        case Some(_) => Left(invalid("Invalid copy source parameters"))
       decoded <- UriCodec.decode(path, plusIsSpace = false).toRight(invalid("Invalid copy source encoding"))
       named = decoded.stripPrefix("/")
       slash = named.indexOf('/')
@@ -132,7 +159,7 @@ object CopyOperation:
       key = named.substring(slash + 1)
       keyBytes = key.getBytes(UTF_8).length
       _ <- Either.cond(keyBytes <= Router.MaxKeyBytes, (), S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
-    yield CopySource(named.substring(0, slash), key)
+    yield CopySource(named.substring(0, slash), key, versionId)
 
   /** What a CopyObject refuses beyond what a PUT does: a range of the source, and the source's encryption. */
   private def refused(headers: Headers): Option[S3Error] =

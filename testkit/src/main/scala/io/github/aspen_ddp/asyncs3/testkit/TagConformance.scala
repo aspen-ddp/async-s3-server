@@ -30,7 +30,7 @@ trait TagConformance extends MultipartConformance:
   private def tagsOf(bucket: String, key: String): Future[ObjectTags] = head(bucket, key).map(_.tags)
 
   private def putTags(bucket: String, key: String, tags: ObjectTags, authorize: Authorize = Always): Future[Unit] =
-    backend.putObjectTags(PutObjectTagsRequest(authorize, bucket, key, tags))
+    backend.putObjectTags(PutObjectTagsRequest(authorize, bucket, key, tags)).map(_ => ())
 
   private def put(bucket: String, key: String, tags: ObjectTags = ObjectTags.Empty): Future[ObjectInfo] =
     putData(bucket, key, bytes(key), tags)

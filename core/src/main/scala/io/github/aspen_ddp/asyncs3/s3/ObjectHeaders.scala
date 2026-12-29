@@ -2,7 +2,8 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.SigV4
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.{Checksum, ChecksumType, ObjectInfo, ObjectMetadata, VersionIds,
+  WritePrecondition}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.ZoneOffset
 import java.util.Locale
@@ -85,6 +86,14 @@ object ObjectHeaders:
       case ChecksumType.FullObject => (checksum.base64, "FULL_OBJECT")
       case ChecksumType.Composite => (checksum.base64 + partsCount.fold("")("-" + _), "COMPOSITE")
     Seq(checksum.algorithm.headerName -> value, "x-amz-checksum-type" -> kind)
+
+  /** `name` with the id of a version read or changed, none in a bucket whose versioning was never set */
+  def versionHeader(versionId: Option[String], name: String = "x-amz-version-id"): Seq[(String, String)] =
+    versionId.toSeq.map(name -> _)
+
+  /** `x-amz-version-id` of a version written: none for the null one */
+  def writtenVersionHeader(versionId: Option[String]): Seq[(String, String)] =
+    versionHeader(versionId.filter(_ != VersionIds.Null))
 
   /** x-amz-expiration, none if `info` has no expiration or one past the year 9999, which an HTTP date cannot say */
   def expirationHeader(info: ObjectInfo): Seq[(String, String)] =

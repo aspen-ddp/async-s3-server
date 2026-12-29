@@ -594,3 +594,31 @@ class AclOperationsSuite extends AnyFunSuite with ObjectAclTesting:
         assert(body.reads == 0 && body.cancelled, clue)
         assert(!world.exists(made), clue)
         assert(uploads().uploads.isEmpty, clue)
+
+
+  test("the ACL of a version is changed and read by its id, and every call answers the id"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    world.put("k", "two")
+    val put = world.request("PUT", "/bucket/k", s"acl&versionId=$first", Seq("x-amz-acl" -> "public-read"))
+    assert(put._1.status == 200 && put._1.headers.get("x-amz-version-id").contains(first))
+    val got = world.request("GET", "/bucket/k", s"acl&versionId=$first")
+    assert(got._1.status == 200 && got._1.headers.get("x-amz-version-id").contains(first))
+    assert(new String(got._2, UTF_8).contains("AllUsers"))
+    assert(!new String(world.request("GET", "/bucket/k", "acl")._2, UTF_8).contains("AllUsers"))
+    assert(world.request("GET", "/bucket/k", s"versionId=$first", who = None)._1.status == 200)
+    assert(world.request("GET", "/bucket/k", who = None)._1.status == 403)
+
+  test("the ACL of a missing version and of a marker; a grant of Read and Write gets neither"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val marker = world.remove("k").get
+    for method <- Seq("GET", "PUT") do
+      val headers = if method == "PUT" then Seq("x-amz-acl" -> "private") else Nil
+      for (query, status, error) <- Seq((s"acl&versionId=$NoVersion", 404, "NoSuchVersion"),
+          (s"acl&versionId=$marker", 405, "MethodNotAllowed"), ("acl", 404, "NoSuchKey")) do
+        val answer = world.request(method, "/bucket/k", query, headers)
+        assert(refusal(answer) == (status, Some(error)) && marked(answer) == (None, None), s"$method $query")
+      world.grant(Permission.Read, Permission.Write)
+      assert(refusal(world.request(method, "/bucket/k", s"acl&versionId=$first", headers, who = Some(Other))) ==
+        (403, Some("AccessDenied")), method)

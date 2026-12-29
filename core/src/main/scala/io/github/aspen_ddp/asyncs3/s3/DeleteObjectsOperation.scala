@@ -19,7 +19,8 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
       case Resource.Bucket(name) => name
       case other => throw IllegalArgumentException(s"not a bucket: $other")
     def authorize(id: ObjectIdentifier): Authorize = Authorization.authorizeAll(context.requester,
-      Authorization.deleting(id.condition), bucket, Some(id.key), Authorization.expectedOwners(request))
+      Authorization.deleting(id.condition).map(Authorization.ofVersion(_, id.versionId)), bucket, Some(id.key),
+      Authorization.expectedOwners(request))
     for
       // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
       // The requester's rights are judged by object, with the deletion.
@@ -83,12 +84,11 @@ object DeleteObjectsOperation:
           val quiet = root.child("Quiet").exists(_.text.trim.equalsIgnoreCase("true"))
           (quiet, parsed.collect { case Right(entry) => entry })
 
-  /** The core's own per-key checks: key length and version id (`null` is the current object). */
+  /** The core's own per-key check, of the key's length; the backend judges the version id. */
   private def identify(entry: Entry): Either[S3Error, ObjectIdentifier] =
     val keyBytes = entry.key.getBytes(UTF_8).length
     if keyBytes > Router.MaxKeyBytes then Left(S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
-    else if entry.versionId.exists(_ != "null") then Left(S3Error.InvalidArgument("Invalid version id specified"))
-    else Right(ObjectIdentifier(entry.key, condition = entry.condition))
+    else Right(ObjectIdentifier(entry.key, entry.versionId, entry.condition))
 
   private def render(quiet: Boolean, outcomes: Vector[(Entry, Either[S3Error, DeleteResult])]): Array[Byte] =
     val w = XmlWriter()

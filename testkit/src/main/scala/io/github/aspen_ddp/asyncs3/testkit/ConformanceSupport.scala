@@ -47,6 +47,9 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** Has the backend do a lifecycle run of `bucket` as of `now`; None: it has no way to, and the tests are cancelled */
   protected def runLifecycle(bucket: String, now: Instant): Option[Future[Unit]] = None
 
+  /** Whether the backend keeps versions; false cancels the tests that need them */
+  protected def keepsVersions: Boolean = true
+
   /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */
   protected def conformanceTimeout: FiniteDuration = 30.seconds
 

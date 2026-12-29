@@ -95,7 +95,7 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
         yield CompleteUploadRequest(Authorization.ofWrite(request, context, precondition, None, ObjectTags.Empty),
           bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
-      info <- backend.completeMultipartUpload(parsed)
+      info <- ObjectOperations.unnamed(request)(backend.completeMultipartUpload(parsed))
     yield
       val w = XmlWriter()
       w.open("CompleteMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -108,7 +108,8 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
       checksumResult(w, info)
       w.close()
       val response = S3Handler.xmlResponse(200, w.toBytes)
-      response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info)))
+      response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.expirationHeader(info) ++
+        ObjectHeaders.writtenVersionHeader(info.versionId)))
 
   def listParts(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)

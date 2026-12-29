@@ -54,14 +54,6 @@ class InMemoryBackendSuite extends AnyFunSuite:
     await(backend.createBucket(CreateBucketRequest("b1", Owner)))
     assert(runs.get > 0)
 
-  test("copyObject of a source version is NotImplemented"):
-    val backend = InMemoryBackend()
-    await(backend.createBucket(CreateBucketRequest("b1", Owner)))
-    val copy = CopyObjectRequest(Always, Always, "b1", "k", CopySource("b1", "s", Some("v1")), Owner)
-    Try(Await.result(backend.copyObject(copy), 5.seconds)) match
-      case Failure(_: S3Error.NotImplemented) => ()
-      case other => fail(s"expected NotImplemented, got $other")
-
   test("lastModified comes from the clock, truncated to the millisecond"):
     val clock = Clock.fixed(Instant.parse("2026-12-06T08:09:10.123456789Z"), ZoneOffset.UTC)
     val backend = InMemoryBackend(clock)

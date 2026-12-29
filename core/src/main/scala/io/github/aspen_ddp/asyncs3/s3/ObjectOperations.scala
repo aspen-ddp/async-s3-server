@@ -33,12 +33,13 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         Future.failed(error)
       case Right((length, acl, precondition, tags, metadata)) =>
         val authorize = Authorization.ofWrite(request, context, precondition, acl, tags)
-        backend
+        unnamed(request)(backend
           .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
-            context.account, metadata, precondition, AclHeaders.toStore(acl), tags))
+            context.account, metadata, precondition, AclHeaders.toStore(acl), tags)))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
-            val headers = (("ETag" -> s"\"${info.etag}\"") +: checksum) ++ ObjectHeaders.expirationHeader(info)
+            val headers = (("ETag" -> s"\"${info.etag}\"") +: checksum) ++ ObjectHeaders.expirationHeader(info) ++
+              ObjectHeaders.writtenVersionHeader(info.versionId)
             HttpResponse(200, Headers(headers.toVector))
 
   def getObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
@@ -62,7 +63,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         partNumber match
           case None => select(headers, info)
           case Some(_) => Preconditions.check(headers, info).map(_ => None)
-    read.hiding(backend.getObject(GetObjectRequest(read.authorize, bucket, key, chooser, partNumber = partNumber)))
+    val get = GetObjectRequest(read.authorize, bucket, key, chooser, versionIdOf(request), partNumber)
+    read.hiding(backend.getObject(get))
       .flatMap: data =>
         if read.isJudged then
           Future.successful(data)
@@ -73,7 +75,7 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
   /** The read of the request's object, for GetObject and HeadObject. */
   private def judgedRead(request: S3Request, context: RequestContext): JudgedRead =
     val (_, key) = objectOf(request)
-    JudgedRead(context.requester, key, Authorization.expectedOwners(request))
+    JudgedRead(context.requester, key, Authorization.expectedOwners(request), versionId = versionIdOf(request))
 
   def headObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     readChecks(request, context) match
@@ -90,7 +92,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       case Right(None) =>
         val (bucket, key) = objectOf(request)
         val read = judgedRead(request, context)
-        read.hiding(backend.headObject(HeadObjectRequest(read.authorize, bucket, key))).flatMap: info =>
+        val asked = HeadObjectRequest(read.authorize, bucket, key, versionIdOf(request))
+        read.hiding(backend.headObject(asked)).flatMap: info =>
           read.found(info).flatMap(_ => select(request.http.headers, info)) match
             case Left(error) => Future.failed(error)
             case Right(range) =>
@@ -100,17 +103,16 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
 
   def deleteObject(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
-    val checked =
-      for
-        _ <- versionCheck(request.query)
-        condition <- DeleteConditions.fromHeaders(request.http.headers)
-      yield condition
-    checked match
+    DeleteConditions.fromHeaders(request.http.headers) match
       case Left(error) => Future.failed(error)
       case Right(condition) =>
-        val authorize = Authorization.ofRequest(request, context, Authorization.deleting(condition)*)
-        backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, condition = condition))
-          .map(_ => HttpResponse(204))
+        val versionId = versionIdOf(request)
+        val actions = Authorization.deleting(condition).map(Authorization.ofVersion(_, versionId))
+        val authorize = Authorization.ofRequest(request, context, actions*)
+        unnamed(request)(backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, versionId, condition)))
+          .map: done =>
+            val marker = Option.when(done.deleteMarker)("x-amz-delete-marker" -> "true")
+            HttpResponse(204, Headers((marker.toSeq ++ ObjectHeaders.versionHeader(done.versionId)).toVector))
 
   /** The conditions, then the range: `Right(None)` serves the whole object. */
   private def select(headers: Headers, info: ObjectInfo): Either[S3Error, Option[ByteRange]] =
@@ -128,7 +130,8 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
     partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
     val described = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
-    val expiring = Headers(described.entries ++ ObjectHeaders.expirationHeader(info))
+    val expiring = Headers(described.entries ++ ObjectHeaders.expirationHeader(info) ++
+      ObjectHeaders.versionHeader(info.versionId))
     val headers =
       if info.tags.isEmpty || !read.maySeeTags then expiring
       else expiring.set("x-amz-tagging-count", info.tags.size.toString)
@@ -139,14 +142,13 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
       val kind = MultipartOperations.typeName(info.checksum.fold(ChecksumType.FullObject)(_.checksumType))
       withCount.set(c.algorithm.headerName, c.base64).set("x-amz-checksum-type", kind)
 
-  /** The checks of the `response-*` overrides, which an unsigned request may not send, and of the version; then the
-    * part to read, if any (never together with a `Range`).
+  /** The check of the `response-*` overrides, which an unsigned request may not send; then the part to read, if any
+    * (never together with a `Range`).
     */
   private def readChecks(request: S3Request, context: RequestContext): Either[S3Error, Option[Int]] =
     for
       _ <- Either.cond(context.requester != Anonymous || !ObjectHeaders.overrides(request.query), (),
         S3Error.InvalidRequest("Request specific response headers cannot be used for anonymous GET requests."))
-      _ <- versionCheck(request.query)
       partNumber <-
         if !request.query.contains("partNumber") then Right(None)
         else MultipartOperations.parsePartNumber(request.query.get("partNumber")).map(Some(_))
@@ -158,9 +160,14 @@ object ObjectOperations:
   /** S3's largest single PUT: 5 GiB. */
   val MaxPutBytes: Long = 5L << 30
 
-  /** `versionId=null` names the current object of an unversioned bucket; any other version is invalid. */
-  private[s3] def versionCheck(query: QueryParams): Either[S3Error, Unit] =
-    query.get("versionId") match
-      case Some(v) if v != "null" =>
-        Left(S3Error.InvalidArgument("Invalid version id specified", Some("versionId" -> v)))
-      case _ => Right(())
+  /** The version the request names, as sent: the backend judges it, the empty one included */
+  private[s3] def versionIdOf(request: S3Request): Option[String] = request.query.get("versionId")
+
+  /** `call`, for anything but a GET or HEAD of an object, which alone tell of a delete marker: a missing key names
+    * none, and a marker named by its id does not allow the request's method.
+    */
+  private[s3] def unnamed[T](request: S3Request)(call: => Future[T])(using ExecutionContext): Future[T] =
+    Future.delegate(call).recoverWith:
+      case missing @ S3Error.NoSuchKey(_, _, Some(_)) => Future.failed(missing.copy(marker = None))
+      case _: S3Error.DeleteMarkerRead =>
+        Future.failed(S3Error.MethodNotAllowed(request.http.method, "DeleteMarker"))

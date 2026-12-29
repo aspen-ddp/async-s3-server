@@ -210,3 +210,47 @@ class TaggingOperationsSuite extends ObjectAclTesting:
     world.setRules(tags.copy(listAll = true))
     for who <- readers do assert(refusal(get(world, "none", who)) == (404, Some("NoSuchKey")), who)
     assert(shown(get(world)) == Vector("a" -> "1"))
+
+
+  test("the tags of a version are changed and read by its id, and every call answers the id"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val second = world.put("k", "two").get
+    for (query, id) <- Seq((s"tagging&versionId=$first", first), ("tagging", second)) do
+      val put = world.request("PUT", "/bucket/k", query, body = document("v" -> id))
+      assert(put._1.status == 200 && put._1.headers.get("x-amz-version-id").contains(id), query)
+      val got = world.request("GET", "/bucket/k", query)
+      assert(shown(got) == Vector("v" -> id) && got._1.headers.get("x-amz-version-id").contains(id), query)
+    val deleted = world.request("DELETE", "/bucket/k", s"tagging&versionId=$first")
+    assert(deleted._1.status == 204 && deleted._1.headers.get("x-amz-version-id").contains(first))
+    assert(shown(world.request("GET", "/bucket/k", "tagging")) == Vector("v" -> second))
+    val never = VersionedWorld(Nil)
+    never.put("k", "one")
+    assert(!never.request("PUT", "/bucket/k", "tagging", body = document())._1.headers.contains("x-amz-version-id"))
+    assert(!never.request("GET", "/bucket/k", "tagging")._1.headers.contains("x-amz-version-id"))
+
+  test("the tags of a missing version and of a marker"):
+    val world = VersionedWorld()
+    world.put("k", "one")
+    val marker = world.remove("k").get
+    for method <- Seq("GET", "PUT", "DELETE") do
+      for (query, status, error) <- Seq((s"tagging&versionId=$NoVersion", 404, "NoSuchVersion"),
+          (s"tagging&versionId=$marker", 405, "MethodNotAllowed"), ("tagging", 404, "NoSuchKey"),
+          ("tagging&versionId=", 400, "InvalidArgument")) do
+        val answer = world.request(method, "/bucket/k", query, body = if method == "PUT" then document() else "")
+        assert(refusal(answer) == (status, Some(error)) && marked(answer) == (None, None), s"$method $query")
+
+  test("a Write grant changes a version's tags and is told of no missing version and of no marker"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val marker = world.remove("k").get
+    world.grant(Permission.Write)
+    for (method, status) <- Seq("PUT" -> 200, "DELETE" -> 204) do
+      def call(query: String) =
+        world.request(method, "/bucket/k", query, body = if method == "PUT" then document() else "", who = Some(Other))
+      assert(call(s"tagging&versionId=$first")._1.status == status, method)
+      for id <- Seq(NoVersion, marker) do
+        val answer = call(s"tagging&versionId=$id")
+        assert(refusal(answer) == (403, Some("AccessDenied")) && marked(answer) == (None, None), s"$method $id")
+      val current = call("tagging")
+      assert(refusal(current) == (404, Some("NoSuchKey")) && marked(current) == (None, None), method)

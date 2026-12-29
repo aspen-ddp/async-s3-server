@@ -56,7 +56,7 @@ class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
 
   test("the request reaches the backend: upload, part number, decoded source"):
     val backend = stub()
-    assert(copy(backend, from = "src/a%20b?versionId=null")._1.status == 200)
+    assert(copy(backend, from = "src/a%20b")._1.status == 200)
     val Vector(r) = backend.requests: @unchecked
     assert(r.bucket == "dst-bucket" && r.key == "dst" && r.uploadId == "u" && r.partNumber == 3)
     assert(r.source == CopySource("src", "a b"))
@@ -99,7 +99,7 @@ class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
   test("a bad part number or source is InvalidArgument"):
     for q <- Seq("uploadId=u", "partNumber=0&uploadId=u", "partNumber=10001&uploadId=u", "partNumber=x&uploadId=u") do
       refused(400, "InvalidArgument", query = q)
-    for from <- Seq("b", "b/", "b/%zz", "b/k?versionId=x") do refused(400, "InvalidArgument", from = from)
+    for from <- Seq("b", "b/", "b/%zz", "b/k?other=1") do refused(400, "InvalidArgument", from = from)
 
   test("encryption, of the source or the part, is NotImplemented"):
     for name <- Seq("x-amz-copy-source-server-side-encryption-customer-algorithm", "x-amz-server-side-encryption",
@@ -210,3 +210,22 @@ class PartCopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     val upload = begin(world)
     assert(copyPart(world, upload, "public", "x-amz-tagging" -> "a=%zz")._1.status == 200)
     assert(partsOf(world, upload).size == 1)
+
+
+  test("a part is copied of the version named, and the answer names it"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    world.put("k", "two")
+    val (r, body) = world.request("POST", "/bucket/c", "uploads")
+    assert(r.status == 200)
+    val upload = TestXml.child(TestXml.parse(body), "UploadId").get
+    def part(from: String) =
+      world.request("PUT", "/bucket/c", s"partNumber=1&uploadId=$upload", Seq("x-amz-copy-source" -> from))
+    val copied = part(s"/bucket/k?versionId=$first")
+    assert(copied._1.status == 200 && copied._1.headers.get("x-amz-copy-source-version-id").contains(first))
+    assert(TestXml.child(TestXml.parse(copied._2), "ETag").contains("\"f97c5d29941bfb1b2fdab0874906ab82\""))
+    val marker = world.remove("k").get
+    val refusedMarker = part(s"/bucket/k?versionId=$marker")
+    assert(refusedMarker._1.status == 400 && code(refusedMarker._2).contains("InvalidRequest"))
+    val current = part("/bucket/k")
+    assert(current._1.status == 404 && code(current._2).contains("NoSuchKey") && marked(current) == (None, None))

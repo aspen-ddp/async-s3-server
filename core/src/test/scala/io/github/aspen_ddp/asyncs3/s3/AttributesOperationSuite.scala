@@ -244,3 +244,21 @@ class AttributesOperationSuite extends ObjectAclTesting:
     world.setRules(PublicRules(readAttributes = Every))
     for who <- Seq(Some(Other), None) do
       assert(refusal(get(world, "public", "ObjectParts", who = who)) == Denied, who)
+
+
+  test("the attributes of a version by its id, of a missing one and of a marker"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    world.put("k", "second")
+    def attributes(query: String) =
+      world.request("GET", "/bucket/k", query, Seq("x-amz-object-attributes" -> "ObjectSize,ObjectParts"))
+    val old = attributes(s"attributes&versionId=$first")
+    assert(old._1.status == 200 && old._1.headers.get("x-amz-version-id").contains(first))
+    assert(new String(old._2, UTF_8).contains("<ObjectSize>3</ObjectSize>"))
+    val marker = world.remove("k").get
+    for (query, status, error) <- Seq((s"attributes&versionId=$NoVersion", 404, "NoSuchVersion"),
+        (s"attributes&versionId=$marker", 405, "MethodNotAllowed"), ("attributes", 404, "NoSuchKey"),
+        ("attributes&versionId=", 400, "InvalidArgument")) do
+      for wanted <- Seq("ObjectSize", "ObjectParts") do
+        val answer = world.request("GET", "/bucket/k", query, Seq("x-amz-object-attributes" -> wanted))
+        assert(refusal(answer) == (status, Some(error)) && marked(answer) == (None, None), s"$query $wanted")

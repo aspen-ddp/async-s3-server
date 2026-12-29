@@ -20,7 +20,6 @@ final class AttributesOperation(backend: StorageBackend)(using ExecutionContext)
     val headers = request.http.headers
     val checked =
       for
-        _ <- ObjectOperations.versionCheck(request.query)
         _ <- MultipartOperations.refusedPartHeader(headers).toLeft(())
         wanted <- parseWanted(headers)
         maxParts <- ListOperations.parseCount(MaxPartsHeader, headers.get(MaxPartsHeader).map(_.trim))
@@ -29,19 +28,21 @@ final class AttributesOperation(backend: StorageBackend)(using ExecutionContext)
     checked match
       case Left(error) => Future.failed(error)
       case Right((wanted, maxParts, marker)) =>
+        val versionId = ObjectOperations.versionIdOf(request)
         val read = JudgedRead(context.requester, key, Authorization.expectedOwners(request),
-          Set(S3Action.GetObject, S3Action.GetObjectAttributes))
+          Set(S3Action.GetObject, S3Action.GetObjectAttributes), versionId)
         def select(info: ObjectInfo): Either[S3Error, Unit] =
           read.found(info).flatMap(_ => Preconditions.check(headers, info))
         if wanted(Attribute.ObjectParts) then
-          val list = ListObjectPartsRequest(read.authorize, bucket, key, select, marker, maxParts)
-          read.hiding(backend.listObjectParts(list)).flatMap: listed =>
+          val list = ListObjectPartsRequest(read.authorize, bucket, key, select, marker, maxParts, versionId)
+          ObjectOperations.unnamed(request)(read.hiding(backend.listObjectParts(list))).flatMap: listed =>
             if read.isJudged then
               Future.successful(result(listed.info, wanted, Page(marker, maxParts, listed.parts, listed.truncated)))
             else
               Future.failed(S3Error.AccessDenied())
         else
-          read.hiding(backend.headObject(HeadObjectRequest(read.authorize, bucket, key))).flatMap: info =>
+          val head = HeadObjectRequest(read.authorize, bucket, key, versionId)
+          ObjectOperations.unnamed(request)(read.hiding(backend.headObject(head))).flatMap: info =>
             select(info) match
               case Left(error) => Future.failed(error)
               case Right(_) => Future.successful(result(info, wanted, Page(marker, maxParts, Vector.empty, false)))
@@ -86,7 +87,8 @@ object AttributesOperation:
         case Attribute.ObjectSize => w.leaf("ObjectSize", info.size.toString)
     w.close()
     val response = S3Handler.xmlResponse(200, w.toBytes)
-    response.copy(headers = response.headers.set("Last-Modified", S3Error.HttpDate.format(info.lastModified)))
+    val headers = response.headers.set("Last-Modified", S3Error.HttpDate.format(info.lastModified))
+    response.copy(headers = Headers(headers.entries ++ ObjectHeaders.versionHeader(info.versionId)))
 
   /** `count` is of all the object's parts, whatever the page. */
   private def objectParts(w: XmlWriter, count: Int, page: Page): Unit =

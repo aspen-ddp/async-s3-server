@@ -576,3 +576,116 @@ class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
     val h = expiring(Int.MaxValue)
     for (r, _) <- Seq(put(h, "a/k", "hello".getBytes(UTF_8)), get(h, "a/k"), get(h, "a/k", method = "HEAD")) do
       assert(r.status == 200 && !r.headers.contains(Expiration))
+
+
+  private def text(answer: (HttpResponse, Array[Byte])): String = new String(answer._2, UTF_8)
+
+  private def versionOf(answer: (HttpResponse, Array[Byte])): Option[String] = answer._1.headers.get("x-amz-version-id")
+
+  test("x-amz-version-id is on PUT, GET and HEAD when Enabled, and on none when never set"):
+    val enabled = VersionedWorld()
+    val first = enabled.put("k", "one").get
+    val second = enabled.put("k", "two").get
+    assert(first.matches("[0-9a-f]{32}") && second.matches("[0-9a-f]{32}") && first != second)
+    for method <- Seq("GET", "HEAD") do
+      assert(versionOf(enabled.request(method, "/bucket/k")).contains(second), method)
+      assert(versionOf(enabled.request(method, "/bucket/k", s"versionId=$first")).contains(first), method)
+    assert(text(enabled.request("GET", "/bucket/k", s"versionId=$first")) == "one")
+    assert(versionOf(enabled.request("GET", "/bucket/k", "partNumber=1")).contains(second))
+    val never = VersionedWorld(Nil)
+    assert(never.put("k", "one").isEmpty)
+    for query <- Seq("", "versionId=null"); method <- Seq("GET", "HEAD") do
+      val answer = never.request(method, "/bucket/k", query)
+      assert(answer._1.status == 200 && versionOf(answer).isEmpty, s"$method $query")
+    assert(never.remove("k").isEmpty)
+
+  test("when Suspended PUT sends no id, and GET and HEAD send null"):
+    val world = VersionedWorld(Seq(BucketVersioning.Suspended))
+    assert(world.put("k", "one").isEmpty)
+    for method <- Seq("GET", "HEAD") do assert(versionOf(world.request(method, "/bucket/k")).contains("null"), method)
+
+  test("GET and HEAD of a missing version, of a marker by id and behind a key, with their headers"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val marker = world.remove("k").get
+    for method <- Seq("GET", "HEAD") do
+      val missing = world.request(method, "/bucket/k", s"versionId=$NoVersion")
+      assert(missing._1.status == 404 && marked(missing) == (None, None), method)
+      val byId = world.request(method, "/bucket/k", s"versionId=$marker")
+      assert(byId._1.status == 405 && marked(byId) == (Some("true"), Some(marker)), method)
+      assert(byId._1.headers.get("Last-Modified").contains(LastModified), method)
+      val current = world.request(method, "/bucket/k")
+      assert(current._1.status == 404 && marked(current) == (Some("true"), Some(marker)), method)
+    assert(code(world.request("GET", "/bucket/k", s"versionId=$NoVersion")._2).contains("NoSuchVersion"))
+    assert(code(world.request("GET", "/bucket/k", s"versionId=$marker")._2).contains("MethodNotAllowed"))
+    assert(code(world.request("GET", "/bucket/k")._2).contains("NoSuchKey"))
+    assert(text(world.request("GET", "/bucket/k", s"versionId=$first")) == "one")
+
+  test("an id that is not one is InvalidArgument, an empty one included; DELETE of no version is 204"):
+    val world = VersionedWorld()
+    world.put("k", "one")
+    for id <- Seq("", "abc", "A" * 32, "0" * 31, "0" * 33); method <- Seq("GET", "HEAD", "DELETE") do
+      val answer = world.request(method, "/bucket/k", s"versionId=$id")
+      assert(answer._1.status == 400, s"$method $id")
+      if method != "HEAD" then assert(code(answer._2).contains("InvalidArgument"), s"$method $id")
+    val none = world.request("DELETE", "/bucket/k", s"versionId=$NoVersion")
+    assert(none._1.status == 204 && marked(none) == (None, None))
+    assert(world.request("GET", "/bucket/k")._1.status == 200)
+
+  test("who may not list the versions is told of no missing version and of no marker"):
+    val world = VersionedWorld()
+    world.put("k", "one", Seq("x-amz-acl" -> "public-read"))
+    val marker = world.remove("k").get
+    world.setRules(PublicRules(read = Vector(KeyPattern("", true)), listAll = true))
+    val behind = world.request("GET", "/bucket/k", who = None)
+    assert(behind._1.status == 404 && code(behind._2).contains("NoSuchKey") && marked(behind) == (None, None))
+    for id <- Seq(NoVersion, marker); method <- Seq("GET", "HEAD") do
+      val answer = world.request(method, "/bucket/k", s"versionId=$id", who = None)
+      assert(answer._1.status == 403 && marked(answer) == (None, None), s"$method $id")
+
+  test("DELETE says that it made a marker, or removed one, and gives the id of what it removed"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val made = world.request("DELETE", "/bucket/k")
+    val marker = versionOf(made).get
+    assert(made._1.status == 204 && marked(made)._1.contains("true") && marker != first)
+    val unmade = world.request("DELETE", "/bucket/k", s"versionId=$marker")
+    assert(unmade._1.status == 204 && marked(unmade) == (Some("true"), Some(marker)))
+    val removed = world.request("DELETE", "/bucket/k", s"versionId=$first")
+    assert(removed._1.status == 204 && marked(removed) == (None, Some(first)))
+    world.version(BucketVersioning.Suspended)
+    assert(marked(world.request("DELETE", "/bucket/k")) == (Some("true"), Some("null")))
+
+  test("a write whose condition finds a marker says nothing of it"):
+    val world = VersionedWorld()
+    world.put("k", "one")
+    world.remove("k")
+    val answer = world.request("PUT", "/bucket/k", headers = Seq("If-Match" -> "*"), body = "two")
+    assert(answer._1.status == 404 && code(answer._2).contains("NoSuchKey") && marked(answer) == (None, None))
+
+  test("a Write grant deletes and destroys no version; a Read grant reads one"):
+    for states <- Seq(Seq(BucketVersioning.Enabled), Nil) do
+      val world = VersionedWorld(states)
+      val first = world.put("k", "one").getOrElse("null")
+      world.grant(Permission.Write)
+      for id <- Seq(first, "null", NoVersion) do
+        val refused = world.request("DELETE", "/bucket/k", s"versionId=$id", who = Some(Other))
+        assert(refused._1.status == 403 && code(refused._2).contains("AccessDenied"), id)
+      assert(world.request("DELETE", "/bucket/k", who = Some(Other))._1.status == 204)
+      world.grant(Permission.Read)
+      if states.nonEmpty then
+        assert(text(world.request("GET", "/bucket/k", s"versionId=$first", who = Some(Other))) == "one")
+
+  test("x-amz-tagging-count of a version needs s3:GetObjectVersionTagging"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one", Seq("x-amz-tagging" -> "a=1")).get
+    world.setRules(PublicRules(read = Vector(KeyPattern("", true)), readTags = Vector(KeyPattern("", true))))
+    world.put("k", "two", Seq("x-amz-tagging" -> "a=1", "x-amz-acl" -> "public-read"))
+    assert(world.request("GET", "/bucket/k", who = None)._1.headers.get("x-amz-tagging-count").contains("1"))
+    val acl = world.request("PUT", "/bucket/k", s"acl&versionId=$first", Seq("x-amz-acl" -> "public-read"))
+    assert(acl._1.status == 200, text(acl))
+    val old = world.request("GET", "/bucket/k", s"versionId=$first", who = None)
+    assert(old._1.status == 200 && !old._1.headers.contains("x-amz-tagging-count"))
+    world.grant(Permission.Read)
+    assert(world.request("GET", "/bucket/k", s"versionId=$first", who = Some(Other))
+      ._1.headers.get("x-amz-tagging-count").contains("1"))

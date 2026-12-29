@@ -24,12 +24,17 @@ package io.github.aspen_ddp.asyncs3.testkit
   * A backend that can do a lifecycle run as of a given time overrides `runLifecycle`, else the tests of what a run
   * deletes are cancelled.
   *
+  * A backend that keeps no versions of objects overrides `keepsVersions` with false, which cancels
+  * [[VersioningConformance]]'s tests.
+  *
   * A backend built area by area mixes the area traits instead, in this order, each needing only the operations
   * of those before it: [[BucketConformance]], [[ObjectConformance]], [[ListingConformance]],
   * [[MultipartConformance]], [[CopyConformance]], [[PartCopyConformance]], [[AccessConformance]] (which needs all of
   * them), [[CorsConformance]], [[PublicAccessConformance]] (which needs all but CORS),
   * [[AclConformance]] (which needs all but CORS and the policy), [[TagConformance]],
-  * [[AttributesConformance]] and [[LifecycleConformance]] (which need only what [[CopyConformance]] does).
+  * [[AttributesConformance]] and [[LifecycleConformance]] (which need only what [[CopyConformance]] does), and
+  * [[VersioningConformance]] (which needs what [[CopyConformance]] does, UploadPartCopy, the listing of an object's
+  * parts and the changes of its tags and ACL).
   *
   * Test code never blocks a thread, so a backend whose events run on the test thread works (Aspen's lockstep
   * `TestNetwork`). A test whose body or `settle()` never completes fails after `conformanceTimeout` (30 seconds
@@ -39,4 +44,4 @@ trait StorageBackendConformance
   extends BucketConformance with ObjectConformance with ListingConformance with MultipartConformance
   with CopyConformance with PartCopyConformance with AccessConformance with CorsConformance
   with PublicAccessConformance with AclConformance with TagConformance with AttributesConformance
-  with LifecycleConformance
+  with LifecycleConformance with VersioningConformance

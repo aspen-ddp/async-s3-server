@@ -65,6 +65,40 @@ trait ObjectAclTesting extends AnyFunSuite with HandlerTesting:
       waitFor(backend.headObject(HeadObjectRequest(Authorize.Always, bucket, key)).map(Some(_)).recover:
         case _: S3Error.NoSuchKey => None)
 
+  /** `Creds` owns `bucket`, whose versioning was set to each of `states` in turn, whose ACLs are on and which is not
+    * blocked; `Other` has no grant there.
+    */
+  protected class VersionedWorld(states: Seq[BucketVersioning] = Seq(BucketVersioning.Enabled))
+      extends BucketWorld(identity):
+    waitFor(backend.createBucket(CreateBucketRequest("bucket", Creds.account, ObjectOwnership.ObjectWriter)))
+    block(PublicAccessBlock())
+    states.foreach(version)
+
+    def version(state: BucketVersioning): Unit =
+      waitFor(backend.putBucketVersioning(PutBucketVersioningRequest(Authorize.Always, "bucket", state)))
+
+    def grant(permissions: Permission*): Unit =
+      waitFor(backend.setGrants("bucket", Map(Other.account -> permissions.toSet)))
+
+    /** PUTs `body` at `key`, and answers the answer's `x-amz-version-id` */
+    def put(key: String, body: String, headers: Seq[(String, String)] = Nil): Option[String] =
+      val (r, answer) = request("PUT", s"/bucket/$key", headers = headers, body = body)
+      assert(r.status == 200, String(answer, UTF_8))
+      r.headers.get("x-amz-version-id")
+
+    /** DELETEs `key` as the owner, and answers the answer's `x-amz-version-id` */
+    def remove(key: String, query: String = ""): Option[String] =
+      val (r, answer) = request("DELETE", s"/bucket/$key", query)
+      assert(r.status == 204, String(answer, UTF_8))
+      r.headers.get("x-amz-version-id")
+
+  /** An id that is one, and that no version has */
+  protected val NoVersion: String = "0" * 32
+
+  /** `x-amz-delete-marker` and `x-amz-version-id` of an answer */
+  protected def marked(answer: (HttpResponse, Array[Byte])): (Option[String], Option[String]) =
+    (answer._1.headers.get("x-amz-delete-marker"), answer._1.headers.get("x-amz-version-id"))
+
   /** Who may read each key of `bucket` by its ACL alone. */
   protected val ByAcl: Seq[(String, Option[Credentials], Boolean)] = Seq(
     ("public", Some(Other), true), ("public", None, true),

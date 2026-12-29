@@ -370,25 +370,6 @@ trait ObjectConformance extends ConformanceSupport:
 
   // Phase 1 limits and checks every backend makes (the SPI's scaladoc states them).
 
-  conformance("a versionId is NotImplemented"):
-    for
-      b <- newBucket()
-      _ <- oneAfterAnother(Seq[() => Future[?]](
-        () => backend.getObject(GetObjectRequest(Always, b, "k", versionId = Some("v"))),
-        () => backend.headObject(HeadObjectRequest(Always, b, "k", versionId = Some("v"))),
-        () => backend.deleteObject(DeleteObjectRequest(Always, b, "k", versionId = Some("v")))))(f =>
-        failure[S3Error.NotImplemented](f()))
-    yield succeed
-
-  conformance("deleteObjects with a versionId is NotImplemented and deletes nothing"):
-    val ids = Vector(ObjectIdentifier("a"), ObjectIdentifier("a", Some("v1")))
-    for
-      b <- newBucket()
-      _ <- putBytes(b, "a", Array.emptyByteArray)
-      _ <- failure[S3Error.NotImplemented](backend.deleteObjects(DeleteObjectsRequest(_ => Always, b, ids)))
-      head <- backend.headObject(HeadObjectRequest(Always, b, "a"))
-    yield assert(head.key == "a")
-
   conformance("a PUT whose digests disagree with its length is IncompleteBody"):
     val digests = BodyDigests(3, new Array[Byte](16), None)
     for

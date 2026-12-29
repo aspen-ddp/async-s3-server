@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
-import io.github.aspen_ddp.asyncs3.http.HttpResponse
+import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, HeadBucketRequest, HeadObjectRequest, ObjectAcl,
   PutBucketAclRequest, PutObjectAclRequest, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
@@ -22,14 +22,15 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
       describe(info.owner, access, access.acl)
 
   def getObjectAcl(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    ObjectOperations.versionCheck(request.query) match
-      case Left(error) => Future.failed(error)
-      case Right(_) =>
-        val (bucket, key) = objectOf(request)
-        val seen = SeenAccess(Authorization.ofRequest(request, context, S3Action.GetObjectAcl))
-        backend.headObject(HeadObjectRequest(seen.authorize, bucket, key)).map: info =>
-          val access = seen.last
-          describe(Authorization.shownOwner(access, info.owner, info.acl), access, info.acl.canned)
+    val (bucket, key) = objectOf(request)
+    val versionId = ObjectOperations.versionIdOf(request)
+    val action = Authorization.ofVersion(S3Action.GetObjectAcl, versionId)
+    val seen = SeenAccess(Authorization.ofRequest(request, context, action))
+    val head = HeadObjectRequest(seen.authorize, bucket, key, versionId)
+    ObjectOperations.unnamed(request)(backend.headObject(head)).map: info =>
+      val access = seen.last
+      val response = describe(Authorization.shownOwner(access, info.owner, info.acl), access, info.acl.canned)
+      versioned(response, info.versionId)
 
   /** The headers are checked first. Then the bucket is, with the requester's right and with what a header asks for;
     * then the body is read. The backend judges both again as it takes the ACL.
@@ -51,22 +52,27 @@ final class AclOperations(backend: StorageBackend)(using ExecutionContext):
     * a header asks for, then the body. The backend's change is checked for both again.
     */
   def putObjectAcl(request: S3Request, context: RequestContext): Future[HttpResponse] =
-    val checked = ObjectOperations.versionCheck(request.query)
-      .flatMap(_ => AclHeaders.parse(request.http.headers, onObject = true))
-    checked match
+    AclHeaders.parse(request.http.headers, onObject = true) match
       case Left(error) => Future.failed(error)
       case Right(header) =>
         val (bucket, key) = objectOf(request)
-        val rights = Authorization.ofRequest(request, context, S3Action.PutObjectAcl)
+        val versionId = ObjectOperations.versionIdOf(request)
+        val action = Authorization.ofVersion(S3Action.PutObjectAcl, versionId)
+        val rights = Authorization.ofRequest(request, context, action)
         val seen = SeenAccess(Authorization.alsoTaking(rights, header, onObject = true))
+        val head = HeadObjectRequest(seen.authorize, bucket, key, versionId)
         for
-          info <- backend.headObject(HeadObjectRequest(seen.authorize, bucket, key))
+          info <- ObjectOperations.unnamed(request)(backend.headObject(head))
           owner = Authorization.shownOwner(seen.last, info.owner, info.acl)
           acl <- askedAcl(request, context, header, owner, seen.last, onObject = true)
           // A PUT of the ACL does not change whether the object was written with bucket-owner-full-control.
           taking = Authorization.alsoTaking(rights, Some(AskedAcl.Served(ObjectAcl(acl))), onObject = true)
-          _ <- backend.putObjectAcl(PutObjectAclRequest(taking, bucket, key, acl))
-        yield HttpResponse(200)
+          change = PutObjectAclRequest(taking, bucket, key, acl, versionId)
+          changed <- ObjectOperations.unnamed(request)(backend.putObjectAcl(change))
+        yield versioned(HttpResponse(200), changed)
+
+  private def versioned(response: HttpResponse, versionId: Option[String]): HttpResponse =
+    response.copy(headers = Headers(response.headers.entries ++ ObjectHeaders.versionHeader(versionId)))
 
   /** The ACL that a PUT asks for: by `header`, already judged on `access`, or else by its body, which is judged here,
     * for a resource whose owner shown is `owner`. The body is read either way, as there may be only one of them.

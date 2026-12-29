@@ -84,8 +84,9 @@ enum ChecksumType:
 final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksumType: ChecksumType = ChecksumType.FullObject)
 
 /** An object's metadata. `etag` has no quotes: 32 lowercase hex digits, or `<hex>-<parts>` for a multipart object.
-  * `lastModified` is kept to the millisecond. `partsCount` is set for multipart objects. `versionId` is `None`
-  * until versioning (Phase 3). `owner` is the account that wrote the object, whoever is shown as its owner. `acl` is
+  * `lastModified` is kept to the millisecond. `partsCount` is set for multipart objects. `versionId` is `None` in a
+  * bucket whose versioning was never set, else the version's id, `null` included; listings leave it `None`. `owner`
+  * is the account that wrote the object, whoever is shown as its owner. `acl` is
   * what the core judges a read on; a stored one that a backend does not know, or finds damaged, is `ObjectAcl()`.
   * `tags` are the object's in listings too, for the backend's caller: the core shows them only to who may read them.
   * `expiration` is when the object expires and by which of the bucket's lifecycle rules, by days of 24 hours, however
@@ -118,7 +119,9 @@ final case class ByteRange(first: Long, last: Long):
 final case class ObjectData(info: ObjectInfo, range: Option[ByteRange], body: ByteStream,
   partChecksum: Option[Checksum] = None)
 
-/** A condition on the object a write replaces (`StorageBackend` says when it is judged). */
+/** A condition on the object a write replaces, the key's current version; a delete marker is no object
+  * (`StorageBackend` says when it is judged).
+  */
 enum WritePrecondition:
   /** `If-Match`: the object's ETag is `etag` (no quotes); `"*"`: there is any object. */
   case IfMatch(etag: String)
@@ -155,7 +158,9 @@ final case class DeleteCondition(
     else if size.exists(_ != existing.size) then Left(S3Error.PreconditionFailed("x-amz-if-match-size"))
     else Right(())
 
-/** The object a copy reads from. */
+/** The object a copy reads from: the key's current version, or the one `versionId` names, which the backend judges as
+  * it does `GetObjectRequest.versionId`.
+  */
 final case class CopySource(bucket: String, key: String, versionId: Option[String] = None)
 
 /** A PutObject. The backend reads `body` to its end (`length` bytes; the core has already checked the framing),
@@ -203,8 +208,9 @@ final case class PutObjectRequest(
   * exactly what is then copied, from one snapshot, and its `Left` fails the call. A backend that retries calls it
   * again, on the source as it then is; and after any later call of `authorizeSource` it must call it again, or the
   * answer is refused. `precondition` is on the object replaced, as for `PutObjectRequest`, and is judged last: a
-  * missing source, then `selectSource`, fail the call before it. A missing source is `NoSuchBucket` or `NoSuchKey`, a
-  * missing target bucket `NoSuchBucket`; a call that fails for any of these changes nothing.
+  * missing source, then `selectSource`, fail the call before it. A missing source is `NoSuchBucket`, or what
+  * `GetObjectRequest` says of a key or version that is missing or a delete marker; a missing target bucket is
+  * `NoSuchBucket`; a call that fails for any of these changes nothing.
   *
   * `authorize` is called on the target's bucket and `authorizeSource` on the source's, both before the source's object
   * is read; within one bucket, both on that one.
@@ -232,6 +238,13 @@ final case class CopyObjectRequest(
   * `ByteRange` is empty). A backend must call `select` before it fails for anything about the object or serves it:
   * `authorize` may have passed only because the object's ACL is yet to be judged. After any later call of
   * `authorize` in the same request it must call `select` again, or the answer is refused.
+  *
+  * Without `versionId` the current version is read: a key with no version is `NoSuchKey`, and one whose current version
+  * is a delete marker `NoSuchKey` with the marker's id (`marker`). With it that version is read, whether current or
+  * not: one that is not there is `NoSuchVersion`, a delete marker `DeleteMarkerRead`. The backend judges ids:
+  * `InvalidArgument("Invalid version id specified", Some("versionId" -> id))` for one that is not an id, the empty one
+  * included. So do the other requests that name a version. A backend that keeps no versions refuses a `versionId` with
+  * `NotImplemented`, here and in them.
   */
 final case class GetObjectRequest(
   authorize: Authorize,
@@ -243,19 +256,22 @@ final case class GetObjectRequest(
 
 /** A HeadObject, which answers the object's info. As `authorize` may have passed only because the object's ACL is yet
   * to be judged, the core judges that info before it shows any of it: the info answered must be of the bucket that
-  * `authorize` was last called on.
+  * `authorize` was last called on. `versionId` is as for `GetObjectRequest`.
   */
 final case class HeadObjectRequest(authorize: Authorize, bucket: String, key: String, versionId: Option[String] = None)
 
 /** A PutObjectAcl: the object's `acl.canned` becomes `acl`, and all else of it stays, `acl.bucketOwnerFullControl`,
-  * ETag and last-modified included. `authorize` also judges whether the object may be given `acl`.
+  * ETag and last-modified included. `authorize` also judges whether the object may be given `acl`. The version changed
+  * is the current one, or the one `versionId` names, as for `GetObjectRequest`; it stays where it is.
   */
-final case class PutObjectAclRequest(authorize: Authorize, bucket: String, key: String, acl: CannedAcl)
+final case class PutObjectAclRequest(authorize: Authorize, bucket: String, key: String, acl: CannedAcl,
+  versionId: Option[String] = None)
 
 /** The object's tags become `tags`, none if it is empty, and all else of it stays, ETag and last-modified included. Its
-  * copies keep theirs.
+  * copies keep theirs. The version changed is as for `PutObjectAclRequest`.
   */
-final case class PutObjectTagsRequest(authorize: Authorize, bucket: String, key: String, tags: ObjectTags)
+final case class PutObjectTagsRequest(authorize: Authorize, bucket: String, key: String, tags: ObjectTags,
+  versionId: Option[String] = None)
 
 /** The parts of the object after number `afterPart`, at most `maxParts` of them. Parts are numbered by their places in
   * the object, from 1, as for `GetObjectRequest.partNumber`, whatever their numbers were in the upload. With `maxParts`
@@ -263,7 +279,7 @@ final case class PutObjectTagsRequest(authorize: Authorize, bucket: String, key:
   *
   * `select` is judged as `GetObjectRequest`'s: it must be called, sees the info that is answered, of the very object
   * whose parts are listed, and its `Left` fails the call; after any later call of `authorize` it must be called again,
-  * or the answer is refused.
+  * or the answer is refused. `versionId` is as for `GetObjectRequest`.
   */
 final case class ListObjectPartsRequest(
   authorize: Authorize,
@@ -271,7 +287,8 @@ final case class ListObjectPartsRequest(
   key: String,
   select: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
   afterPart: Int = 0,
-  maxParts: Int = 1000)
+  maxParts: Int = 1000,
+  versionId: Option[String] = None)
 
 /** `checksum` is the part's own, if it has one. */
 final case class ObjectPart(partNumber: Int, size: Long, checksum: Option[Checksum])
@@ -282,11 +299,23 @@ final case class ListObjectPartsResult(info: ObjectInfo, parts: Vector[ObjectPar
 /** A DeleteObject. It succeeds when there is no object, whatever its `condition`. With one, an object is removed
   * only if `DeleteCondition.check` passes on it at the moment it is removed; otherwise the call fails with the
   * check's error and the object stays.
+  *
+  * Without `versionId`, in a bucket whose versioning was never set the object is removed. When it is `Enabled` a delete
+  * marker becomes the current version, over a missing key and over another marker too, and every version stays; when
+  * `Suspended` the marker is the null version, and replaces the one the key had. The marker's owner is the bucket's.
+  * With a `condition` and no current object, nothing is written.
+  *
+  * With `versionId` that version alone is removed for good, and if it was current the newest one left becomes current;
+  * a version that is not there is success, and an id that is not one `InvalidArgument`, as for `GetObjectRequest`. The
+  * `condition` is judged on that version; a delete marker has no object to judge it on, and is removed.
   */
 final case class DeleteObjectRequest(authorize: Authorize, bucket: String, key: String,
   versionId: Option[String] = None, condition: Option[DeleteCondition] = None)
 
-/** What a delete did. Phase 1: always the defaults (S3 answers a delete of a missing key with success). */
+/** What a delete did: the delete marker it made (`versionId` its id, `deleteMarker` true), or the version it removed
+  * (`versionId` its id, `deleteMarker` whether that was a marker). The defaults if it did neither, and in a bucket
+  * whose versioning was never set.
+  */
 final case class DeleteResult(versionId: Option[String] = None, deleteMarker: Boolean = false)
 
 /** One object of a DeleteObjects; `condition` as in `DeleteObjectRequest`, for this mention of `key` only. */
@@ -499,7 +528,9 @@ trait StorageBackend:
     * `PublicAccessBlock.All`.
     */
   def createBucket(request: CreateBucketRequest): Future[BucketInfo]
-  /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object; uploads in progress are discarded with it. */
+  /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object, or any version or delete marker; uploads in
+    * progress are discarded with it.
+    */
   def deleteBucket(request: DeleteBucketRequest): Future[Unit]
   def headBucket(request: HeadBucketRequest): Future[BucketInfo]
   /** The owner's buckets, ordered by name. */
@@ -614,17 +645,19 @@ trait StorageBackend:
     Future.failed(S3Error.NotImplemented("CopyObject is not implemented"))
   def getObject(request: GetObjectRequest): Future[ObjectData]
   def headObject(request: HeadObjectRequest): Future[ObjectInfo]
-  /** See `PutObjectAclRequest`. It fails `NoSuchBucket` or `NoSuchKey`. The default refuses it, so backends need not
-    * implement it.
+  /** See `PutObjectAclRequest`. It answers the id of the version changed, `None` in a bucket whose versioning was never
+    * set. It fails `NoSuchBucket`, or as `GetObjectRequest` does for a key or version. The default refuses it, so
+    * backends need not implement it.
     */
-  def putObjectAcl(request: PutObjectAclRequest): Future[Unit] =
+  def putObjectAcl(request: PutObjectAclRequest): Future[Option[String]] =
     Future.failed(S3Error.NotImplemented("PutObjectAcl is not implemented"))
-  /** See `PutObjectTagsRequest`. It fails `NoSuchBucket` or `NoSuchKey`. The default refuses it, so backends need not
-    * implement it.
+  /** See `PutObjectTagsRequest`. It answers and fails as `putObjectAcl` does. The default refuses it, so backends need
+    * not implement it.
     */
-  def putObjectTags(request: PutObjectTagsRequest): Future[Unit] =
+  def putObjectTags(request: PutObjectTagsRequest): Future[Option[String]] =
     Future.failed(S3Error.NotImplemented("Changing an object's tags is not implemented"))
-  /** See `ListObjectPartsRequest`. It fails `NoSuchBucket` or `NoSuchKey`. The core calls it only when a client asks
+  /** See `ListObjectPartsRequest`. It fails `NoSuchBucket`, or as `GetObjectRequest` does for a key or version. The
+    * core calls it only when a client asks
     * for an object's parts. The default refuses it, so backends need not implement it.
     */
   def listObjectParts(request: ListObjectPartsRequest): Future[ListObjectPartsResult] =
@@ -632,9 +665,10 @@ trait StorageBackend:
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
     * mention. An identifier that `authorize` refuses, or else whose condition fails, has that error as its result and
-    * leaves the others unaffected. A missing bucket fails the whole call with `NoSuchBucket`. A Phase 1 backend
-    * refuses any identifier with a `versionId` by failing the whole call with `NotImplemented`, before deleting
-    * anything.
+    * leaves the others unaffected. A missing bucket fails the whole call with `NoSuchBucket`. Each identifier is a
+    * `DeleteObjectRequest`'s key, `versionId` and `condition`, its result what that would answer, an id that is not one
+    * included. A backend that keeps no versions refuses any identifier with a `versionId` by failing the whole call
+    * with `NotImplemented`, before deleting anything.
     */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]

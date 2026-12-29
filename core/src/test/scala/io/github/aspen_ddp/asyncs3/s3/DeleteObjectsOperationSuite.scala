@@ -1,6 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
-import io.github.aspen_ddp.asyncs3.auth.SigV4
+import io.github.aspen_ddp.asyncs3.auth.{Credentials, SigV4}
 import io.github.aspen_ddp.asyncs3.http.{ByteStream, Headers, HttpResponse, StreamAborted}
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.xml.{TestXml, XmlWriter}
@@ -14,7 +14,7 @@ import org.w3c.dom.Element
 import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.concurrent.duration.*
 
-class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
+class DeleteObjectsOperationSuite extends AnyFunSuite with ObjectAclTesting:
 
   private def handler(): S3Handler =
     val backend = InMemoryBackend(clock)
@@ -306,3 +306,42 @@ class DeleteObjectsOperationSuite extends AnyFunSuite with HandlerTesting:
       val ((r, body), _) = CapturedErr(post(h, doc("a", "b")))
       assert(r.status == 500 && code(body).contains("InternalError"), new String(body, UTF_8))
 
+
+  private def mention(key: String, versionId: Option[String]): String =
+    s"<Object><Key>$key</Key>${versionId.fold("")(id => s"<VersionId>$id</VersionId>")}</Object>"
+
+  private def deleting(world: VersionedWorld, mentions: String, who: Option[Credentials] = Some(Creds)): Element =
+    val xml = s"<Delete>$mentions</Delete>"
+    ok(world.request("POST", "/bucket", "delete", Seq("Content-MD5" -> md5Of(xml.getBytes(UTF_8))), xml, who))
+
+  private def fields(element: Element): Seq[Option[String]] =
+    Seq("Key", "VersionId", "DeleteMarker", "DeleteMarkerVersionId", "Code").map(TestXml.child(element, _))
+
+  test("DeleteObjects deletes versions by id, and says which markers it made and removed"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    val marked = deleting(world, mention("k", None))
+    val Vector(made) = entries(marked, "Deleted"): @unchecked
+    val marker = TestXml.child(made, "DeleteMarkerVersionId").get
+    assert(fields(made) == Seq(Some("k"), None, Some("true"), Some(marker), None))
+    // An empty VersionId is none
+    val again = entries(deleting(world, mention("j", Some(""))), "Deleted").head
+    assert(TestXml.child(again, "VersionId").isEmpty && TestXml.child(again, "DeleteMarker").contains("true"))
+    val result = deleting(world, mention("k", Some(marker)) + mention("k", Some(first)) +
+      mention("k", Some(NoVersion)) + mention("k", Some("x")))
+    assert(entries(result, "Deleted").map(fields) == Vector(
+      Seq(Some("k"), Some(marker), Some("true"), Some(marker), None),
+      Seq(Some("k"), Some(first), None, None, None),
+      Seq(Some("k"), Some(NoVersion), None, None, None)))
+    assert(entries(result, "Error").map(fields) ==
+      Vector(Seq(Some("k"), Some("x"), None, None, Some("InvalidArgument"))))
+
+  test("DeleteObjects of a version is the owner's alone"):
+    val world = VersionedWorld()
+    val first = world.put("k", "one").get
+    world.grant(Permission.Write)
+    val mentions = mention("k", Some(first)) + mention("k", Some("null")) + mention("k", None)
+    val result = deleting(world, mentions, Some(Other))
+    assert(entries(result, "Error").map(TestXml.child(_, "Code")) == Vector.fill(2)(Some("AccessDenied")))
+    assert(entries(result, "Deleted").size == 1)
+    assert(world.request("GET", "/bucket/k", s"versionId=$first")._1.status == 200)

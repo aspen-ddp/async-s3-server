@@ -623,3 +623,18 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       for _ <- 1 to 2 do
         val (r, _) = complete(h, key, id, Seq(1 -> hex(md5("part".getBytes(UTF_8)))))
         assert(r.status == 200 && r.headers.getAll(header) == expected, key)
+
+
+  test("Complete answers x-amz-version-id when Enabled, and none when Suspended or never set"):
+    for (states, expected) <- Seq((Seq(BucketVersioning.Enabled), true), (Seq(BucketVersioning.Suspended), false),
+        (Nil, false)) do
+      val world = VersionedWorld(states)
+      val created = ok(world.request("POST", "/bucket/k", "uploads"))
+      val upload = TestXml.child(created, "UploadId").get
+      val (part, _) = world.request("PUT", "/bucket/k", s"partNumber=1&uploadId=$upload", body = "one")
+      val etag = part.headers.get("ETag").get
+      val (r, _) = world.request("POST", "/bucket/k", s"uploadId=$upload",
+        body = s"<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>$etag</ETag></Part>" +
+          "</CompleteMultipartUpload>")
+      assert(r.status == 200)
+      assert(r.headers.get("x-amz-version-id").map(_.matches("[0-9a-f]{32}")) == Option.when(expected)(true), states)

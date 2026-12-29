@@ -63,8 +63,8 @@ enum ReadAccess:
 
 /** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows, and
   * everyone, account or not, what the bucket's policy and ACL give. An object's ACL gives reading it, which only
-  * `reading` and `objectAclAllows` tell of. What is given everyone never covers a version by its id, nor the listing of
-  * versions; a grant that only writes can destroy none.
+  * `reading` and `objectAclAllows` tell of. The bucket's policy and ACL give no access to a version by its id, nor to
+  * the listing of versions; a grant that only writes can destroy no version.
   */
 object Authorization:
   import Permission.{Read, Write}
