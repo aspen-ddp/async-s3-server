@@ -2,7 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.AccountId
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
-import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, BucketInfo, CreateBucketRequest,
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, BucketInfo, CreateBucketRequest,
   DeleteBucketRequest, HeadBucketRequest, ListBucketsRequest, ObjectOwnership, PublicAccessBlock, StorageBackend}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
 import java.time.ZoneOffset
@@ -45,10 +45,23 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
           .flatMap: _ =>
             backend.createBucket(CreateBucketRequest(name, context.account, ownership, objectLock)).map(_ => ())
-          .recover:
+          .recoverWith:
             // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
-            case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
+            case owned: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" =>
+              if objectLock then requireObjectLock(owned) else Future.unit
           .map(_ => HttpResponse(200, Headers("Location" -> s"/$name")))
+
+  /** Fails if the requester's own bucket, asked for again with Object Lock, has none: whoever is answered success would
+    * take it for one that locks. (What AWS answers then is not known.)
+    */
+  private def requireObjectLock(owned: S3Error.BucketAlreadyOwnedByYou): Future[Unit] =
+    val refused = owned.copy(message = "You already own the bucket, and it does not have Object Lock enabled. " +
+      "PutObjectLockConfiguration enables it.")
+    // The access says it, so no default retention is read, which may be damaged
+    val authorize: Authorize = access => Either.cond(access.objectLock, (), refused)
+    backend.headBucket(HeadBucketRequest(authorize, owned.bucket)).map(_ => ()).recoverWith:
+      // Deleted since
+      case _: S3Error.NoSuchBucket => Future.failed(owned)
 
   /** What `x-amz-object-ownership` names, `BucketOwnerEnforced` without it. A value that is none of the settings, or
     * two different ones, is `InvalidArgument`.

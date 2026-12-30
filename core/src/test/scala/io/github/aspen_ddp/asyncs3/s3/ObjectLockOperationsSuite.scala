@@ -111,9 +111,21 @@ class ObjectLockOperationsSuite extends ObjectAclTesting:
       assert(world.configured(name).contains(ObjectLockConfiguration()))
       assert(String(world.request("GET", s"/$name", "versioning")._2, UTF_8).contains("<Status>Enabled</Status>"))
     assertEmpty(world.request("PUT", "/three", headers = Seq("x-amz-bucket-object-lock-enabled" -> "false")), 200)
-    // One's own bucket made again stays as it is
-    assertEmpty(world.request("PUT", "/three", headers = Seq("x-amz-bucket-object-lock-enabled" -> "true")), 200)
-    assert(world.configured("three").isEmpty)
+
+  test("CreateBucket with Object Lock of one's own bucket is refused if that has none, and changes nothing"):
+    val world = LockWorld()
+    val asking = Seq("x-amz-bucket-object-lock-enabled" -> "true")
+    assertEmpty(world.request("PUT", "/plain"), 200)
+    assert(refusal(world.request("PUT", "/plain", headers = asking)) == (409, Some("BucketAlreadyOwnedByYou")))
+    assert(world.configured("plain").isEmpty)
+    // Without the header, or with one that asks for none, as ever
+    assertEmpty(world.request("PUT", "/plain"), 200)
+    assertEmpty(world.request("PUT", "/plain", headers = Seq("x-amz-bucket-object-lock-enabled" -> "false")), 200)
+    // A bucket that has it is what was asked for
+    assertEmpty(world.request("PUT", "/locked", headers = asking), 200)
+    assertEmpty(world.request("PUT", "/locked", headers = asking), 200)
+    assertEmpty(world.request("PUT", "/locked"), 200)
+    assert(world.configured("locked").contains(ObjectLockConfiguration()))
 
   test("CreateBucket with an Object Lock header that says neither true nor false is refused, and makes no bucket"):
     val world = LockWorld()

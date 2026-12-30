@@ -198,8 +198,9 @@ aws s3api list-object-versions --endpoint-url http://127.0.0.1:9000 --bucket pho
 
 A bucket with Object Lock refuses to destroy a version while its retention or its legal hold protects it. CreateBucket
 with `x-amz-bucket-object-lock-enabled: true` makes one, its versioning `Enabled`; PutObjectLockConfiguration turns it
-on in a bucket whose versioning is `Enabled`. Nothing turns it off, and versioning can no longer be suspended (`409
-InvalidBucketState`).
+on in a bucket whose versioning is `Enabled`. CreateBucket with that header for a bucket of your own that has no Object
+Lock is `409 BucketAlreadyOwnedByYou`, also in `us-east-1`. Nothing turns it off, and versioning can no longer be
+suspended (`409 InvalidBucketState`).
 
 ```
 aws s3api create-bucket --endpoint-url http://127.0.0.1:9000 --bucket backups --object-lock-enabled-for-bucket

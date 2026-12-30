@@ -378,8 +378,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     read and verified before the backend is called (a `Content-Length` over the limit is refused unread): empty, or `CreateBucketConfiguration` (namespace optional)
     whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
     roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
-    `200` in `us-east-1`, changing nothing whatever ACL, ownership or Object Lock is asked for, else `409
-    BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`
+    `200` in `us-east-1`, changing nothing whatever ACL or ownership is asked for, but `409
+    BucketAlreadyOwnedByYou` if Object Lock is asked for and the bucket has none, and in every other region always;
+    another owner's → `409 BucketAlreadyExists`
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects, versions or delete markers; uploads in progress are
     discarded); HeadBucket `200` with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for
