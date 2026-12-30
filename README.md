@@ -17,7 +17,8 @@ owner has access to it; the storage backend may hold grants of read, write or bo
 - Read allows GetObject, HeadObject, GetObjectTagging, GetObjectAttributes, ListObjects, ListObjectVersions,
   HeadBucket and reading a copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging,
   DeleteObjectTagging, the deletes and writing a copy's target. It does not include read. Either allows
-  ListMultipartUploads, GetBucketLocation and GetBucketVersioning
+  ListMultipartUploads, GetBucketLocation, GetBucketVersioning and GetObjectLockConfiguration. Who may
+  [lock](#object-lock) versions and see their locks is said there
 - DeleteBucket, PutBucketVersioning, deleting an object's [version](#versioning) by its id, the ACL calls, the
   [CORS](#cors) and [lifecycle](#lifecycle-rules) calls and those on a bucket's [policy, public access block and Object
   Ownership](#public-reads) are the owner's alone. Every account may create buckets, and lists its own
@@ -188,10 +189,51 @@ aws s3api list-object-versions --endpoint-url http://127.0.0.1:9000 --bucket pho
 - A policy or a bucket ACL that lets everyone read or list does not cover old versions. A version's own ACL gives
   reading it, as an object's does
 - DeleteBucket needs every version and delete marker gone
-- MFA delete is `NotImplemented`. Object Lock and replication are not served
+- MFA delete is `NotImplemented`. Replication is not served
 - A backend implements it with `getBucketVersioning`, `putBucketVersioning`, `listObjectVersions` and the `versionId` of
   its requests. Without them versioning cannot be turned on, and a backend that keeps no versions must itself refuse
   every `versionId` (`NotImplemented`): the core passes each on as sent
+
+## Object Lock
+
+A bucket with Object Lock refuses to destroy a version while its retention or its legal hold protects it. CreateBucket
+with `x-amz-bucket-object-lock-enabled: true` makes one, its versioning `Enabled`; PutObjectLockConfiguration turns it
+on in a bucket whose versioning is `Enabled`. Nothing turns it off, and versioning can no longer be suspended (`409
+InvalidBucketState`).
+
+```
+aws s3api create-bucket --endpoint-url http://127.0.0.1:9000 --bucket backups --object-lock-enabled-for-bucket
+aws s3api put-object-lock-configuration --endpoint-url http://127.0.0.1:9000 --bucket backups \
+  --object-lock-configuration \
+  '{"ObjectLockEnabled": "Enabled", "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 30}}}'
+```
+
+- A retention has a mode and a date. `GOVERNANCE` gives way to a request that sends `x-amz-bypass-governance-retention:
+  true` and has the right to; `COMPLIANCE` to none. A legal hold, `ON` or `OFF`, has no date, and no bypass
+- PutObject, CopyObject and CreateMultipartUpload set them with `x-amz-object-lock-mode`,
+  `x-amz-object-lock-retain-until-date` and `x-amz-object-lock-legal-hold`; PutObjectRetention and PutObjectLegalHold
+  set them later, on the current version or the `versionId` named. A write that names no retention gets the bucket's
+  default (`Days` of 24 hours, or calendar `Years`), counted from the version's last-modified time, for a multipart
+  upload from its completion. A copy never takes its source's lock
+- A retention in force can be made longer by whoever may set one. To shorten governance, or turn it into compliance,
+  needs the bypass; compliance can be neither shortened nor turned into governance. None can be removed (AWS lets a
+  bypass do that): once its date has passed it can be replaced
+- GET and HEAD show the retention and the hold in the same three headers, each to those who may see it, and
+  GetObjectRetention and GetObjectLegalHold answer them as documents, also once the date has passed or the hold is
+  `OFF`. What a version never had is `404 NoSuchObjectLockConfiguration`
+- A DELETE by `versionId` of a protected version is `403 AccessDenied`; in DeleteObjects it is that version's own
+  error. A DELETE without one puts its delete marker as ever, and markers are never protected. Lifecycle runs pass over
+  protected versions
+- Rights: the owner and a grant of write may set a retention and put a hold on any version; only the owner may lift a
+  hold (a `PUT ?legal-hold` with `OFF`), bypass governance and set the bucket's configuration. The owner and a grant of
+  read see a version's lock, the owner and any grant the configuration. The bypass header of someone without the right
+  counts as not sent
+- A date that is not in the future, a mode without a date or the reverse, and a value that is none are `400
+  InvalidArgument`, and so is an `x-amz-bucket-object-lock-enabled` that is neither `true` nor `false`: whoever sends it
+  may take the bucket for one that locks. A lock asked for in a bucket without Object Lock is `400 InvalidRequest`
+- A backend keeps locks with `putObjectLockConfiguration`, `putObjectRetention`, `putObjectLegalHold`, the lock that
+  each write carries and the `bypassGovernance` of each delete, and judges with `ObjectLockRules`. One that keeps none
+  must itself refuse a bucket or a write that asks for a lock (`NotImplemented`), or it would be lost silently
 
 ## CopyObject
 
@@ -259,7 +301,10 @@ keeps policies and public access blocks), `AclConformance` (for one that keeps O
 `LifecycleConformance` (for one that keeps lifecycle rules; override `runLifecycle` to do a run as of a given time, else
 the tests of what a run deletes are cancelled), then `VersioningConformance` (for one that keeps versions; one that
 does not overrides `keepsVersions` with false, which cancels those tests and checks instead that it refuses a
-`versionId`). `StorageBackendConformance` has them all.
+`versionId`) and `ObjectLockConformance` (for one that keeps locks too; one that does not overrides `keepsLocks`, which
+is `keepsVersions` by default, with the like effect. Some tests wait for a retention to end, `retentionMargin` after
+they set it, 2 seconds by default: a backend that is slow to answer needs more). `StorageBackendConformance` has them
+all.
 
 The tests never block a thread: each is a `Future` run on the suite's own `ExecutionContext`, so a backend whose
 work runs on the test thread passes too. Each test fails after `conformanceTimeout` (30 seconds by default) rather
@@ -422,6 +467,8 @@ these). The registry one runs a Docker registry (`docker-registry`, 2.8, or `reg
 the server, pushes and pulls an image with `skopeo`, and follows a blob download's redirect to its presigned URL; it
 needs `uv` to make and remove its bucket. The rclone and `mc` ones also go through versioning: rclone reads old versions
 with `--s3-versions` (it cannot turn versioning on, so `curl` does), and `mc` turns it on and undoes a delete.
+The `mc` one also makes a bucket with Object Lock, and removes a version only once its hold is lifted and governance
+bypassed.
 
 Seven scripts take an application through its life cycle with small data. All need `uv`, which fetches the Python
 clients (at fixed versions, but for boto3), and each makes and removes a bucket of its own:
@@ -461,8 +508,8 @@ scripts/smoke/thanos.sh
 (or `S3TESTS_DIR`). A day of a lifecycle rule lasts `S3TESTS_LC_DAY` seconds in the run (default 10). It asks the server
 for the account id of each of its keys, then writes `target/s3-tests/junit.xml` and compares it with
 `scripts/s3-tests/phase1-pass-list.txt`, `phase2-pass-list.txt` (conditional writes and deletes, CopyObject and what
-followed them) and `phase3-pass-list.txt` (versioning), as one list: it fails only if a listed test did not pass, and
-names the tests that pass but are not listed yet. To add them to the Phase 3 list, run
+followed them) and `phase3-pass-list.txt` (versioning and Object Lock), as one list: it fails only if a listed test did
+not pass, and names the tests that pass but are not listed yet. To add them to the Phase 3 list, run
 
 ```
 python3 -I scripts/s3-tests/report.py --junit target/s3-tests/junit.xml \
@@ -476,8 +523,8 @@ With `S3_ENDPOINT=http://host:port` set, the smoke scripts
 and `run.sh` run against that server instead of starting one (it must know the keys in `scripts/lib/keys.sh`), and
 `S3TESTS_EXCEPTIONS=<file>` (lines `node-id  # reason`) excludes pass-listed tests that are known gaps of it.
 
-As of 2026-12-29, 460 of 998 tests pass (46.1%). Most failures are features outside Phase 1 (public writes
-and per-user ACLs, policies that do more than allow everyone to read, Object Lock, encryption, POST uploads, SigV2); the
+As of 2026-12-30, 521 of 998 tests pass (52.2%). Most failures are features outside Phase 1 (public writes
+and per-user ACLs, policies that do more than allow everyone to read, encryption, POST uploads, SigV2); the
 remaining Phase 1 failures, each kept for a recorded reason, are in `Backlog.txt`.
 Extra arguments go to pytest, e.g. `scripts/s3-tests/run.sh -k bucket_list`; such a partial run checks only the
 listed tests it ran.

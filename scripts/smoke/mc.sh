@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # MinIO Client (mc) smoke test against the standalone in-memory server: make a bucket, mirror a tree (one file large
 # enough for multipart) up, list, stat, read back, open a prefix and then the bucket to everyone, close it, remove;
-# then, in a versioned bucket, overwrite, delete and undo the delete, and remove every version.
+# then, in a versioned bucket, overwrite, delete and undo the delete, and remove every version; and in one with Object
+# Lock, a default retention and a legal hold, both of which a removal must respect until they are lifted and bypassed.
 # Exits 77 if mc is not installed.
 set -euo pipefail
 command -v mc >/dev/null || { echo "SKIP mc: mc not installed"; exit 77; }
@@ -90,5 +91,35 @@ left=$(mc ls --versions smoke/smoke-mc-versions)
 mc --quiet rb smoke/smoke-mc-versions
 buckets=$(mc ls smoke)
 [[ $buckets != *smoke-mc* ]] || fail "bucket smoke-mc-versions still listed after rb"
+
+# Object Lock
+mc --quiet mb --with-lock smoke/smoke-mc-locked
+mc --quiet retention set --default GOVERNANCE 1d smoke/smoke-mc-locked
+mc retention info --default smoke/smoke-mc-locked | grep -q GOVERNANCE || fail "the default retention is not shown"
+mc --quiet cp "$work/src/file1" smoke/smoke-mc-locked/doc
+mc retention info smoke/smoke-mc-locked/doc | grep -q GOVERNANCE || fail "the object did not get the default retention"
+mc --quiet legalhold set smoke/smoke-mc-locked/doc
+mc legalhold info smoke/smoke-mc-locked/doc | grep -qw ON || fail "the legal hold is not shown"
+version=$(mc stat --json smoke/smoke-mc-locked/doc | sed -n 's/.*"versionID": *"\([^"]*\)".*/\1/p')
+[ -n "$version" ] || fail "stat gave no version id"
+refused() { # why, then further arguments of rm: that the version is not removed
+  local why=$1
+  shift
+  if mc --quiet rm --version-id "$version" "$@" smoke/smoke-mc-locked/doc > "$work/refused" 2>&1; then
+    fail "a version $why was removed"
+  fi
+  grep -qi "object lock" "$work/refused" || fail "refused for another reason: $(cat "$work/refused")"
+  mc cat --version-id "$version" smoke/smoke-mc-locked/doc | cmp - "$work/src/file1"
+}
+refused "on hold and under governance"
+refused "on hold" --bypass
+mc --quiet legalhold clear smoke/smoke-mc-locked/doc
+refused "under governance"
+mc --quiet rm --version-id "$version" --bypass smoke/smoke-mc-locked/doc
+left=$(mc ls --versions smoke/smoke-mc-locked)
+[ -z "$left" ] || fail "left after removing the locked version: $left"
+mc --quiet rb smoke/smoke-mc-locked
+buckets=$(mc ls smoke)
+[[ $buckets != *smoke-mc* ]] || fail "bucket smoke-mc-locked still listed after rb"
 
 echo "PASS mc"

@@ -13,12 +13,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 | `core`  | `io.github.aspen_ddp.asyncs3.http`  | Server-agnostic HTTP types (`ByteStream`, `HttpRequest`, ...)      |
 | `core`  | `io.github.aspen_ddp.asyncs3.xml`   | Minimal XML writer (`XmlWriter`) and StAX-based reader (`XmlReader`, DTDs refused, optional element budget; attribute values dropped but `xsi:type`, `XmlElement.hasAttributes` says whether there were any) |
 | `core`  | `io.github.aspen_ddp.asyncs3.json`  | Strict JSON reader (`JsonReader`): a name given twice is an error, at most 32 levels deep |
-| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `LifecycleOperations` (the three calls), `LifecycleDocument` (their XML), `VersioningOperations`, `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
+| `core`  | `io.github.aspen_ddp.asyncs3.s3`    | S3 protocol: `S3Error`, `Router`, `S3Handler`, `PlainRequest`, `BaseDomains`, `Authorization`, `S3Action`, `AclOperations`, `AclHeaders`, `BucketOperations`, `BucketName`, `ObjectOperations`, `CopyOperation`, `TaggingOperations` (the three calls), `TagDocument` (their XML), `TagHeader` (`x-amz-tagging`), `AttributesOperation` (GetObjectAttributes), `ListOperations`, `DeleteObjectsOperation`, `MultipartOperations`, `RangeRequest`, `Preconditions`, `DeleteConditions`, `ObjectHeaders`, `CorsOperations` (the three calls), `CorsDocument` (their XML), `CorsMatching` (which rule, which headers), `CorsResponses` (preflights, and the headers on other responses), `LifecycleOperations` (the three calls), `LifecycleDocument` (their XML), `VersioningOperations`, `ObjectLockOperations` (the six calls), `ObjectLockConfigurationDocument`, `RetentionDocument` and `LegalHoldDocument` (their XML), `LockDates`, `ObjectLockHeaders`, `PolicyOperations`, `PolicyDocument` (a policy's JSON to its rules), `PublicAccessBlockOperations`, `PublicAccessBlockDocument`, `OwnershipOperations` (the three calls), `OwnershipDocument` (its XML), `JudgedRead` (a read's access: by the object's ACL, the further rights it needs, and what a missing key is answered), `SeenAccess` (the access an operation answers from), `SmallBody` (a request's small document) |
 | `core`  | `io.github.aspen_ddp.asyncs3.auth`  | SigV4 (`SigV4`, `SigV4Authenticator`), `Requester` (an `AccountId`, or `Anonymous`), `Credentials` and `CredentialProvider`, aws-chunked (`AwsChunkedStream`) |
 | `core`  | `io.github.aspen_ddp.asyncs3.body`  | Checksums (`ChecksumAlgorithm`), `DigestStream`, `RequestBody`     |
-| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`, `BucketVersioning`, `ListedVersion`, `LifecycleConfiguration` and its rules, which judges what expires and what is aborted), `Listing`, `InMemoryBackend` (its objects in `InMemoryVersions`) |
+| `core`  | `io.github.aspen_ddp.asyncs3.storage` | Storage SPI (`StorageBackend` and its request/result types, `BucketAccess`, `Permission`, `Authorize`, `CorsConfiguration`, `CorsRule`, `BucketPolicy`, `PublicRules`, `KeyPattern`, `PublicAccessBlock`, `CannedAcl`, `ObjectOwnership`, `ObjectAcl`, `ObjectTags`, `BucketVersioning`, `ListedVersion`, `ObjectLock`, `ObjectLockConfiguration` and `ObjectLockRules`, which judges what is protected and what may change, `LifecycleConfiguration` and its rules, which judges what expires and what is aborted), `Listing`, `InMemoryBackend` (its objects in `InMemoryVersions`) |
 | `netty` | `io.github.aspen_ddp.asyncs3.netty` | Netty adapter serving `core` handlers; `StandaloneServer` (in-memory server main for external clients); depends on `core` |
-| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance`, `LifecycleConformance`, `VersioningConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
+| `testkit` | `io.github.aspen_ddp.asyncs3.testkit` | `StorageBackendConformance`, the suite every backend runs against itself, mixing the area traits `BucketConformance`, `ObjectConformance`, `ListingConformance`, `MultipartConformance`, `CopyConformance`, `PartCopyConformance`, `AccessConformance`, `CorsConformance`, `PublicAccessConformance`, `AclConformance`, `TagConformance`, `AttributesConformance`, `LifecycleConformance`, `VersioningConformance`, `ObjectLockConformance` over `ConformanceSupport` (ScalaTest in compile scope; published for amoebas3) |
 
 `core` must stay free of HTTP-server dependencies; anything that touches Netty belongs in `netty`.
 
@@ -59,10 +59,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   the other PUTs and DELETEs, so that none of them creates or deletes the bucket. So are those of `?policy`
   (Get/Put/DeleteBucketPolicy) and `?publicAccessBlock` (Get/Put/DeletePublicAccessBlock), and `GET` of `?policyStatus`
   (GetBucketPolicyStatus), of `?lifecycle` (Get/PutBucketLifecycleConfiguration, DeleteBucketLifecycle), of
-  `?versioning` (`GET` and `PUT`: Get/PutBucketVersioning) and `GET` of `?versions` (ListObjectVersions). One
-  subresource is served at a time, of a bucket or an object
+  `?versioning` (`GET` and `PUT`: Get/PutBucketVersioning), `GET` of `?versions` (ListObjectVersions), and `GET` and
+  `PUT` of `?object-lock` (Get/PutObjectLockConfiguration). One subresource is served at a time, of a bucket or an
+  object
 - Of an object, `GET` and `PUT` of `?acl` are Get/PutObjectAcl; `GET`, `PUT` and `DELETE` of `?tagging`
-  Get/Put/DeleteObjectTagging; `GET` of `?attributes` GetObjectAttributes. They are routed before the other methods, so
+  Get/Put/DeleteObjectTagging; `GET` of `?attributes` GetObjectAttributes; `GET` and `PUT` of `?retention` and of
+  `?legal-hold` Get/PutObjectRetention and Get/PutObjectLegalHold. They are routed before the other methods, so
   that no such request writes or deletes the object; every other method on them is `NotImplemented`, as are two of them
   in one query (`?acl&tagging`)
 - `PlainRequest.of` (after authentication, before routing) makes the plain form the router, `RequestBody` and the
@@ -177,7 +179,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - `Write`: PutObject, CreateMultipartUpload, UploadPart, CompleteMultipartUpload, AbortMultipartUpload, ListParts,
     PutObjectTagging, DeleteObjectTagging, DeleteObject, each key of DeleteObjects; a copy's target. A PUT,
     CreateMultipartUpload or CopyObject that sends tags needs `s3:PutObjectTagging` too
-  - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning
+  - either: ListMultipartUploads, GetBucketLocation, GetBucketVersioning, GetObjectLockConfiguration
+    (`s3:GetBucketObjectLockConfiguration`)
+  - of Object Lock, the same with and without a `versionId`: `s3:GetObjectRetention` and `s3:GetObjectLegalHold` are the
+    owner's and `Read`'s; `s3:PutObjectRetention` and `s3:PutObjectLegalHold` (a write that names a hold, `OFF` too, and
+    `PUT ?legal-hold` with `ON`) the owner's and `Write`'s; to lift a hold (`PUT ?legal-hold` with `OFF`, also if none
+    is on: `S3Action.LiftObjectLegalHold`, which has the wire name of `PutObjectLegalHold`),
+    `s3:BypassGovernanceRetention` and `s3:PutBucketObjectLockConfiguration` the owner's alone
   - of a request that names a version (`Authorization.ofVersion`), the action is its version counterpart:
     `s3:GetObjectVersion`, `s3:GetObjectVersionTagging` and `s3:GetObjectVersionAttributes` are the owner's and
     `Read`'s; `s3:PutObjectVersionTagging` and `s3:DeleteObjectVersionTagging` the owner's and `Write`'s;
@@ -274,6 +282,31 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     delete marker every condition, `If-Match: *` too, is `412`; over a key with no version it succeeds and writes no
     marker. A marker named by its id is removed whatever the condition. A copy onto itself without `REPLACE` is allowed
     with a `versionId`: it restores that version
+- Object Lock (`ObjectLockOperations`, `ObjectLockHeaders`, `storage.ObjectLockRules`):
+  - A version is protected while its hold is `ON`, or until its retention's date, by `COMPLIANCE` from everyone, by
+    `GOVERNANCE` from who does not bypass it. A delete marker never is. `x-amz-bypass-governance-retention: true` from
+    one without the right counts as not sent
+  - CreateBucket's `x-amz-bucket-object-lock-enabled`: `true` or `false` in any case, anything else, or two values →
+    `InvalidArgument`. PUT `?object-lock` (owner; the bucket is checked before the body is read; at most 64 KiB): turns
+    it on, and replaces the default. `ObjectLockEnabled` must be `Enabled`; at most one `Rule` with a
+    `DefaultRetention` of a `Mode` and either `Days` or `Years`, else `MalformedXML`; below 1, over 36,500 days or 100
+    years → `400 InvalidRetentionPeriod`; versioning not `Enabled` → `409 InvalidBucketState`, as is `Suspended` in PUT
+    `?versioning` once it is on. GET: `404 ObjectLockConfigurationNotFoundError` without it.
+    `x-amz-bucket-object-lock-token` is ignored
+  - `x-amz-object-lock-mode`, `-retain-until-date` and `-legal-hold` on PutObject, CopyObject and CreateMultipartUpload:
+    a mode without a date or the reverse, a bad or doubled value, a date not after now → `InvalidArgument`, before the
+    body is read. No `Content-MD5` is demanded, as AWS does. An upload's retention is kept though its date passes
+    before the Complete; without one the default counts from the Complete. GET and HEAD show the three, each only to who
+    has the right to see it (`JudgedRead.visible`)
+  - `?retention` and `?legal-hold`: markers and missing versions as for `?tagging`; what the version never had → `404
+    NoSuchObjectLockConfiguration`; a bad document, an empty `Retention` too, → `MalformedXML`. The object is read
+    first, then the body, then the change is made, checked again. A date not after now → `InvalidArgument`; a
+    retention in force made shorter, or of another mode, → `AccessDenied`, unless it is governance and bypassed. To
+    the same mode with the same or a later date it always changes
+  - Any of these on an object, or a lock asked for by a write, in a bucket without Object Lock → `400 InvalidRequest`,
+    after the rights (`Authorization.takesLocks`, on `BucketAccess.objectLock`)
+  - A delete that names a protected version → `403 AccessDenied` (`ObjectLockRules.refusal`), after its condition, so a
+    false one is `412`
 - Storage SPI (`storage.StorageBackend`): S3-shaped operations, each taking a request case class, so later phases
   add defaulted fields without breaking backends, but `authorize`, which every request naming a bucket (CreateBucket
   apart) must carry, with no default: a backend calls it on the access (owner, grants, public rules, ACL, ownership and
@@ -287,7 +320,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   Phase 1
   backends refuse a later-phase field that is set with `NotImplemented`; `copyObject` has a default that refuses it, so
   backends need not implement it. A backend that keeps no versions must refuse every `versionId`, in DeleteObjects by
-  failing the whole call before anything is deleted: the core passes each on as sent. `getBucketVersioning` (`None`: never
+  failing the whole call before anything is deleted: the core passes each on as sent. One that keeps no locks must
+  refuse what asks for one, `CreateBucketRequest.objectLock` or the `lock` of a write, or it is lost silently; one that
+  does gives each version `ObjectLockRules.onWrite`, judges a delete with `protects` as it removes the version, with
+  `bypassGovernance` asked of the access that `authorize` passed, takes what it cannot read of a lock as protecting, and
+  calls `takesRetention`, `takesConfiguration` and `takesVersioning` at every attempt, on what that attempt changes.
+  `getObjectLockConfiguration` answers `None` by default, `putObjectLockConfiguration`, `putObjectRetention` and
+  `putObjectLegalHold` `NotImplemented`. `getBucketVersioning` (`None`: never
   set), `putBucketVersioning` and `listObjectVersions` have defaults as lifecycle's (get answers `None`, the others
   `NotImplemented`); `putObjectAcl` and `putObjectTags` answer the id of the version changed, `None` in a bucket whose
   versioning was never set. `getBucketCors` (`Option[CorsConfiguration]`), `putBucketCors` (replaces all rules)
@@ -334,13 +373,13 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
 - Buckets (`BucketOperations`; owner = the requester's account):
   - CreateBucket checks the name (`BucketName`: 3-63 of `a-z0-9.-`, letter/digit at both ends, no `..` `.-` `-.`,
     not an IPv4 form, AWS's reserved prefixes `xn--` `sthree-` `amzn-s3-demo-` and suffixes `-s3alias` `--ol-s3`
-    `.mrap` `--x-s3` `--table-s3` → `InvalidBucketName`); `x-amz-bucket-object-lock-enabled: true` →
-    `NotImplemented`; ACL headers as above. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
+    `.mrap` `--x-s3` `--table-s3` → `InvalidBucketName`); `x-amz-bucket-object-lock-enabled` (Object
+    Lock, above); ACL headers as above. The body (at most 1 MiB, else `MalformedXML`, stream cancelled) is
     read and verified before the backend is called (a `Content-Length` over the limit is refused unread): empty, or `CreateBucketConfiguration` (namespace optional)
     whose trimmed non-empty `LocationConstraint` must be the region (`IllegalLocationConstraintException`); other
     roots, bad XML or a DTD → `MalformedXML`. Answer `200`, `Location: /<bucket>`. Re-creating your own bucket:
-    `200` in `us-east-1`, changing nothing whatever ACL or ownership is asked for, else `409 BucketAlreadyOwnedByYou`;
-    another owner's → `409 BucketAlreadyExists`
+    `200` in `us-east-1`, changing nothing whatever ACL, ownership or Object Lock is asked for, else `409
+    BucketAlreadyOwnedByYou`; another owner's → `409 BucketAlreadyExists`
   - Only CreateBucket checks names; other operations on any missing name → `NoSuchBucket`
   - DeleteBucket `204` (`BucketNotEmpty` if it holds objects, versions or delete markers; uploads in progress are
     discarded); HeadBucket `200` with `x-amz-bucket-region`; GetBucketLocation needs the bucket (empty constraint for
@@ -355,12 +394,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     (any case) joined with `,`, values decoded as text (`MetadataText`: RFC 2047 encoded-words decoded, other
     non-ASCII octets read as UTF-8 when valid, else ISO-8859-1); more than 2048 UTF-8 bytes of names and values →
     `MetadataTooLarge`. `NotImplemented`:
-    `x-amz-server-side-encryption*`, `x-amz-object-lock-*`, `x-amz-website-redirect-location`,
+    `x-amz-server-side-encryption*`, `x-amz-website-redirect-location`,
     `If-None-Match` other than `*`, `If-Unmodified-Since`. `If-Match` (an ETag or `*`) or `If-None-Match: *` goes to
     the backend as a `precondition` (false → `412`, `If-Match` over no object → `404`); both → `InvalidRequest`.
-    ACL headers as above; `x-amz-tagging` below. Ignored: `If-Modified-Since`, `x-amz-storage-class`. Answer `200` with
-    `ETag`, `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`: the checksum the body carried, or S3's
-    default, a CRC64NVME the server computes (`S3Handler.defaultChecksum`, also for UploadPart;
+    ACL and Object Lock headers as above; `x-amz-tagging` below. Ignored: `If-Modified-Since`, `x-amz-storage-class`.
+    Answer `200` with `ETag`, `x-amz-checksum-<alg>` and `x-amz-checksum-type: FULL_OBJECT`: the checksum the body
+    carried, or S3's default, a CRC64NVME the server computes (`S3Handler.defaultChecksum`, also for UploadPart;
     `BodyDigests.checksumDefaulted` marks it), stored like a sent one and so shown by checksum mode and listings
   - GetObject/HeadObject: `Last-Modified`, quoted `ETag`, `Content-Type` (default `binary/octet-stream`), the other
     stored content headers, `x-amz-meta-*` (a non-ASCII value as one RFC 2047 `=?UTF-8?B?...?=` word, as S3
@@ -696,8 +735,12 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   (`listObjectParts`; over multipart); lifecycle (the three calls, what a run deletes and aborts, the expiration that
   writes and reads answer; over multipart); versioning (the setting, ids and delete markers, every call with a
   `versionId`, ListObjectVersions, restoring; over copy, part copy, the listing of parts, tags and ACLs; with
-  `keepsVersions` false its tests are cancelled, and instead check that every `versionId` is refused). A run is asked
-  for through `runLifecycle(bucket, now)`, so no test waits
+  `keepsVersions` false its tests are cancelled, and instead check that every `versionId` is refused); Object Lock (the
+  configuration, retention and hold of each version, the rights, and that no delete and no lifecycle run destroys a
+  protected version; over copy, versioning and lifecycle; with `keepsLocks` false, by default as `keepsVersions`,
+  cancelled likewise. What a run must keep is locked for years, as the backend may judge locks by its own clock, not
+  the run's; tests that wait for a date set it `retentionMargin` ahead, 2 s, which a slow backend overrides). A run is
+  asked for through `runLifecycle(bucket, now)`, so no test waits
 - A new backend-level test goes in the area trait of the operations it exercises; a behaviour every backend owes
   (stated in the SPI scaladoc) belongs here, not in `InMemoryBackendSuite`
 - Helper names avoid members a subclass inherits from Aspen's `IntegrationTestSuite`, `AsyncFunSuite` and
@@ -708,7 +751,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   `IntegrationTestSuite`'s members: catches bounded blocking and name clashes); `BucketStageConformanceSuite`,
   `ObjectStageConformanceSuite` and `ListingStageConformanceSuite` (over `StagedBackend`, which refuses later
   areas' operations, a `partNumber` read counting as multipart: each area stands alone); `UnversionedConformanceSuite`
-  (a backend with `keepsVersions` false); `ConformanceSupportSuite` (timeout and `settle()` semantics)
+  (a backend with `keepsVersions` false, and so `keepsLocks`); `ConformanceSupportSuite` (timeout and `settle()`
+  semantics)
 
 ## Build and test
 
@@ -745,7 +789,8 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   bucket
 - The `rclone` script turns versioning on with `curl`, overwrites and deletes a file, reads the old versions with
   `--s3-versions` and removes them with `backend cleanup-hidden`; the `mc` one does `version enable`, `ls --versions`,
-  `rm`, `undo` and `rm --versions`
+  `rm`, `undo` and `rm --versions`, then, in a bucket made `--with-lock`, `retention set --default` and `legalhold set`,
+  and shows that `rm --version-id` fails until the hold is cleared and `--bypass` given
 - The registry script runs a Docker registry (its `s3` driver, redirects on) over the server: skopeo pushes and pulls an
   image (`make_oci_image.py` writes it), and a blob GET must be a 307 to a presigned URL that gives the blob. It stops
   the registry and removes its bucket `smoke-registry` on failure too
@@ -778,7 +823,7 @@ scripts/lib/test-standalone.sh   # self-test of the launcher (fail-fast, no orph
   `api_name = us-east-1`, so `test_bucket_get_location` fails as it would on AWS (us-east-1
   reads back as an empty constraint)
 - There are three pass lists, `phase1-pass-list.txt`, `phase2-pass-list.txt` (conditional writes and deletes,
-  CopyObject, and what later work made pass, CORS and policies among it) and `phase3-pass-list.txt` (versioning), checked
+  CopyObject, and what later work made pass, CORS and policies among it) and `phase3-pass-list.txt` (versioning and Object Lock), checked
   as one (`report.py --pass-list`,
   repeated; `--update` adds new passes to the last); `S3TESTS_PASS_LIST`
   replaces all three

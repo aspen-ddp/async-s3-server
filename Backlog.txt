@@ -19,6 +19,10 @@ Open
 - Not confirmed against AWS: the error for a PutBucketVersioning without a `Status`
   (`IllegalVersioningConfigurationException`, as rgw), and the errors for a delete marker as a copy's source
   (`InvalidRequest` by its id, `NoSuchKey` without one)
+- `Deny` in bucket policies is not served, nor their conditions on retention, so no policy can forbid the bypass of
+  governance (test_object_lock_bypass_denied_by_bucket_policy fails)
+- Of Object Lock, not confirmed against AWS: the upper bounds of a default retention (36,500 days, 100 years),
+  `NoSuchObjectLockConfiguration` for a hold never set, and the default of a multipart upload counted from its Complete
 - `x-amz-abort-date` and `x-amz-abort-rule-id`, which S3 answers on CreateMultipartUpload and ListParts when a lifecycle
   rule would abort the upload, are not sent
 
@@ -68,8 +72,6 @@ Decided, kept as they are
   AWS's guide on conditional deletes says: there is no object
 - test_delete_marker_nonversioned and test_delete_marker_expiration want `x-amz-delete-marker: false` on a missing key,
   as rgw answers; the header is sent only for a delete marker, as on AWS
-- test_lifecycle_noncurrent_expiration_skips_locked_version and
-  test_object_lock_delete_marker_preserves_locked_version need Object Lock
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:
