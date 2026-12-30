@@ -9,7 +9,7 @@ import scala.concurrent.{ExecutionContext, Future}
 /** The conformance suite with one backend, on the global pool, shared by every test: the tests' fresh names keep
   * them apart.
   */
-class InMemoryBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance:
+class InMemoryBackendConformanceSuite extends AsyncFunSuite with StorageBackendConformance with ObjectLockConformance:
   protected val backend: InMemoryBackend = InMemoryBackend()(using ExecutionContext.global)
 
   protected def setGrants(bucket: String, grants: Map[AccountId, Set[Permission]]) =

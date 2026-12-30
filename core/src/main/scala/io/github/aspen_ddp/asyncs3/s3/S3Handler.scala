@@ -62,11 +62,11 @@ class S3Handler(
 
   private val authenticator = SigV4Authenticator(config.region, credentials, clock)
   private val buckets = BucketOperations(config, backend)
-  private val objects = ObjectOperations(backend)
+  private val objects = ObjectOperations(backend, clock)
   private val lists = ListOperations(backend)
   private val batchDeletes = DeleteObjectsOperation(backend)
-  private val multipart = MultipartOperations(backend, config.publicEndpoint)
-  private val copies = CopyOperation(backend)
+  private val multipart = MultipartOperations(backend, clock, config.publicEndpoint)
+  private val copies = CopyOperation(backend, clock)
   private val acls = AclOperations(backend)
   private val tagging = TaggingOperations(backend)
   private val attributes = AttributesOperation(backend)
@@ -76,6 +76,7 @@ class S3Handler(
   private val blocks = PublicAccessBlockOperations(backend)
   private val ownerships = OwnershipOperations(backend)
   private val versionings = VersioningOperations(backend)
+  private val locks = ObjectLockOperations(backend)
   private val corsResponses = CorsResponses(backend, config.baseDomains)
 
   def handle(request: HttpRequest): Future[HttpResponse] =
@@ -194,6 +195,12 @@ class S3Handler(
       case Operation.GetBucketOwnershipControls => ownerships.getBucketOwnershipControls(request, context)
       case Operation.PutBucketOwnershipControls => ownerships.putBucketOwnershipControls(request, context)
       case Operation.DeleteBucketOwnershipControls => ownerships.deleteBucketOwnershipControls(request, context)
+      case Operation.GetObjectLockConfiguration => locks.getObjectLockConfiguration(request, context)
+      case Operation.PutObjectLockConfiguration => locks.putObjectLockConfiguration(request, context)
+      case Operation.GetObjectRetention => locks.getObjectRetention(request, context)
+      case Operation.PutObjectRetention => locks.putObjectRetention(request, context)
+      case Operation.GetObjectLegalHold => locks.getObjectLegalHold(request, context)
+      case Operation.PutObjectLegalHold => locks.putObjectLegalHold(request, context)
 
   private def errorResponse(error: S3Error, request: HttpRequest, requestId: String, hostId: String): HttpResponse =
     ErrorResponse(error, request.rawPath, requestId, hostId, headRequest = request.method == "HEAD")

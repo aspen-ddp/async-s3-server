@@ -5,15 +5,18 @@ import io.github.aspen_ddp.asyncs3.body.ChecksumAlgorithm
 import io.github.aspen_ddp.asyncs3.http.{BodyTooLarge, ByteStream, Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{AbortUploadRequest, BucketAccess, Checksum, ChecksumType,
   CompleteUploadRequest, CompletedPart, CreateUploadRequest, ListPartsRequest, ListUploadsRequest, Multipart,
-  ObjectInfo, ObjectTags, StorageBackend, UploadInfo, UploadPartRequest}
+  ObjectInfo, ObjectLock, ObjectTags, StorageBackend, UploadInfo, UploadPartRequest}
 import io.github.aspen_ddp.asyncs3.xml.{XmlReader, XmlWriter}
+import java.time.Clock
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
 /** The multipart upload operations: CreateMultipartUpload, UploadPart, CompleteMultipartUpload,
-  * AbortMultipartUpload, ListParts and ListMultipartUploads.
+  * AbortMultipartUpload, ListParts and ListMultipartUploads. `clock` judges the retention date that an upload is begun
+  * with.
   */
-final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[String] = None)(using ExecutionContext):
+final class MultipartOperations(backend: StorageBackend, clock: Clock, publicEndpoint: Option[String] = None)(
+  using ExecutionContext):
   import MultipartOperations.*
 
   private def objectOf(request: S3Request): (String, String) = request.resource match
@@ -30,17 +33,19 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
         _ <- ObjectHeaders.refused(headers).toLeft(())
         acl <- AclHeaders.parse(headers, onObject = true)
         tags <- TagHeader.parse(headers)
+        lock <- ObjectLockHeaders.asked(headers, clock.instant())
         metadata <- ObjectHeaders.metadata(headers)
         checksum <- checksumConfig(headers)
-      yield (acl, tags, metadata, checksum)
+      yield (acl, tags, lock, metadata, checksum)
     checked match
       case Left(error) => Future.failed(error)
-      case Right((acl, tags, metadata, checksum)) =>
-        // The ACL is judged here alone: the completed object gets it whatever the bucket's settings are by then.
-        val authorize = Authorization.ofWrite(request, context, None, acl, tags)
+      case Right((acl, tags, lock, metadata, checksum)) =>
+        // The ACL and the lock are judged here alone: the completed object gets them whatever the bucket's settings
+        // and the time are by then.
+        val authorize = Authorization.ofWrite(request, context, None, acl, tags, lock)
         backend
           .createMultipartUpload(CreateUploadRequest(authorize, bucket, key, context.account, metadata,
-            checksum.map(_._1), checksum.map(_._2), AclHeaders.toStore(acl), tags))
+            checksum.map(_._1), checksum.map(_._2), AclHeaders.toStore(acl), tags, lock))
           .map: upload =>
             val w = XmlWriter()
             w.open("InitiateMultipartUploadResult", "xmlns" -> XmlWriter.S3Namespace)
@@ -92,8 +97,9 @@ final class MultipartOperations(backend: StorageBackend, publicEndpoint: Option[
           objectSize <- parseObjectSize(headers)
           checksumType <- parseChecksumType(headers)
           precondition <- ObjectHeaders.writePrecondition(headers)
-        yield CompleteUploadRequest(Authorization.ofWrite(request, context, precondition, None, ObjectTags.Empty),
-          bucket, key, uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
+        yield CompleteUploadRequest(
+          Authorization.ofWrite(request, context, precondition, None, ObjectTags.Empty, ObjectLock.None), bucket, key,
+          uploadIdOf(request), parts, precondition, checksum, objectSize, checksumType)
       ).fold(Future.failed, Future.successful)
       info <- ObjectOperations.unnamed(request)(backend.completeMultipartUpload(parsed))
     yield

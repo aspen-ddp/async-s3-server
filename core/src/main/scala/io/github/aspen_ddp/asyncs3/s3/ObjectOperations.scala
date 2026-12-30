@@ -4,10 +4,13 @@ import io.github.aspen_ddp.asyncs3.auth.Anonymous
 import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, Checksum, ChecksumType, DeleteObjectRequest, GetObjectRequest,
   HeadObjectRequest, ObjectData, ObjectInfo, PutObjectRequest, StorageBackend}
+import java.time.Clock
 import scala.concurrent.{ExecutionContext, Future}
 
-/** The object operations: PutObject, GetObject, HeadObject and DeleteObject. */
-final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
+/** The object operations: PutObject, GetObject, HeadObject and DeleteObject. `clock` judges the retention dates that
+  * writes send.
+  */
+final class ObjectOperations(backend: StorageBackend, clock: Clock)(using ExecutionContext):
   import ObjectOperations.*
 
   private def objectOf(request: S3Request): (String, String) = request.resource match
@@ -25,17 +28,18 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         acl <- AclHeaders.parse(headers, onObject = true)
         precondition <- ObjectHeaders.writePrecondition(headers)
         tags <- TagHeader.parse(headers)
+        lock <- ObjectLockHeaders.asked(headers, clock.instant())
         metadata <- ObjectHeaders.metadata(headers)
-      yield (length, acl, precondition, tags, metadata)
+      yield (length, acl, precondition, tags, lock, metadata)
     checked match
       case Left(error) =>
         request.http.body.cancel()
         Future.failed(error)
-      case Right((length, acl, precondition, tags, metadata)) =>
-        val authorize = Authorization.ofWrite(request, context, precondition, acl, tags)
+      case Right((length, acl, precondition, tags, lock, metadata)) =>
+        val authorize = Authorization.ofWrite(request, context, precondition, acl, tags, lock)
         unnamed(request)(backend
           .putObject(PutObjectRequest(authorize, bucket, key, length, request.http.body, context.digests,
-            context.account, metadata, precondition, AclHeaders.toStore(acl), tags)))
+            context.account, metadata, precondition, AclHeaders.toStore(acl), tags, lock)))
           .map: info =>
             val checksum = info.checksum.toSeq.flatMap(ObjectHeaders.checksumHeaders(_, info.partsCount))
             val headers = (("ETag" -> s"\"${info.etag}\"") +: checksum) ++ ObjectHeaders.expirationHeader(info) ++
@@ -109,7 +113,9 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         val versionId = versionIdOf(request)
         val actions = Authorization.deleting(condition).map(Authorization.ofVersion(_, versionId))
         val authorize = Authorization.ofRequest(request, context, actions*)
-        unnamed(request)(backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, versionId, condition)))
+        val bypass = ObjectLockHeaders.bypass(request.http.headers, context.requester)
+        unnamed(request)(
+          backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, versionId, condition, bypass)))
           .map: done =>
             val marker = Option.when(done.deleteMarker)("x-amz-delete-marker" -> "true")
             HttpResponse(204, Headers((marker.toSeq ++ ObjectHeaders.versionHeader(done.versionId)).toVector))
@@ -121,17 +127,17 @@ final class ObjectOperations(backend: StorageBackend)(using ExecutionContext):
         case None => Right(None)
         case Some(resolved) => resolved.map(Some(_))
 
-  /** The headers of an object that `read` has found. Among them are its expiration, if it has one, and the number of
-    * its tags, if it has any and the requester may read them. A part read (`partNumber`) shows `partChecksum` in
-    * checksum mode, with the object's checksum type (s3-tests `multipart_checksum_3parts_helper`); any other `206`
-    * shows no checksum.
+  /** The headers of an object that `read` has found. Among them are its expiration, if it has one, and, if the
+    * requester may see them, the number of its tags, if it has any, its retention and its legal hold. A part read
+    * (`partNumber`) shows `partChecksum` in checksum mode, with the object's checksum type (s3-tests
+    * `multipart_checksum_3parts_helper`); any other `206` shows no checksum.
     */
   private def describe(request: S3Request, read: JudgedRead, info: ObjectInfo, range: Option[ByteRange],
     partNumber: Option[Int] = None, partChecksum: Option[Checksum] = None): Headers =
     val checksumMode = request.http.headers.get("x-amz-checksum-mode").exists(_.trim.equalsIgnoreCase("ENABLED"))
     val described = ObjectHeaders.describe(info, request.query, withChecksum = checksumMode && range.isEmpty)
     val expiring = Headers(described.entries ++ ObjectHeaders.expirationHeader(info) ++
-      ObjectHeaders.versionHeader(info.versionId))
+      ObjectHeaders.versionHeader(info.versionId) ++ ObjectLockHeaders.shown(read.visible(info.lock)))
     val headers =
       if info.tags.isEmpty || !read.maySeeTags then expiring
       else expiring.set("x-amz-tagging-count", info.tags.size.toString)

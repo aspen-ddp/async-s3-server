@@ -2,8 +2,10 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.http.Headers
-import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, ObjectAcl, ObjectOwnership, ObjectTags,
-  Permission, PublicAccessBlock, PublicRules, WritePrecondition}
+import io.github.aspen_ddp.asyncs3.storage.{BucketAccess, CannedAcl, KeyPattern, LegalHold, ObjectAcl, ObjectLock,
+  ObjectOwnership, ObjectRetention, ObjectTags, Permission, PublicAccessBlock, PublicRules, RetentionMode,
+  WritePrecondition}
+import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 
 class AuthorizationSuite extends AnyFunSuite:
@@ -118,11 +120,19 @@ class AuthorizationSuite extends AnyFunSuite:
 
   test("a write asks for the right to set tags only if it sends any"):
     val tags = ObjectTags.stored(Seq("a" -> "1"))
-    assert(Authorization.writing(None, None, ObjectTags.Empty) == Seq(PutObject))
-    assert(Authorization.writing(None, None, tags) == Seq(PutObject, PutObjectTagging))
+    assert(Authorization.writing(None, None, ObjectTags.Empty, ObjectLock.None) == Seq(PutObject))
+    assert(Authorization.writing(None, None, tags, ObjectLock.None) == Seq(PutObject, PutObjectTagging))
     val asked = Some(AskedAcl.Served(ObjectAcl(CannedAcl.PublicRead)))
-    assert(Authorization.writing(Some(WritePrecondition.IfMatch("*")), asked, tags).toSet ==
+    assert(Authorization.writing(Some(WritePrecondition.IfMatch("*")), asked, tags, ObjectLock.None).toSet ==
       Set(PutObject, GetObject, PutObjectAcl, PutObjectTagging))
+
+  test("a write asks for the right to each part of the lock it names, a hold OFF being one"):
+    val retention = Some(ObjectRetention(RetentionMode.Governance, Instant.parse("2030-01-01T00:00:00Z")))
+    def asks(lock: ObjectLock) = Authorization.writing(None, None, ObjectTags.Empty, lock)
+    assert(asks(ObjectLock(retention)) == Seq(PutObject, PutObjectRetention))
+    for hold <- LegalHold.values do
+      assert(asks(ObjectLock(hold = Some(hold))) == Seq(PutObject, PutObjectLegalHold), hold)
+      assert(asks(ObjectLock(retention, Some(hold))) == Seq(PutObject, PutObjectRetention, PutObjectLegalHold), hold)
 
   test("an expected owner other than the bucket's refuses even the owner; the right one gives no rights"):
     val id = Owner.toString

@@ -44,7 +44,8 @@ enum Operation:
     GetBucketLifecycleConfiguration, PutBucketLifecycleConfiguration, DeleteBucketLifecycle,
     GetBucketPolicy, PutBucketPolicy, DeleteBucketPolicy, GetBucketPolicyStatus, GetPublicAccessBlock,
     PutPublicAccessBlock, DeletePublicAccessBlock, GetBucketOwnershipControls, PutBucketOwnershipControls,
-    DeleteBucketOwnershipControls, PutBucketVersioning
+    DeleteBucketOwnershipControls, PutBucketVersioning, GetObjectLockConfiguration, PutObjectLockConfiguration,
+    GetObjectRetention, PutObjectRetention, GetObjectLegalHold, PutObjectLegalHold
 
 /** `http` is the request to serve: its path is path-style, a presigned URL's `x-amz-*` parameters are among its
   * headers, and its body is the verified one. `received` is the request as the client sent it, for what must
@@ -77,6 +78,8 @@ object Router:
       "DELETE" -> Operation.DeleteBucketCors),
     "lifecycle" -> Map("GET" -> Operation.GetBucketLifecycleConfiguration,
       "PUT" -> Operation.PutBucketLifecycleConfiguration, "DELETE" -> Operation.DeleteBucketLifecycle),
+    "object-lock" -> Map("GET" -> Operation.GetObjectLockConfiguration,
+      "PUT" -> Operation.PutObjectLockConfiguration),
     "ownershipControls" -> Map("GET" -> Operation.GetBucketOwnershipControls,
       "PUT" -> Operation.PutBucketOwnershipControls, "DELETE" -> Operation.DeleteBucketOwnershipControls),
     "policy" -> Map("GET" -> Operation.GetBucketPolicy, "PUT" -> Operation.PutBucketPolicy,
@@ -94,6 +97,8 @@ object Router:
   private val ServedObjectSubresources: Seq[(String, Map[String, Operation])] = Seq(
     "acl" -> Map("GET" -> Operation.GetObjectAcl, "PUT" -> Operation.PutObjectAcl),
     "attributes" -> Map("GET" -> Operation.GetObjectAttributes),
+    "legal-hold" -> Map("GET" -> Operation.GetObjectLegalHold, "PUT" -> Operation.PutObjectLegalHold),
+    "retention" -> Map("GET" -> Operation.GetObjectRetention, "PUT" -> Operation.PutObjectRetention),
     "tagging" -> Map("GET" -> Operation.GetObjectTagging, "PUT" -> Operation.PutObjectTagging,
       "DELETE" -> Operation.DeleteObjectTagging))
 

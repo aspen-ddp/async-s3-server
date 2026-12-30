@@ -50,6 +50,9 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** Whether the backend keeps versions; false cancels the tests that need them */
   protected def keepsVersions: Boolean = true
 
+  /** Whether the backend has Object Lock, which needs versions; false cancels the tests that need it */
+  protected def keepsLocks: Boolean = keepsVersions
+
   /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */
   protected def conformanceTimeout: FiniteDuration = 30.seconds
 

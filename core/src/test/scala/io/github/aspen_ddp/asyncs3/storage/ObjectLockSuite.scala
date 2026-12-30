@@ -5,7 +5,7 @@ import java.time.Instant
 import org.scalatest.funsuite.AnyFunSuite
 
 class ObjectLockSuite extends AnyFunSuite:
-  import ObjectLockRules.{onWrite, protects, takesRetention}
+  import ObjectLockRules.{onWrite, protects, takesConfiguration, takesRetention, takesVersioning}
   import RetentionMode.{Compliance, Governance}
 
   private val Now = Instant.parse("2030-06-01T12:00:00Z")
@@ -93,3 +93,13 @@ class ObjectLockSuite extends AnyFunSuite:
       assert(onWrite(ObjectLock.None, bucket, Now) == ObjectLock.None, bucket)
       val held = ObjectLock(hold = Some(LegalHold.On))
       assert(onWrite(held, bucket, Now) == held, bucket)
+
+  test("Object Lock is taken only where versioning is Enabled, and keeps it so"):
+    def refused(result: Either[S3Error, Unit]) = result.left.toOption.exists(_.isInstanceOf[S3Error.InvalidBucketState])
+    assert(takesConfiguration(Some(BucketVersioning.Enabled)) == Right(()))
+    for versioning <- Seq(None, Some(BucketVersioning.Suspended)) do
+      assert(refused(takesConfiguration(versioning)), versioning)
+    for versioning <- BucketVersioning.values do
+      assert(takesVersioning(objectLock = false, versioning) == Right(()), versioning)
+    assert(takesVersioning(objectLock = true, BucketVersioning.Enabled) == Right(()))
+    assert(refused(takesVersioning(objectLock = true, BucketVersioning.Suspended)))

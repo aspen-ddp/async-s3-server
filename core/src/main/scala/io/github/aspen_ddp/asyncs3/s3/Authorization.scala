@@ -2,7 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, KeyPattern,
-  ObjectAcl, ObjectOwnership, ObjectTags, Permission, WritePrecondition}
+  LegalHold, ObjectAcl, ObjectLock, ObjectOwnership, ObjectTags, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
@@ -240,6 +240,10 @@ object Authorization:
     Either.cond(!access.block.exists(_.blockPublicPolicy), (), S3Error.AccessDenied(
       "Access Denied: the bucket's public access block setting BlockPublicPolicy refuses public policies"))
 
+  /** Whether the bucket has Object Lock, without which it has no locks to set or show: `InvalidRequest` if not. */
+  def takesLocks(access: BucketAccess): Either[S3Error, Unit] =
+    Either.cond(access.objectLock, (), S3Error.InvalidRequest("Bucket is missing Object Lock Configuration"))
+
   /** The check that `requester` may perform `action` on `bucket`, or on `key` of it, else `AccessDenied`. One of
     * `expectedOwners` that is not the id of the bucket's owner is `AccessDenied` for everyone. `prefix` is as for
     * `allows`. No rule depends on `bucket`: a bucket's access has only its own.
@@ -255,16 +259,26 @@ object Authorization:
       ownedBy(expectedOwners)(access).flatMap: _ =>
         Either.cond(actions.forall(allows(requester, _, access, key, prefix)), (), S3Error.AccessDenied())
 
-  /** What a write with `precondition` that asks for an ACL and sends `tags` is checked for. As on AWS, `If-Match` needs
-    * `s3:GetObject` too, since its outcome tells of the object there; `If-None-Match` does not. A public ACL needs
-    * `s3:PutObjectAcl`, and any tags `s3:PutObjectTagging`.
+  /** What a write with `precondition` that asks for an ACL and a `lock` and sends `tags` is checked for. As on AWS,
+    * `If-Match` needs `s3:GetObject` too, since its outcome tells of the object there; `If-None-Match` does not. A
+    * public ACL needs `s3:PutObjectAcl`, any tags `s3:PutObjectTagging`, a retention `s3:PutObjectRetention`, and a
+    * legal hold, `OFF` too, as it lifts none, `s3:PutObjectLegalHold`.
     */
-  def writing(precondition: Option[WritePrecondition], asked: Option[AskedAcl], tags: ObjectTags): Seq[S3Action] =
+  def writing(precondition: Option[WritePrecondition], asked: Option[AskedAcl], tags: ObjectTags,
+    lock: ObjectLock): Seq[S3Action] =
     val reads = precondition match
       case Some(WritePrecondition.IfMatch(_)) => Some(S3Action.GetObject)
       case Some(WritePrecondition.IfNoneMatch) | None => None
     Seq(S3Action.PutObject) ++ reads ++ Option.when(asked.exists(_.isPublic))(S3Action.PutObjectAcl) ++
-      Option.when(!tags.isEmpty)(S3Action.PutObjectTagging)
+      Option.when(!tags.isEmpty)(S3Action.PutObjectTagging) ++ lock.retention.map(_ => S3Action.PutObjectRetention) ++
+      lock.hold.map(_ => S3Action.PutObjectLegalHold)
+
+  /** What a change of a version's legal hold to `hold` is checked for: to lift one is a right of its own, asked for
+    * even if none is on.
+    */
+  def holding(hold: LegalHold): S3Action = hold match
+    case LegalHold.On => S3Action.PutObjectLegalHold
+    case LegalHold.Off => S3Action.LiftObjectLegalHold
 
   /** What a delete with `condition` is checked for. As on AWS, an ETag to match needs `s3:GetObject` too, and `*` does
     * not. AWS does not say what a size or a date needs; they tell as much as an ETag, so they need the same.
@@ -289,10 +303,18 @@ object Authorization:
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
     authorizeAll(context.requester, actions, bucket, key, expectedOwners(request))
 
-  /** The check of a write of the request's object: the requester's rights, then the ACL asked for. */
+  /** The check of a write of the request's object: the requester's rights, then the ACL asked for, then, if it asks for
+    * a `lock`, that the bucket has Object Lock.
+    */
   private[s3] def ofWrite(request: S3Request, context: RequestContext, precondition: Option[WritePrecondition],
-    asked: Option[AskedAcl], tags: ObjectTags): Authorize =
-    alsoTaking(ofRequest(request, context, writing(precondition, asked, tags)*), asked, onObject = true)
+    asked: Option[AskedAcl], tags: ObjectTags, lock: ObjectLock): Authorize =
+    val rights = ofRequest(request, context, writing(precondition, asked, tags, lock)*)
+    val taking = alsoTaking(rights, asked, onObject = true)
+    if lock == ObjectLock.None then taking else alsoTakingLocks(taking)
+
+  /** `rights`, then whether the bucket has Object Lock (`takesLocks`), on the same access. */
+  private[s3] def alsoTakingLocks(rights: Authorize): Authorize =
+    access => rights(access).flatMap(_ => takesLocks(access))
 
   /** `rights`, then whether the ACL asked for, if any, may be set (`takesAsked`), on the same access. */
   private[s3] def alsoTaking(rights: Authorize, asked: Option[AskedAcl], onObject: Boolean): Authorize =

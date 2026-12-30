@@ -25,6 +25,7 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
   def createBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val name = bucketName(request)
     val headers = request.http.headers
+    val objectLock = headers.get(ObjectLockHeader).exists(_.trim.equalsIgnoreCase("true"))
     def validated: Either[S3Error, ObjectOwnership] =
       for
         _ <- BucketName.validate(name)
@@ -33,9 +34,6 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
         _ <- asked.fold(Right(()))(takesAtCreation(context.account, ownership, _))
         // A body declared too long is refused before any of it is read.
         _ <- Either.cond(!context.contentLength.exists(_ > MaxConfigurationBytes), (), S3Error.MalformedXML())
-        _ <- Either.cond(
-          !headers.get("x-amz-bucket-object-lock-enabled").exists(_.trim.equalsIgnoreCase("true")), (),
-          S3Error.NotImplemented("Object Lock is not implemented"))
       yield ownership
     validated match
       case Left(error) =>
@@ -45,7 +43,8 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
         ByteStream.readAll(request.http.body, MaxConfigurationBytes)
           .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
-          .flatMap(_ => backend.createBucket(CreateBucketRequest(name, context.account, ownership)).map(_ => ()))
+          .flatMap: _ =>
+            backend.createBucket(CreateBucketRequest(name, context.account, ownership, objectLock)).map(_ => ())
           .recover:
             // AWS's us-east-1 (and rgw) answer a re-create by the owner with success.
             case _: S3Error.BucketAlreadyOwnedByYou if config.region == "us-east-1" => ()
@@ -153,6 +152,7 @@ object BucketOperations:
   val MaxBuckets = 10000
 
   private val OwnershipHeader = "x-amz-object-ownership"
+  private val ObjectLockHeader = "x-amz-bucket-object-lock-enabled"
 
   /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
   val MaxConfigurationBytes: Long = 1L << 20

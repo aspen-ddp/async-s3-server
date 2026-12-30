@@ -126,7 +126,7 @@ class RouterSuite extends AnyFunSuite:
     val cases = Seq(
       route("DELETE", "/b", "versioning"), route("PUT", "/b", "website"),
       route("DELETE", "/b", "website"), route("POST", "/b", "lifecycle"),
-      route("GET", "/b", "tagging"), route("PUT", "/b/k", "retention"),
+      route("GET", "/b", "tagging"), route("PUT", "/b/k", "torrent"),
       route("POST", "/b/k", "restore"), route("POST", "/b"), route("POST", "/b/k"))
     for r <- cases do assert(r.left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), r)
     assert(route("DELETE", "/b", "versioning") ==
@@ -198,6 +198,20 @@ class RouterSuite extends AnyFunSuite:
         Seq("GET" -> "attributes&tagging", "GET" -> "acl&attributes", "PUT" -> "attributes&uploadId=u",
           "PUT" -> "attributes&tagging") do
       assert(route(m, "/b/k", q, copy).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m ?$q")
+
+  test("the subresources of Object Lock are served for GET and PUT only, and beside no other"):
+    for (path, name, get, put) <- Seq(
+        ("/b", "object-lock", Operation.GetObjectLockConfiguration, Operation.PutObjectLockConfiguration),
+        ("/b/k", "retention", Operation.GetObjectRetention, Operation.PutObjectRetention),
+        ("/b/k", "legal-hold", Operation.GetObjectLegalHold, Operation.PutObjectLegalHold)) do
+      // Whatever else it carries, so that none writes the object
+      val copy = Headers("x-amz-copy-source" -> "/src/k")
+      for q <- Seq(name, s"$name&versionId=v", s"$name&partNumber=1&uploadId=u") do
+        assert(route("GET", path, q).map(_.operation) == Right(get), q)
+        assert(route("PUT", path, q, copy).map(_.operation) == Right(put), q)
+      for (m, q) <- Seq("HEAD" -> name, "POST" -> name, "DELETE" -> name, "GET" -> s"$name&acl", "PUT" -> s"acl&$name",
+          "PUT" -> s"$name&tagging") do
+        assert(route(m, path, q).left.toOption.exists(_.isInstanceOf[S3Error.NotImplemented]), s"$m $path?$q")
 
   test("a PUT or DELETE ?tagging is the tagging call, whatever else it carries, so it never touches the object"):
     val copy = Headers("x-amz-copy-source" -> "/src/k")

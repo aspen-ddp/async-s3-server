@@ -32,13 +32,19 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
 
   private def md5(text: String): Array[Byte] = MessageDigest.getInstance("MD5").digest(text.getBytes(UTF_8))
 
-  /** `Creds` owns `bucket` and `Other` owns `others`; each holds object `k` and an upload of `up` with one part. */
+  private val Until = clock.instant().plusSeconds(3600)
+
+  /** `Creds` owns `bucket` and `Other` owns `others`; each has Object Lock, and holds object `k`, which is locked, and
+    * an upload of `up` with one part.
+    */
   private class World:
     val backend = InMemoryBackend(clock)
     private val handler = S3Handler(S3Config(), provider, backend, clock)
     private val uploads = Seq("bucket" -> Creds, "others" -> Other).map: (name, owner) =>
-      await(backend.createBucket(CreateBucketRequest(name, owner.account)))
-      assert(request(owner, "PUT", s"/$name/k", body = "hello world")._1.status == 200)
+      await(backend.createBucket(CreateBucketRequest(name, owner.account, objectLock = true)))
+      val lock = Seq("x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-object-lock-legal-hold" -> "OFF",
+        "x-amz-object-lock-retain-until-date" -> Until.toString)
+      assert(request(owner, "PUT", s"/$name/k", headers = lock, body = "hello world")._1.status == 200)
       val id = await(backend.createMultipartUpload(CreateUploadRequest(Authorize.Always, name, "up", owner.account)))
         .uploadId
       assert(request(owner, "PUT", s"/$name/up", s"partNumber=1&uploadId=$id", body = "part")._1.status == 200)
@@ -83,7 +89,9 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         policy = await(backend.getBucketPolicy(GetBucketPolicyRequest(Authorize.Always, bucket.name)))
         block = await(backend.getPublicAccessBlock(GetPublicAccessBlockRequest(Authorize.Always, bucket.name)))
         ownership = await(backend.getBucketOwnership(GetBucketOwnershipRequest(Authorize.Always, bucket.name)))
-      yield (bucket, objects, parts, cors, lifecycle, policy, block, ownership)
+        lock = await(
+          backend.getObjectLockConfiguration(GetObjectLockConfigurationRequest(Authorize.Always, bucket.name)))
+      yield (bucket, objects, parts, cors, lifecycle, policy, block, ownership, lock)
 
     /** Every operation that names a bucket, but CreateBucket and DeleteObjects. Without `present`, they name an object
       * and an upload that do not exist in it.
@@ -133,6 +141,19 @@ class PermissionsSuite extends AnyFunSuite with HandlerTesting:
         Op("PutBucketOwnershipControls", false, false, "PUT", s"/$bucket", "ownershipControls",
           body = "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>"),
         Op("DeleteBucketOwnershipControls", false, false, "DELETE", s"/$bucket", "ownershipControls", allowed = 204),
+        Op("GetObjectLockConfiguration", true, true, "GET", s"/$bucket", "object-lock"),
+        Op("PutObjectLockConfiguration", false, false, "PUT", s"/$bucket", "object-lock",
+          body = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention>" +
+            "<Mode>GOVERNANCE</Mode><Days>1</Days></DefaultRetention></Rule></ObjectLockConfiguration>"),
+        Op("GetObjectRetention", true, false, "GET", s"/$bucket/$k", "retention"),
+        Op("PutObjectRetention", false, true, "PUT", s"/$bucket/$k", "retention",
+          body = s"<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>${Until.plusSeconds(1)}</RetainUntilDate>" +
+            "</Retention>"),
+        Op("GetObjectLegalHold", true, false, "GET", s"/$bucket/$k", "legal-hold"),
+        Op("PutObjectLegalHold", false, true, "PUT", s"/$bucket/$k", "legal-hold",
+          body = "<LegalHold><Status>ON</Status></LegalHold>"),
+        Op("PutObjectLegalHold OFF", false, false, "PUT", s"/$bucket/$k", "legal-hold",
+          body = "<LegalHold><Status>OFF</Status></LegalHold>"),
         Op("ListObjects", true, false, "GET", s"/$bucket"),
         Op("ListObjectsV2", true, false, "GET", s"/$bucket", "list-type=2"),
         Op("ListMultipartUploads", true, true, "GET", s"/$bucket", "uploads"),

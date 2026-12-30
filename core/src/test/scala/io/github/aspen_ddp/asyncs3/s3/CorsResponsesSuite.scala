@@ -231,7 +231,7 @@ class CorsResponsesSuite extends AnyFunSuite with HandlerTesting:
       ("wrong signature", tampered(signed("GET", k)), 403, Some("SignatureDoesNotMatch")),
       ("presigned", presigned("GET", k), 200, None),
       ("virtual-hosted", signed("GET", "/k", headers = Headers("Host" -> s"$bucket.s3.example.com")), 200, None),
-      ("501", signed("GET", k, "retention"), 501, Some("NotImplemented")))
+      ("501", signed("GET", k, "torrent"), 501, Some("NotImplemented")))
 
   test("every answer to an allowed origin has the headers"):
     val w = World()

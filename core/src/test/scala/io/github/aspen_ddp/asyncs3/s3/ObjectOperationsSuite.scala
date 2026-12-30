@@ -163,8 +163,7 @@ class ObjectOperationsSuite extends AnyFunSuite with ObjectAclTesting:
 
   test("later-phase PUT headers are NotImplemented and store nothing"):
     val h = handler()
-    for hs <- Seq("x-amz-server-side-encryption" -> "AES256",
-        "x-amz-object-lock-mode" -> "GOVERNANCE", "x-amz-website-redirect-location" -> "/x") do
+    for hs <- Seq("x-amz-server-side-encryption" -> "AES256", "x-amz-website-redirect-location" -> "/x") do
       val stream = Recording("x".getBytes(UTF_8))
       val (r, body) = put(h, "k", "x".getBytes(UTF_8), Headers(hs), Some(stream))
       assert(r.status == 501 && code(body).contains("NotImplemented"), hs)

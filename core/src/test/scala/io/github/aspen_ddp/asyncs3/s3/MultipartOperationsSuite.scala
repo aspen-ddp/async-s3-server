@@ -105,7 +105,7 @@ class MultipartOperationsSuite extends AnyFunSuite with ObjectAclTesting:
       assert(r.status == 400 && code(body).contains("InvalidRequest"), headers)
 
   test("later-phase headers on Create are NotImplemented"):
-    val (r, body) = createResponse(handler(), "k", Headers("x-amz-object-lock-mode" -> "GOVERNANCE"))
+    val (r, body) = createResponse(handler(), "k", Headers("x-amz-website-redirect-location" -> "/x"))
     assert(r.status == 501 && code(body).contains("NotImplemented"))
 
   test("UploadPart answers the part's ETag and checksum"):

@@ -15,7 +15,8 @@ import scala.concurrent.{ExecutionContext, Future}
   * state, so every operation is atomic and strongly consistent. Operations run on the given `ExecutionContext`,
   * never on the caller's thread (which may be a network event loop). An object's bytes are an immutable vector of
   * chunks: a GET captures it under the lock and serves read-only views of it afterwards, so a later overwrite never
-  * changes what a GET already answered streams. It keeps the versions of objects.
+  * changes what a GET already answered streams. It keeps the versions of objects, and their locks, which it judges by
+  * `clock`.
   */
 final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionContext) extends StorageBackend:
   import S3Error.*
@@ -30,19 +31,22 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   private final class Upload(val info: UploadInfo):
     val parts = mutable.TreeMap.empty[Int, (PartInfo, Vector[Array[Byte]])]
 
-  private final class BucketState(val info: BucketInfo, initialOwnership: ObjectOwnership):
+  private final class BucketState(val info: BucketInfo, initialOwnership: ObjectOwnership, locking: Boolean):
     val versions = InMemoryVersions[StoredObject]()
     val uploads = mutable.HashMap.empty[String, Upload]
     var grants = Map.empty[AccountId, Set[Permission]]
     var cors = Option.empty[CorsConfiguration]
     var lifecycle = Option.empty[LifecycleConfiguration]
-    var versioning = Option.empty[BucketVersioning]
+    var versioning = Option.when(locking)(BucketVersioning.Enabled)
+    /** `None` while Object Lock is off. Where it is on, `versioning` is `Enabled`, so no write destroys a version */
+    var objectLock = Option.when(locking)(ObjectLockConfiguration())
     var policy = Option.empty[BucketPolicy]
     var block = Option(PublicAccessBlock.All)
     var acl = CannedAcl.Private
     var ownership = Option(initialOwnership)
     def access: BucketAccess =
-      BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block, acl, ownership)
+      BucketAccess(info.owner, grants, policy.fold(PublicRules.None)(_.rules), block, acl, ownership,
+        objectLock.isDefined)
 
     /** The id `id` of a version of this bucket as it is shown: not at all while versioning was never set */
     def shown(id: String): Option[String] = versioning.map(_ => id)
@@ -80,13 +84,13 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     this.bucket(bucket).grants = grants
 
   def createBucket(request: CreateBucketRequest): Future[BucketInfo] = locked:
-    val CreateBucketRequest(name, owner, ownership) = request
+    val CreateBucketRequest(name, owner, ownership, objectLock) = request
     buckets.get(name) match
       case Some(b) if b.info.owner == owner => throw BucketAlreadyOwnedByYou(name)
       case Some(_) => throw BucketAlreadyExists(name)
       case None =>
         val info = BucketInfo(name, owner, clock.instant().truncatedTo(ChronoUnit.MILLIS))
-        buckets(name) = BucketState(info, ownership)
+        buckets(name) = BucketState(info, ownership, objectLock)
         info
 
   def deleteBucket(request: DeleteBucketRequest): Future[Unit] = locked:
@@ -124,11 +128,23 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     locked(authorized(request.bucket, request.authorize).versioning)
 
   override def putBucketVersioning(request: PutBucketVersioningRequest): Future[Unit] = locked:
-    authorized(request.bucket, request.authorize).versioning = Some(request.versioning)
+    val b = authorized(request.bucket, request.authorize)
+    orThrow(ObjectLockRules.takesVersioning(b.objectLock.isDefined, request.versioning))
+    b.versioning = Some(request.versioning)
+
+  override def getObjectLockConfiguration(request: GetObjectLockConfigurationRequest)(
+    using ExecutionContext): Future[Option[ObjectLockConfiguration]] =
+    locked(authorized(request.bucket, request.authorize).objectLock)
+
+  override def putObjectLockConfiguration(request: PutObjectLockConfigurationRequest): Future[Unit] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    orThrow(ObjectLockRules.takesConfiguration(b.versioning))
+    b.objectLock = Some(request.configuration)
 
   /** One run over every bucket: removes the noncurrent versions, objects and delete markers that have expired, and
-    * aborts what is to be aborted, as of `now`. An expired current object is deleted as by a DELETE without a version
-    * id, so a bucket whose versioning was ever set keeps it under a delete marker.
+    * aborts what is to be aborted, as of `now`. A version that its lock protects stays, by the backend's clock and not
+    * by `now`. An expired current object is deleted as by a DELETE without a version id, so a bucket whose versioning
+    * was ever set keeps it under a delete marker.
     */
   def runLifecycle(now: Instant, day: FiniteDuration = 1.day): Unit = synchronized:
     for b <- buckets.valuesIterator; rules <- b.lifecycle do
@@ -151,6 +167,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       (v, newer) <- versions.tail.zipWithIndex
       since <- v.noncurrentSince
       content = v.content.map(o => (o.info.size, o.info.tags))
+      if !v.content.exists(o => ObjectLockRules.protects(o.info.lock, clock.instant(), bypass = false))
       if passed(rules.noncurrentExpirationOf(key, content, Instant.ofEpochMilli(since), newer, day), now)
     do b.versions.remove(key, v.id)
     val remaining = versions
@@ -158,7 +175,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     current.content match
       case Some(o) =>
         if passed(rules.expirationOf(key, o.info.size, o.info.tags, o.info.lastModified, day), now) then
-          orThrow(delete(b, key, None, None))
+          orThrow(delete(b, key, None, None, bypass = false))
       case None =>
         val marked = Instant.ofEpochMilli(current.millis)
         if remaining.sizeIs == 1 && passed(rules.markerExpirationOf(key, marked, day), now) then
@@ -205,17 +222,29 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
   override def putObjectAcl(request: PutObjectAclRequest): Future[Option[String]] = locked:
     val b = authorized(request.bucket, request.authorize)
     change(b, request.key, request.versionId): info =>
-      info.copy(acl = info.acl.copy(canned = request.acl))
+      Right(info.copy(acl = info.acl.copy(canned = request.acl)))
 
   override def putObjectTags(request: PutObjectTagsRequest): Future[Option[String]] = locked:
     val b = authorized(request.bucket, request.authorize)
-    change(b, request.key, request.versionId)(_.copy(tags = request.tags))
+    change(b, request.key, request.versionId)(info => Right(info.copy(tags = request.tags)))
 
-  /** Changes the info of a version where it is, and answers its id as shown */
+  override def putObjectRetention(request: PutObjectRetentionRequest): Future[Option[String]] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    change(b, request.key, request.versionId): info =>
+      val bypass = request.bypassGovernance(b.access)
+      ObjectLockRules.takesRetention(info.lock.retention, request.retention, clock.instant(), bypass).map: _ =>
+        info.copy(lock = info.lock.copy(retention = Some(request.retention)))
+
+  override def putObjectLegalHold(request: PutObjectLegalHoldRequest): Future[Option[String]] = locked:
+    val b = authorized(request.bucket, request.authorize)
+    change(b, request.key, request.versionId): info =>
+      Right(info.copy(lock = info.lock.copy(hold = Some(request.hold))))
+
+  /** Changes the info of a version where it is, unless `f` refuses it, and answers its id as shown */
   private def change(b: BucketState, key: String, versionId: Option[String])(
-    f: ObjectInfo => ObjectInfo): Option[String] =
+    f: ObjectInfo => Either[S3Error, ObjectInfo]): Option[String] =
     val (id, obj) = stored(b, key, versionId)
-    b.versions.replace(key, id, obj.copy(info = f(obj.info)))
+    b.versions.replace(key, id, obj.copy(info = orThrow(f(obj.info))))
     b.shown(id)
 
   private def checkPrecondition(b: BucketState, key: String, precondition: Option[WritePrecondition]): Unit =
@@ -254,9 +283,11 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val v = b.versions.write(info.key, Some(obj), info.owner, info.lastModified.toEpochMilli, b.versioning)
     b.expiring(info.copy(versionId = b.shown(v.id)))
 
-  /** A DeleteObject of `key`, or of its version `versionId`, if `condition` allows it on the object there */
-  private def delete(b: BucketState, key: String, versionId: Option[String], condition: Option[DeleteCondition])
-    : Either[S3Error, DeleteResult] =
+  /** A DeleteObject of `key`, or of its version `versionId`, if `condition` allows it on the object there, and then, of
+    * the version named, its lock, governance being bypassed or not
+    */
+  private def delete(b: BucketState, key: String, versionId: Option[String], condition: Option[DeleteCondition],
+    bypass: Boolean): Either[S3Error, DeleteResult] =
     versionId.flatMap(invalidId).toLeft(()).flatMap: _ =>
       val named = versionId.fold(b.versions.current(key))(b.versions.find(key, _))
       val existing = named.flatMap(_.content)
@@ -264,7 +295,9 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       val overMarker = versionId.isEmpty && named.isDefined && existing.isEmpty
       val checked = condition.fold(Right(())): c =>
         if overMarker then Left(c.overDeleteMarker) else existing.fold(Right(()))(o => c.check(o.info))
-      checked.map: _ =>
+      val kept = versionId.isDefined &&
+        existing.exists(o => ObjectLockRules.protects(o.info.lock, clock.instant(), bypass))
+      checked.flatMap(_ => Either.cond(!kept, (), ObjectLockRules.refusal)).map: _ =>
         versionId match
           case Some(id) =>
             b.versions.remove(key, id).fold(DeleteResult())(v => DeleteResult(b.shown(v.id), v.content.isEmpty))
@@ -297,16 +330,18 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       throw IncompleteBody()
     val b = stillAuthorized(request.bucket, request.authorize, checked)
     checkPrecondition(b, request.key, request.precondition)
+    val written = now()
     val info = ObjectInfo(
       key = request.key,
       size = request.length,
       etag = digests.md5Hex,
-      lastModified = clock.instant().truncatedTo(ChronoUnit.MILLIS),
+      lastModified = written,
       owner = request.owner,
       metadata = request.metadata,
       checksum = digests.checksum.map((alg, d) => Checksum(alg, alg.encode(d))),
       acl = request.acl,
-      tags = request.tags)
+      tags = request.tags,
+      lock = ObjectLockRules.onWrite(request.lock, b.objectLock, written))
     write(b, StoredObject(info, chunks))
 
   /** The copy shares the source's bytes and part table: nothing that stores an object changes either. */
@@ -317,9 +352,11 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     val (source, seen) = read(from, request.source.key, request.source.versionId)
     orThrow(request.selectSource(seen))
     checkPrecondition(b, request.key, request.precondition)
-    val info = source.info.copy(key = request.key, lastModified = now(), owner = request.owner,
+    val written = now()
+    val info = source.info.copy(key = request.key, lastModified = written, owner = request.owner,
       metadata = request.metadata.getOrElse(source.info.metadata), acl = request.acl,
-      tags = request.tags.getOrElse(source.info.tags))
+      tags = request.tags.getOrElse(source.info.tags),
+      lock = ObjectLockRules.onWrite(request.lock, b.objectLock, written))
     write(b, source.copy(info = info))
 
   /** Reads `body` to its end, copying each buffer, so the stored bytes belong to the backend alone. */
@@ -372,13 +409,14 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
 
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult] = locked:
     val b = authorized(request.bucket, request.authorize)
-    orThrow(delete(b, request.key, request.versionId, request.condition))
+    orThrow(delete(b, request.key, request.versionId, request.condition, request.bypassGovernance(b.access)))
 
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]] =
     locked:
       val b = bucket(request.bucket)
+      val bypass = request.bypassGovernance(b.access)
       request.objects.map: id =>
-        id -> request.authorize(id)(b.access).flatMap(_ => delete(b, id.key, id.versionId, id.condition))
+        id -> request.authorize(id)(b.access).flatMap(_ => delete(b, id.key, id.versionId, id.condition, bypass))
 
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult] = locked:
     val ListObjectsRequest(authorize, name, prefix, delimiter, after, maxKeys) = request
@@ -428,7 +466,7 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
     // A counter first, so ids sort by creation; then randomness, so ids are not guessable from one another.
     val id = f"$uploadCount%016x${java.util.concurrent.ThreadLocalRandom.current().nextLong()}%016x"
     val info = UploadInfo(request.key, id, now(), request.owner, request.metadata, request.checksumAlgorithm,
-      request.checksumType, request.acl, request.tags)
+      request.checksumType, request.acl, request.tags, request.lock)
     b.uploads(id) = Upload(info)
     info
 
@@ -467,8 +505,10 @@ final class InMemoryBackend(clock: Clock = Clock.systemUTC())(using ExecutionCon
       case Some(up) =>
         val c = orThrow(Multipart.complete(up.info, up.parts.view.mapValues(_._1).toMap, request))
         checkPrecondition(b, request.key, request.precondition)
-        val info = ObjectInfo(request.key, c.size, c.etag, now(), up.info.owner, up.info.metadata, c.checksum,
-          Some(c.parts.size), acl = up.info.acl, tags = up.info.tags)
+        val written = now()
+        val info = ObjectInfo(request.key, c.size, c.etag, written, up.info.owner, up.info.metadata, c.checksum,
+          Some(c.parts.size), acl = up.info.acl, tags = up.info.tags,
+          lock = ObjectLockRules.onWrite(up.info.lock, b.objectLock, written))
         val chunks = c.parts.flatMap(p => up.parts(p.partNumber)._2)
         val made = write(b, StoredObject(info, chunks, c.parts.map(_.size), c.parts.map(_.checksum)))
         b.uploads.remove(request.uploadId)

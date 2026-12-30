@@ -167,12 +167,6 @@ class BucketOperationsSuite extends AnyFunSuite with HandlerTesting:
     val (_, list) = run(h, "GET", "/")
     assert(new String(list, UTF_8).contains("<Name>bkt1</Name>"))
 
-  test("CreateBucket with Object Lock is NotImplemented"):
-    val h = handler()
-    val (r, _) = create(h, "bkt1", headers = Headers("x-amz-bucket-object-lock-enabled" -> "true"))
-    assert(r.status == 501)
-    assert(status(h, "HEAD", "/bkt1") == 404)
-
   test("DeleteBucket answers 204, then NoSuchBucket"):
     val h = handler()
     create(h, "bkt1")

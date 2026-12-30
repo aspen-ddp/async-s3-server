@@ -6,11 +6,14 @@ import io.github.aspen_ddp.asyncs3.storage.{ByteRange, ChecksumType, CopyObjectR
   Multipart, ObjectInfo, ObjectMetadata, ObjectTags, PartInfo, StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
 import java.nio.charset.StandardCharsets.UTF_8
+import java.time.Clock
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
 
-/** CopyObject and UploadPartCopy: a PUT with `x-amz-copy-source`. The request's body is not used. */
-final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
+/** CopyObject and UploadPartCopy: a PUT with `x-amz-copy-source`. The request's body is not used. `clock` judges the
+  * retention date that a CopyObject sends.
+  */
+final class CopyOperation(backend: StorageBackend, clock: Clock)(using ExecutionContext):
   import CopyOperation.*
 
   private def objectOf(request: S3Request): (String, String) = request.resource match
@@ -25,6 +28,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         _ <- ObjectHeaders.refused(headers).orElse(refused(headers)).toLeft(())
         acl <- AclHeaders.parse(headers, onObject = true)
         tags <- replacementTags(headers)
+        lock <- ObjectLockHeaders.asked(headers, clock.instant())
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
@@ -36,8 +40,8 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
         read = sourceRead(headers, context, source)
         seen = SourceVersion()
       yield (read, seen) -> CopyObjectRequest(
-        Authorization.ofWrite(request, context, precondition, acl, tags.getOrElse(ObjectTags.Empty)), read.authorize,
-        bucket, key, source, context.account, metadata,
+        Authorization.ofWrite(request, context, precondition, acl, tags.getOrElse(ObjectTags.Empty), lock),
+        read.authorize, bucket, key, source, context.account, metadata,
         info =>
           seen.id = info.versionId
           for
@@ -45,7 +49,7 @@ final class CopyOperation(backend: StorageBackend)(using ExecutionContext):
             _ <- mayTakeTags(read, source, tags, info)
             _ <- selectSource(headers, info)
           yield (),
-        precondition, AclHeaders.toStore(acl), tags)
+        precondition, AclHeaders.toStore(acl), tags, lock)
     checked match
       case Left(error) => Future.failed(error)
       case Right(((read, seen), copy)) =>

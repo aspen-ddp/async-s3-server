@@ -227,7 +227,13 @@ class UnsignedSuite extends AnyFunSuite with HandlerTesting:
       request("DELETE", "/bucket", "publicAccessBlock"),
       request("GET", "/bucket", "ownershipControls"),
       request("PUT", "/bucket", "ownershipControls"),
-      request("DELETE", "/bucket", "ownershipControls"))
+      request("DELETE", "/bucket", "ownershipControls"),
+      request("GET", "/bucket", "object-lock"),
+      request("PUT", "/bucket", "object-lock"),
+      request("GET", "/bucket/k", "retention"),
+      request("PUT", "/bucket/k", "retention"),
+      request("GET", "/bucket/k", "legal-hold"),
+      request("PUT", "/bucket/k", "legal-hold"))
 
   /** Asserts that a request made with a body is refused before that or the storage is touched. */
   private def assertUntouched(world: World, make: ByteStream => HttpRequest): Unit =

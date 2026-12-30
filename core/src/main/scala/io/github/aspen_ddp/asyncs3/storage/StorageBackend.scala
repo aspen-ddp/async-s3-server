@@ -14,9 +14,12 @@ import scala.util.control.NonFatal
   */
 final case class BucketInfo(name: String, owner: AccountId, created: Instant)
 
-/** `ownership` is the new bucket's Object Ownership setting. */
+/** `ownership` is the new bucket's Object Ownership setting. With `objectLock` the bucket has Object Lock, without a
+  * default retention, and its versioning is `Enabled`, both from its first moment. A backend that keeps no locks must
+  * refuse that (`NotImplemented`), or it is lost silently.
+  */
 final case class CreateBucketRequest(name: String, owner: AccountId,
-  ownership: ObjectOwnership = ObjectOwnership.BucketOwnerEnforced)
+  ownership: ObjectOwnership = ObjectOwnership.BucketOwnerEnforced, objectLock: Boolean = false)
 
 final case class DeleteBucketRequest(authorize: Authorize, name: String)
 
@@ -92,6 +95,8 @@ final case class Checksum(algorithm: ChecksumAlgorithm, base64: String, checksum
   * `expiration` is when the object expires and by which of the bucket's lifecycle rules, by days of 24 hours, however
   * long the backend's are. It is set in what putObject, copyObject, completeMultipartUpload, getObject and headObject
   * answer, and `None` in listings. A backend that cannot tell leaves it out rather than fail the request.
+  * `lock` is the retention and legal hold of this version, also once its date has passed: the core shows each only to
+  * who may see it. Listings may leave it out.
   */
 final case class ObjectInfo(
   key: String,
@@ -105,7 +110,8 @@ final case class ObjectInfo(
   versionId: Option[String] = None,
   acl: ObjectAcl = ObjectAcl(),
   tags: ObjectTags = ObjectTags.Empty,
-  expiration: Option[ObjectExpiration] = None)
+  expiration: Option[ObjectExpiration] = None,
+  lock: ObjectLock = ObjectLock.None)
 
 /** Bytes `first` to `last` inclusive, within the object (`0 <= first <= last < size`). */
 final case class ByteRange(first: Long, last: Long):
@@ -188,6 +194,11 @@ final case class CopySource(bucket: String, key: String, versionId: Option[Strin
   * The object's ACL is `acl`, whatever the one it replaces had. `authorize` has judged it: a write that passed stores
   * it, though the bucket's settings change under it. Its tags are `tags`, never those of the one it replaces. A backend
   * that does not keep tags must refuse a request that carries any (`NotImplemented`), or they are lost silently.
+  *
+  * `lock` is what the request asks for, and `authorize` refuses one in a bucket without Object Lock. The new version
+  * gets `ObjectLockRules.onWrite` of it, by the bucket's settings at the commit and the version's last-modified time; a
+  * retention asked for is taken even if its date has passed by then. The lock of the object replaced never counts. A
+  * backend that keeps no locks must refuse a request that asks for one (`NotImplemented`), or it is lost silently.
   */
 final case class PutObjectRequest(
   authorize: Authorize,
@@ -200,7 +211,8 @@ final case class PutObjectRequest(
   metadata: ObjectMetadata = ObjectMetadata(),
   precondition: Option[WritePrecondition] = None,
   acl: ObjectAcl = ObjectAcl(),
-  tags: ObjectTags = ObjectTags.Empty)
+  tags: ObjectTags = ObjectTags.Empty,
+  lock: ObjectLock = ObjectLock.None)
 
 /** A CopyObject: `key` of `bucket` becomes a copy of `source`, replacing any object there. There is no body; the
   * backend copies, ideally without moving data, and whatever later happens to the source or the copy leaves the
@@ -212,7 +224,7 @@ final case class PutObjectRequest(
   * ACL is `acl`, never the source's, onto itself too. Its tags are `tags` (`x-amz-tagging-directive: REPLACE`) or, with
   * `None` (`COPY`), the source's as `selectSource` saw them. The info answered has the tags as copied, even if the copy
   * was tagged anew since: the core judges them. A backend that does not keep tags must refuse a request that carries
-  * any (`NotImplemented`), or they are lost silently.
+  * any (`NotImplemented`), or they are lost silently. Its lock is as `PutObjectRequest`'s, never the source's.
   * The source may be in another bucket, or be `key` itself (the core refuses that without new metadata).
   *
   * `selectSource` judges the source (whether its ACL lets the requester read it, whether they may read the tags it has,
@@ -239,7 +251,8 @@ final case class CopyObjectRequest(
   selectSource: ObjectInfo => Either[S3Error, Unit] = _ => Right(()),
   precondition: Option[WritePrecondition] = None,
   acl: ObjectAcl = ObjectAcl(),
-  tags: Option[ObjectTags] = None)
+  tags: Option[ObjectTags] = None,
+  lock: ObjectLock = ObjectLock.None)
 
 /** A GetObject. `select` sees the object's metadata (from the same snapshot as the bytes) and decides: `Left` to
   * fail (its ACL does not let the requester read it, precondition, `304`, `InvalidRange`), `Right(range)` to serve that
@@ -322,9 +335,15 @@ final case class ListObjectPartsResult(info: ObjectInfo, parts: Vector[ObjectPar
   * With `versionId` that version alone is removed for good, and if it was current the newest one left becomes current;
   * a version that is not there is success, and an id that is not one `InvalidArgument`, as for `GetObjectRequest`. The
   * `condition` is judged on that version; a delete marker has no object to judge it on, and is removed.
+  *
+  * A version that its lock protects (`ObjectLockRules.protects`) as it would be removed, `bypassGovernance` being asked
+  * of the bucket's access, stays, and the call fails with `ObjectLockRules.refusal`; the `condition` is judged first. A
+  * delete without `versionId` puts its marker over a protected version as over any. What a backend cannot read of a
+  * lock counts as protecting.
   */
 final case class DeleteObjectRequest(authorize: Authorize, bucket: String, key: String,
-  versionId: Option[String] = None, condition: Option[DeleteCondition] = None)
+  versionId: Option[String] = None, condition: Option[DeleteCondition] = None,
+  bypassGovernance: BypassGovernance = _ => false)
 
 /** What a delete did: the delete marker it made (`versionId` its id, `deleteMarker` true), or the version it removed
   * (`versionId` its id, `deleteMarker` whether that was a marker). The defaults if it did neither, and in a bucket
@@ -337,10 +356,11 @@ final case class ObjectIdentifier(key: String, versionId: Option[String] = None,
   condition: Option[DeleteCondition] = None)
 
 /** `authorize` gives the check of each of `objects`: its `Left` is that object's result, and leaves the others
-  * unaffected. It depends on the condition, so two mentions of one key may have different checks.
+  * unaffected. It depends on the condition, so two mentions of one key may have different checks. `bypassGovernance` is
+  * as for `DeleteObjectRequest`, for all of them.
   */
 final case class DeleteObjectsRequest(authorize: ObjectIdentifier => Authorize, bucket: String,
-  objects: Vector[ObjectIdentifier])
+  objects: Vector[ObjectIdentifier], bypassGovernance: BypassGovernance = _ => false)
 
 /** A listing page, for ListObjects V1 and V2 alike (the core maps marker, start-after and continuation tokens
   * onto `after`). Keys are ordered by their UTF-8 bytes. Only keys starting with `prefix` and greater than `after`
@@ -366,7 +386,9 @@ final case class ListObjectsResult(
   truncated: Boolean,
   nextAfter: Option[String])
 
-/** `owner` is the account that began the upload, and `acl` and `tags` the completed object's. */
+/** `owner` is the account that began the upload, `acl` and `tags` are the completed object's, and `lock` is what the
+  * upload asked for.
+  */
 final case class UploadInfo(
   key: String,
   uploadId: String,
@@ -376,12 +398,17 @@ final case class UploadInfo(
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
   checksumType: Option[ChecksumType] = None,
   acl: ObjectAcl = ObjectAcl(),
-  tags: ObjectTags = ObjectTags.Empty)
+  tags: ObjectTags = ObjectTags.Empty,
+  lock: ObjectLock = ObjectLock.None)
 
 /** `checksumType` is `x-amz-checksum-type` (`FULL_OBJECT` or `COMPOSITE`), with `checksumAlgorithm`. `acl`, which
   * `authorize` has judged, is kept with the upload, and the completed object gets it, whatever the bucket's settings
   * are by then. It gets `tags` too. A backend that does not keep tags must refuse a request that carries any
   * (`NotImplemented`), or they are lost silently.
+  *
+  * `lock` is kept with the upload too, and refused as `PutObjectRequest`'s. The completed object gets
+  * `ObjectLockRules.onWrite` of it, by the bucket's settings at the completion and counted from that; a retention asked
+  * for here is taken even if its date has passed by then.
   */
 final case class CreateUploadRequest(
   authorize: Authorize,
@@ -392,7 +419,8 @@ final case class CreateUploadRequest(
   checksumAlgorithm: Option[ChecksumAlgorithm] = None,
   checksumType: Option[ChecksumType] = None,
   acl: ObjectAcl = ObjectAcl(),
-  tags: ObjectTags = ObjectTags.Empty)
+  tags: ObjectTags = ObjectTags.Empty,
+  lock: ObjectLock = ObjectLock.None)
 
 /** An UploadPart: the body and digests follow `PutObjectRequest`'s contract. The backend checks that the upload
   * exists (`NoSuchUpload`, also for an upload of another key) before reading the body, and again when it commits
@@ -512,15 +540,15 @@ final case class ListUploadsResult(
   * `NotImplemented` (or keeps the default of an operation added after Phase 1).
   *
   * Every request that names a bucket, but CreateBucket, carries the core's check of the requester's rights,
-  * `authorize`. A backend calls it on the access of the bucket incarnation acted on (its owner, its grants, and its
-  * public rules, ACL, Object Ownership and public access block as one read found them: rules or an ACL passed without
-  * what suspends them would not be suspended), before anything else is read, revealed or changed, and before the body
-  * is read; its `Left` fails the call, cancelling the body. A missing bucket is `NoSuchBucket`, whoever asks. An access
-  * change that completed before a call began is seen by it; a call that has passed its check finishes (but see
-  * `uploadPartCopy`'s default). The function is pure and may be called repeatedly. A write never lands in a bucket it
-  * was not checked against: a retry or a commit that finds another incarnation of the bucket than the one checked calls
-  * `authorize` on that one, or fails `NoSuchBucket`. A call that cannot tell whether an earlier attempt of its own
-  * committed never fails `AccessDenied`.
+  * `authorize`. A backend calls it on the access of the bucket incarnation acted on (its owner, its grants, whether it
+  * has Object Lock, and its public rules, ACL, Object Ownership and public access block as one read found them: rules
+  * or an ACL passed without what suspends them would not be suspended), before anything else is read, revealed or
+  * changed, and before the body is read; its `Left` fails the call, cancelling the body. A missing bucket is
+  * `NoSuchBucket`, whoever asks. An access change that completed before a call began is seen by it; a call that has
+  * passed its check finishes (but see `uploadPartCopy`'s default). The function is pure and may be called repeatedly. A
+  * write never lands in a bucket it was not checked against: a retry or a commit that finds another incarnation of the
+  * bucket than the one checked calls `authorize` on that one, or fails `NoSuchBucket`. A call that cannot tell whether
+  * an earlier attempt of its own committed never fails `AccessDenied`.
   *
   * A condition on a write (`precondition`) or a delete (`condition`) is honoured, never ignored: of concurrent
   * calls, none replaces or removes an object against its condition. A failed condition is judged on the current state,
@@ -539,7 +567,7 @@ trait StorageBackend:
     * that knows its accounts may refuse an `owner` it does not know with `AccessDenied`, or with `ServiceUnavailable`
     * once an attempt of the call may have created the bucket. The new bucket has no policy and a private ACL, a backend
     * that keeps the ownership setting gives it the request's, and one that keeps public access blocks gives it
-    * `PublicAccessBlock.All`.
+    * `PublicAccessBlock.All`. A bucket that is there already is not changed, whatever the request asks for.
     */
   def createBucket(request: CreateBucketRequest): Future[BucketInfo]
   /** Fails `NoSuchBucket`, or `BucketNotEmpty` if it holds an object, or any version or delete marker; uploads in
@@ -589,9 +617,28 @@ trait StorageBackend:
   def getBucketVersioning(request: GetBucketVersioningRequest)(
     using ExecutionContext): Future[Option[BucketVersioning]] =
     headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
-  /** Sets the bucket's versioning. The default refuses it, so backends need not implement it. */
+  /** Sets the bucket's versioning. A backend that keeps locks calls `ObjectLockRules.takesVersioning` on the bucket
+    * that the write changes, and fails with its `Left`: at every attempt, so that no bucket has Object Lock without
+    * keeping versions. The default refuses the call, so backends need not implement it.
+    */
   def putBucketVersioning(request: PutBucketVersioningRequest): Future[Unit] =
     Future.failed(S3Error.NotImplemented("PutBucketVersioning is not implemented"))
+
+  /** The bucket's Object Lock settings, `None` if it has Object Lock off. A [[putObjectLockConfiguration]] that
+    * completed is seen by every call that begins later, in the access it is checked on too, and the settings go with
+    * their bucket. The default, for a backend that keeps no locks, checks the bucket through `headBucket` and answers
+    * `None`.
+    */
+  def getObjectLockConfiguration(request: GetObjectLockConfigurationRequest)(
+    using ExecutionContext): Future[Option[ObjectLockConfiguration]] =
+    headBucket(HeadBucketRequest(request.authorize, request.bucket)).map(_ => None)
+  /** Turns the bucket's Object Lock on, if it is off, and replaces its settings; nothing turns it off. Versions that
+    * exist stay as they are. A backend calls `ObjectLockRules.takesConfiguration` on the versioning of the bucket that
+    * the write changes, and fails with its `Left`: at every attempt, as [[putBucketVersioning]] does. The default
+    * refuses the call, so backends need not implement it.
+    */
+  def putObjectLockConfiguration(request: PutObjectLockConfigurationRequest): Future[Unit] =
+    Future.failed(S3Error.NotImplemented("PutObjectLockConfiguration is not implemented"))
 
   /** The text of the bucket's policy, exactly as it was put, `None` if it has none. A [[putBucketPolicy]] or
     * [[deleteBucketPolicy]] that completed is seen by every call that begins later, in the access it is checked on too,
@@ -670,6 +717,16 @@ trait StorageBackend:
     */
   def putObjectTags(request: PutObjectTagsRequest): Future[Option[String]] =
     Future.failed(S3Error.NotImplemented("Changing an object's tags is not implemented"))
+  /** See `PutObjectRetentionRequest`. It answers and fails as `putObjectAcl` does, or by the rules of Object Lock. The
+    * default refuses it, so backends need not implement it.
+    */
+  def putObjectRetention(request: PutObjectRetentionRequest): Future[Option[String]] =
+    Future.failed(S3Error.NotImplemented("PutObjectRetention is not implemented"))
+  /** See `PutObjectLegalHoldRequest`. It answers and fails as `putObjectAcl` does. The default refuses it, so backends
+    * need not implement it.
+    */
+  def putObjectLegalHold(request: PutObjectLegalHoldRequest): Future[Option[String]] =
+    Future.failed(S3Error.NotImplemented("PutObjectLegalHold is not implemented"))
   /** See `ListObjectPartsRequest`. It fails `NoSuchBucket`, or as `GetObjectRequest` does for a key or version. The
     * core calls it only when a client asks
     * for an object's parts. The default refuses it, so backends need not implement it.

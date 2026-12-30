@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.Requester
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo, ObjectLock}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
@@ -54,7 +54,16 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
   def isJudged: Boolean = judged
 
   /** Whether the access last passed lets the requester read the object's tags. False while the read is not judged. */
-  def maySeeTags: Boolean = judged && passed.exists(allows(S3Action.GetObjectTagging, _))
+  def maySeeTags: Boolean = maySee(S3Action.GetObjectTagging)
+
+  /** What the access last passed lets the requester see of `lock`, the object's: its retention and its legal hold are a
+    * right each. Nothing while the read is not judged.
+    */
+  def visible(lock: ObjectLock): ObjectLock =
+    ObjectLock(lock.retention.filter(_ => maySee(S3Action.GetObjectRetention)),
+      lock.hold.filter(_ => maySee(S3Action.GetObjectLegalHold)))
+
+  private def maySee(action: S3Action): Boolean = judged && passed.exists(allows(action, _))
 
   /** `read`, whose `NoSuchKey`, `NoSuchVersion` or `DeleteMarkerRead`, thrown or not, becomes `AccessDenied`, without
     * its headers, unless the object was found, or the access held lets the requester list `key`: its versions, if the

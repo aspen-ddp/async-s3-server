@@ -41,8 +41,30 @@ final case class DefaultRetention(mode: RetentionMode, period: RetentionPeriod):
 /** The Object Lock settings of a bucket that has it on. */
 final case class ObjectLockConfiguration(default: Option[DefaultRetention] = None)
 
-/** Whether the caller may bypass governance and asked to, by the bucket's access. */
+/** Whether the caller may bypass governance and asked to, by the bucket's access. A backend calls it on the access that
+  * `authorize` passed. It is pure, and may be called repeatedly.
+  */
 type BypassGovernance = BucketAccess => Boolean
+
+final case class GetObjectLockConfigurationRequest(authorize: Authorize, bucket: String)
+
+/** `configuration` replaces the one the bucket had, its default retention included. */
+final case class PutObjectLockConfigurationRequest(authorize: Authorize, bucket: String,
+  configuration: ObjectLockConfiguration)
+
+/** The version's retention becomes `retention`, if `ObjectLockRules.takesRetention` lets it, judged at the moment of
+  * the change on the retention it replaces; else the call fails with its `Left`. All else of the version stays, its
+  * hold, ETag and last-modified included. The version changed is as for `PutObjectAclRequest`. `authorize` also refuses
+  * a bucket without Object Lock.
+  */
+final case class PutObjectRetentionRequest(authorize: Authorize, bucket: String, key: String,
+  retention: ObjectRetention, bypassGovernance: BypassGovernance, versionId: Option[String] = None)
+
+/** The version's legal hold becomes `hold`, whatever its retention, and all else of it stays. The version changed is as
+  * for `PutObjectAclRequest`. `authorize` also refuses a bucket without Object Lock.
+  */
+final case class PutObjectLegalHoldRequest(authorize: Authorize, bucket: String, key: String, hold: LegalHold,
+  versionId: Option[String] = None)
 
 /** The rules of Object Lock, the same for every backend. */
 object ObjectLockRules:
@@ -64,6 +86,24 @@ object ObjectLockRules:
       val taken = held.filter(_.until.isAfter(now)).forall: h =>
         (asked.mode == h.mode && !asked.until.isBefore(h.until)) || (h.mode == RetentionMode.Governance && bypass)
       Either.cond(taken, (), S3Error.AccessDenied())
+
+  /** Whether Object Lock may be turned on, or its settings replaced, in a bucket with `versioning`: only when that is
+    * `Enabled`, else `InvalidBucketState`. A backend calls it on the versioning that is in force as it takes the
+    * change.
+    */
+  def takesConfiguration(versioning: Option[BucketVersioning]): Either[S3Error, Unit] =
+    Either.cond(versioning.contains(BucketVersioning.Enabled), (),
+      S3Error.InvalidBucketState("Versioning must be 'Enabled' on the bucket to apply an Object Lock configuration"))
+
+  /** Whether a bucket may be given `versioning`: with Object Lock (`objectLock`) only `Enabled`, else
+    * `InvalidBucketState`. A backend calls it on what the bucket is as it takes the change.
+    */
+  def takesVersioning(objectLock: Boolean, versioning: BucketVersioning): Either[S3Error, Unit] =
+    Either.cond(!objectLock || versioning == BucketVersioning.Enabled, (), S3Error.InvalidBucketState(
+      "An Object Lock configuration is present on this bucket, so the versioning state cannot be changed."))
+
+  /** The refusal of a delete that names a version which its lock `protects`. */
+  def refusal: S3Error = S3Error.AccessDenied("Access Denied because object protected by object lock.")
 
   /** The lock of a version made at `created` by a write that asks for `asked`, in a bucket with the settings `bucket`:
     * the retention asked for, else the bucket's default, and the hold asked for.

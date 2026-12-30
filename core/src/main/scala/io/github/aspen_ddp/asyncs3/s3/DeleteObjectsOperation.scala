@@ -35,7 +35,8 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
       (quiet, entries) <- parse(body).fold(Future.failed, Future.successful)
       checked = entries.map(identify)
       sent = checked.collect { case Right(id) => id }
-      results <- backend.deleteObjects(DeleteObjectsRequest(authorize, bucket, sent))
+      bypass = ObjectLockHeaders.bypass(request.http.headers, context.requester)
+      results <- backend.deleteObjects(DeleteObjectsRequest(authorize, bucket, sent, bypass))
       _ <- if results.map(_._1) == sent then Future.unit
         else Future.failed(IllegalStateException(
           s"backend deleteObjects broke its contract: ${sent.size} identifiers sent, ${results.size} results " +

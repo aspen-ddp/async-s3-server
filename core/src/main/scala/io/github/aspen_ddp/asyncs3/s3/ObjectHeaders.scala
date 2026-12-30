@@ -106,13 +106,13 @@ object ObjectHeaders:
       val id = SigV4.uriEncode(expiration.ruleId.getBytes(UTF_8), encodeSlash = true)
       "x-amz-expiration" -> s"expiry-date=\"$date\", rule-id=\"$id\""
 
-  private val RefusedPrefixes = Seq("x-amz-server-side-encryption", "x-amz-object-lock-")
-  private val RefusedNames = Seq("x-amz-website-redirect-location")
+  private val RefusedPrefix = "x-amz-server-side-encryption"
+  private val RefusedName = "x-amz-website-redirect-location"
 
-  /** Later-phase PUT headers: encryption, Object Lock, website redirects. */
+  /** Later-phase PUT headers: encryption, website redirects. */
   def refused(headers: Headers): Option[S3Error] =
     headers.entries.iterator.map(_._1.toLowerCase(Locale.ROOT))
-      .find(n => RefusedNames.contains(n) || RefusedPrefixes.exists(n.startsWith))
+      .find(n => n == RefusedName || n.startsWith(RefusedPrefix))
       .map(n => S3Error.NotImplemented(s"The $n header is not implemented"))
 
   /** `If-Match` and `If-None-Match: *` become the backend's precondition. Refused here: `If-Unmodified-Since` and

@@ -194,7 +194,6 @@ class CopyOperationSuite extends AnyFunSuite with ObjectAclTesting:
     for header <- Seq(
         "x-amz-server-side-encryption" -> "AES256",
         "x-amz-server-side-encryption-customer-algorithm" -> "AES256",
-        "x-amz-object-lock-mode" -> "GOVERNANCE",
         "x-amz-website-redirect-location" -> "/x",
         "x-amz-copy-source-server-side-encryption-customer-algorithm" -> "AES256") do
       refused(501, "NotImplemented", Seq(header))
