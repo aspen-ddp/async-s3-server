@@ -181,9 +181,10 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   - of a request that names a version (`Authorization.ofVersion`), the action is its version counterpart:
     `s3:GetObjectVersion`, `s3:GetObjectVersionTagging` and `s3:GetObjectVersionAttributes` are the owner's and
     `Read`'s; `s3:PutObjectVersionTagging` and `s3:DeleteObjectVersionTagging` the owner's and `Write`'s;
-    `s3:DeleteObjectVersion` (any DELETE with a `versionId`, `null` included), `s3:GetObjectVersionAcl` and
-    `s3:PutObjectVersionAcl` the owner's alone, so a `Write` grant destroys no version. Neither a policy nor a bucket
-    ACL gives any of them, nor `s3:ListBucketVersions`; a version's own ACL gives `s3:GetObjectVersion`
+    `s3:DeleteObjectVersion` (DeleteObject and a key of DeleteObjects with a `versionId`, `null` included),
+    `s3:GetObjectVersionAcl` and `s3:PutObjectVersionAcl` the owner's alone, so a `Write` grant destroys no version that
+    has an id. Neither a policy nor a bucket ACL gives any of them, nor `s3:ListBucketVersions`; a version's own ACL
+    gives `s3:GetObjectVersion`
   - the owner alone: DeleteBucket, PutBucketVersioning, Get/PutBucketAcl, Get/PutObjectAcl, Get/Put/DeleteBucketCors
     (the actions `s3:GetBucketCORS` and, for Put and Delete alike, `s3:PutBucketCORS`), Get/Put/DeleteBucketPolicy,
     GetBucketPolicyStatus, Get/Put/DeletePublicAccessBlock (`s3:GetBucketPublicAccessBlock` and, for Put and Delete
@@ -262,8 +263,9 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
     which judges it: not an id → `400 InvalidArgument`. No such version: a read, tags or ACL → `404 NoSuchVersion`,
     DELETE → `204`. GET or HEAD of a marker by its id → `405 MethodNotAllowed` with `x-amz-delete-marker: true` and
     `Last-Modified`; without an id, over a current marker → `404 NoSuchKey` with `x-amz-delete-marker: true` and
-    `x-amz-version-id`. Tags, ACL or attributes of a marker, or a marker as a copy's source → `405`, without an id
-    `NoSuchKey`; a copy's source by a marker's id → `InvalidRequest`. In DeleteObjects an empty `VersionId` is none
+    `x-amz-version-id`. Tags, ACL or attributes of a marker → `405`, without an id `NoSuchKey`. A marker as a copy's
+    source → `InvalidRequest` by its id (the backend fails `DeleteMarkerRead`), without one `NoSuchKey`. In
+    DeleteObjects an empty `VersionId` is none
   - `x-amz-version-id` on what reads or writes a version in a bucket whose versioning was set; a PUT, copy or Complete
     that makes the null version sends none. DELETE answers the id of the marker it made or of the version it removed,
     with `x-amz-delete-marker: true` if that is a marker. A copy also sends `x-amz-copy-source-version-id`;
@@ -312,8 +314,8 @@ A local Ceph clone at `../ceph` is a reference for S3 behaviour.
   judged at commit) or `condition` (`DeleteCondition.check`, judged as the object is removed) is honoured, never
   ignored; PUT and Complete over no object fail `If-Match` with
   `NoSuchKey`, a delete of one succeeds, but over a current delete marker it fails every condition
-  (`DeleteCondition.overDeleteMarker`). Bucket `created` and object `lastModified` are kept to the
-  millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
+  (`DeleteCondition.overDeleteMarker`); there is no empty `DeleteCondition`, no condition is `None`. Bucket
+  `created` and object `lastModified` are kept to the millisecond. `InMemoryBackend` runs every operation on its `ExecutionContext`, never on the caller's thread, and
   serves read-only views of an object's immutable chunks captured under its lock (an overwrite never alters a GET
   under way). Backends own their `ExecutionContext`, may be called concurrently, are strongly
   consistent, and fail with `S3Error`s. A PUT/UploadPart backend reads the body to its end, then awaits `digests`

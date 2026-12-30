@@ -54,7 +54,8 @@ s3 s3api head-object --bucket smoke-mountpoint --key large --checksum-mode ENABL
 mount_bucket
 diff -r "$work/src" "$mnt"
 rm "$mnt/sub/nested" "$mnt/file1" "$mnt/file2" "$mnt/file3" "$mnt/large"
-[ -z "$(ls -A "$mnt")" ] || { echo "mount not empty after rm: $(ls -A "$mnt")" >&2; exit 1; }
+left=$(ls -A "$mnt")
+[ -z "$left" ] || { echo "mount not empty after rm: $left" >&2; exit 1; }
 unmount_bucket
 left=$(s3 s3api list-objects-v2 --bucket smoke-mountpoint --no-paginate --query KeyCount --output text)
 [ "$left" = 0 ] || { echo "KeyCount $left after rm, expected 0" >&2; exit 1; }

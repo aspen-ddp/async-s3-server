@@ -48,7 +48,7 @@ enum S3Action(val name: String):
   case GetObjectVersionAttributes extends S3Action("s3:GetObjectVersionAttributes")
   case PutObjectVersionTagging extends S3Action("s3:PutObjectVersionTagging")
   case DeleteObjectVersionTagging extends S3Action("s3:DeleteObjectVersionTagging")
-  // Any DELETE that names a version
+  // A DeleteObject, or a key of DeleteObjects, that names a version
   case DeleteObjectVersion extends S3Action("s3:DeleteObjectVersion")
   case GetObjectVersionAcl extends S3Action("s3:GetObjectVersionAcl")
   case PutObjectVersionAcl extends S3Action("s3:PutObjectVersionAcl")
@@ -64,7 +64,8 @@ enum ReadAccess:
 /** Decides who may do what: a bucket's owner everything, another account what its grant on the bucket allows, and
   * everyone, account or not, what the bucket's policy and ACL give. An object's ACL gives reading it, which only
   * `reading` and `objectAclAllows` tell of. The bucket's policy and ACL give no access to a version by its id, nor to
-  * the listing of versions; a grant that only writes can destroy no version.
+  * the listing of versions. A `Write` grant can destroy no version that has an id: only the null version, by replacing
+  * it.
   */
 object Authorization:
   import Permission.{Read, Write}

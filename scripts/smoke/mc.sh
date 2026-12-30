@@ -65,7 +65,9 @@ gets file1 403
 
 mc --quiet rm --recursive --force smoke/smoke-mc
 mc --quiet rb smoke/smoke-mc
-if mc ls smoke | grep -q smoke-mc; then echo "bucket smoke-mc still listed after rb" >&2; exit 1; fi
+# A listing that fails ends the script, as it is not read in a condition
+buckets=$(mc ls smoke)
+[[ $buckets != *smoke-mc* ]] || fail "bucket smoke-mc still listed after rb"
 
 # Versioning
 mc --quiet mb smoke/smoke-mc-versions
@@ -75,7 +77,8 @@ mc --quiet cp "$work/src/file2" smoke/smoke-mc-versions/doc
 listed=$(mc ls --versions smoke/smoke-mc-versions | wc -l)
 [ "$listed" -eq 2 ] || fail "listed $listed versions, expected 2"
 mc --quiet rm smoke/smoke-mc-versions/doc
-[ -z "$(mc ls smoke/smoke-mc-versions)" ] || fail "the removed object is still listed"
+left=$(mc ls smoke/smoke-mc-versions)
+[ -z "$left" ] || fail "the removed object is still listed: $left"
 # Undoes the last operation: the delete marker goes
 mc --quiet undo smoke/smoke-mc-versions/doc
 mc cat smoke/smoke-mc-versions/doc | cmp - "$work/src/file2"
@@ -85,6 +88,7 @@ mc --quiet rm --recursive --versions --force smoke/smoke-mc-versions
 left=$(mc ls --versions smoke/smoke-mc-versions)
 [ -z "$left" ] || fail "left after removing every version: $left"
 mc --quiet rb smoke/smoke-mc-versions
-if mc ls smoke | grep -q smoke-mc; then fail "bucket smoke-mc-versions still listed after rb"; fi
+buckets=$(mc ls smoke)
+[[ $buckets != *smoke-mc* ]] || fail "bucket smoke-mc-versions still listed after rb"
 
 echo "PASS mc"

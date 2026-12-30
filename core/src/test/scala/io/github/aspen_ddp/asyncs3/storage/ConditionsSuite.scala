@@ -30,3 +30,6 @@ class ConditionsSuite extends AnyFunSuite:
       Left(S3Error.PreconditionFailed("x-amz-if-match-last-modified-time")))
     assert(DeleteCondition(Some("abc"), size = Some(4)).check(existing) ==
       Left(S3Error.PreconditionFailed("x-amz-if-match-size")))
+
+  test("DeleteCondition: an empty one is refused, as no condition is None"):
+    assertThrows[IllegalArgumentException](DeleteCondition())

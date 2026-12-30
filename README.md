@@ -18,8 +18,8 @@ owner has access to it; the storage backend may hold grants of read, write or bo
   HeadBucket and reading a copy's source. Write allows PutObject, the multipart writes and ListParts, PutObjectTagging,
   DeleteObjectTagging, the deletes and writing a copy's target. It does not include read. Either allows
   ListMultipartUploads, GetBucketLocation and GetBucketVersioning
-- DeleteBucket, PutBucketVersioning, any DELETE that names a [version](#versioning), the ACL calls, the [CORS](#cors)
-  and [lifecycle](#lifecycle-rules) calls and those on a bucket's [policy, public access block and Object
+- DeleteBucket, PutBucketVersioning, deleting an object's [version](#versioning) by its id, the ACL calls, the
+  [CORS](#cors) and [lifecycle](#lifecycle-rules) calls and those on a bucket's [policy, public access block and Object
   Ownership](#public-reads) are the owner's alone. Every account may create buckets, and lists its own
 - Refused is `403 AccessDenied` (per key in DeleteObjects); a missing bucket is `NoSuchBucket` for every account.
   `x-amz-expected-bucket-owner` and `x-amz-source-expected-bucket-owner` are honoured
@@ -177,13 +177,14 @@ aws s3api list-object-versions --endpoint-url http://127.0.0.1:9000 --bucket pho
   replaces the one the key had; other versions stay
 - `versionId` is taken by GET, HEAD, DELETE, the tagging and ACL calls, GetObjectAttributes, DeleteObjects and
   `x-amz-copy-source`. Copying an old version onto its own key restores it
-- `x-amz-version-id` goes on what reads or writes a version in a bucket whose versioning was set (a write while
-  `Suspended` sends none). UploadPartCopy's `x-amz-copy-source-version-id` is not sent once the answer has begun with
-  the [keep-alive](#uploadpartcopy) `200`
-- Rights: reading versions and listing them need read, changing a version's tags write. A DELETE with a `versionId`,
-  which removes that version for good, is the owner's alone, as are the ACL of a version and the setting. A grant of
-  write thus overwrites and deletes but destroys no history. That includes `versionId=null` in a bucket whose versioning
-  was never set, which needs no more than write without the `versionId`
+- `x-amz-version-id` goes on what reads or writes a version in a bucket whose versioning was set, but not on a
+  PutObject, CopyObject or CompleteMultipartUpload while it is `Suspended`. UploadPartCopy's
+  `x-amz-copy-source-version-id` is not sent once the answer has begun with the [keep-alive](#uploadpartcopy) `200`
+- Rights: reading versions and listing them need read, changing a version's tags write. Deleting a version by its
+  `versionId`, which removes it for good, is the owner's alone, as are the ACL of a version and the setting. A grant of
+  write thus overwrites and deletes, but destroys no version that has an id; the `null` version it can replace, while
+  versioning is `Suspended` or was never set. Naming it, `versionId=null`, is the owner's too, also in a bucket whose
+  versioning was never set, where the same delete without the `versionId` needs only write
 - A policy or a bucket ACL that lets everyone read or list does not cover old versions. A version's own ACL gives
   reading it, as an object's does
 - DeleteBucket needs every version and delete marker gone

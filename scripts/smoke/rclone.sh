@@ -46,7 +46,9 @@ rclone check --download "$work/src" smoke:smoke-rclone-copy
 
 rclone purge smoke:smoke-rclone-copy
 rclone purge smoke:smoke-rclone
-if rclone lsd smoke: | grep -q smoke-rclone; then echo "bucket smoke-rclone still listed after purge" >&2; exit 1; fi
+# A listing that fails ends the script, as it is not read in a condition
+buckets=$(rclone lsd smoke:)
+if [[ $buckets == *smoke-rclone* ]]; then echo "bucket smoke-rclone still listed after purge" >&2; exit 1; fi
 
 # Versioning, which rclone cannot turn on
 fail() { echo "$1" >&2; exit 1; }
@@ -64,7 +66,8 @@ printf 'the second one' > "$work/doc.txt"
 touch -d 2002-03-04T05:06:07 "$work/doc.txt"
 rclone copyto "$work/doc.txt" smoke:smoke-rclone-versions/doc.txt
 rclone deletefile smoke:smoke-rclone-versions/doc.txt
-[[ -z "$(rclone lsf smoke:smoke-rclone-versions)" ]] || fail "the deleted file is still listed"
+left=$(rclone lsf smoke:smoke-rclone-versions)
+[[ -z "$left" ]] || fail "the deleted file is still listed: $left"
 rclone lsf --s3-versions --format sp smoke:smoke-rclone-versions > "$work/versions"
 [[ $(grep -c ';doc-v.*\.txt$' "$work/versions") == 2 ]] || fail "not two old versions: $(cat "$work/versions")"
 old=$(sed -n 's/^9;//p' "$work/versions")
@@ -79,6 +82,7 @@ rclone backend cleanup-hidden smoke:smoke-rclone-versions
 left=$(rclone lsf --s3-versions smoke:smoke-rclone-versions)
 [[ -z "$left" ]] || fail "left after cleanup-hidden: $left"
 rclone rmdir smoke:smoke-rclone-versions
-if rclone lsd smoke: | grep -q smoke-rclone; then fail "bucket smoke-rclone-versions still listed after rmdir"; fi
+buckets=$(rclone lsd smoke:)
+[[ $buckets != *smoke-rclone* ]] || fail "bucket smoke-rclone-versions still listed after rmdir"
 
 echo "PASS rclone"

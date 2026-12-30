@@ -92,7 +92,8 @@ mount_bucket
 [ ! -e "$mnt/whole" ] || { echo "whole still under its old name" >&2; exit 1; }
 cmp "$mnt/moved-whole" "$work/src/large"
 rm -r "$mnt/moved-whole" "$mnt/sub" "$mnt/moved1" "$mnt/file2" "$mnt/file3"
-[ -z "$(ls -A "$mnt")" ] || { echo "mount not empty after rm: $(ls -A "$mnt")" >&2; exit 1; }
+left=$(ls -A "$mnt")
+[ -z "$left" ] || { echo "mount not empty after rm: $left" >&2; exit 1; }
 unmount_bucket
 left=$(s3 s3api list-objects-v2 --bucket smoke-s3fs --no-paginate --query KeyCount --output text)
 [ "$left" = 0 ] || { echo "KeyCount $left after rm, expected 0" >&2; exit 1; }

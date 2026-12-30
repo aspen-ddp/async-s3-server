@@ -17,8 +17,8 @@ Open
 - The version actions (`s3:GetObjectVersion`, `s3:GetObjectVersionTagging`, `s3:ListBucketVersions`, ...) are not taken
   in bucket policies (`NotImplemented`), so a policy cannot make old versions public
 - Not confirmed against AWS: the error for a PutBucketVersioning without a `Status`
-  (`IllegalVersioningConfigurationException`, as rgw), and the errors for a delete marker as a copy's source (`405` or
-  `NoSuchKey` without a `versionId`, `InvalidRequest` by its id)
+  (`IllegalVersioningConfigurationException`, as rgw), and the errors for a delete marker as a copy's source
+  (`InvalidRequest` by its id, `NoSuchKey` without one)
 - `x-amz-abort-date` and `x-amz-abort-rule-id`, which S3 answers on CreateMultipartUpload and ListParts when a lifecycle
   rule would abort the upload, are not sent
 
@@ -61,13 +61,15 @@ Decided, kept as they are
 - A request with an `Origin` that no CORS rule matches is served without CORS headers, as AWS does; rgw refuses it with
   403 (test_cors_origin_response, test_cors_presigned_url_non_preflight)
 - A lifecycle `Filter` with several elements outside `And` is refused (`MalformedXML`), as AWS documents it as wrong:
-  applying one of them would delete more than was meant. So test_lifecycle_expiration_tags1 and tags2 fail, and
-  test_lifecycle_expiration_noncur_tags1, versioned_tags2, size_gt and size_lt
+  applying one of them would delete more than was meant. So these fail: test_lifecycle_expiration_tags1,
+  test_lifecycle_expiration_tags2, test_lifecycle_expiration_noncur_tags1, test_lifecycle_expiration_versioned_tags2,
+  test_lifecycle_expiration_size_gt and test_lifecycle_expiration_size_lt
 - test_delete_object_current_if_match wants `If-Match: *` to succeed over a current delete marker; it is `412`, as
   AWS's guide on conditional deletes says: there is no object
 - test_delete_marker_nonversioned and test_delete_marker_expiration want `x-amz-delete-marker: false` on a missing key,
   as rgw answers; the header is sent only for a delete marker, as on AWS
-- test_lifecycle_noncurrent_expiration_skips_locked_version needs Object Lock
+- test_lifecycle_noncurrent_expiration_skips_locked_version and
+  test_object_lock_delete_marker_preserves_locked_version need Object Lock
 
 Phase 2 roadmap (outside this project; refused today with NotImplemented)
 - Keep-alive for CompleteMultipartUpload, which S3 also answers with a 200 and spaces when it is slow:

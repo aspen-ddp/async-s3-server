@@ -139,13 +139,15 @@ enum WritePrecondition:
         case Some(info) if etag == "*" || etag == info.etag => Right(())
         case Some(_) => Left(S3Error.PreconditionFailed("If-Match"))
 
-/** The conditions of a delete on the object it removes; all those set must hold. `etag` has no quotes, and `"*"`
-  * is any object. `lastModified` compares with the object's at whole seconds, as `Last-Modified` shows it.
+/** The conditions of a delete on the object it removes: at least one is set, as a delete without any has no
+  * `DeleteCondition`, and all those set must hold. `etag` has no quotes, and `"*"` is any object. `lastModified`
+  * compares with the object's at whole seconds, as `Last-Modified` shows it.
   */
 final case class DeleteCondition(
   etag: Option[String] = None,
   lastModified: Option[Instant] = None,
   size: Option[Long] = None):
+  require(etag.isDefined || lastModified.isDefined || size.isDefined, "a delete condition without any condition")
 
   /** Whether `existing` may be deleted; else `PreconditionFailed` naming the first condition that does not hold, in
     * the order ETag, time, size. A delete of a missing object is not checked: it succeeds, but over a current delete
@@ -217,10 +219,11 @@ final case class PutObjectRequest(
   * the `x-amz-copy-source-if-*` conditions and what else depends on the source): it must be called, sees the info of
   * exactly what is then copied, from one snapshot, and its `Left` fails the call. A backend that retries calls it
   * again, on the source as it then is; and after any later call of `authorizeSource` it must call it again, or the
-  * answer is refused. `precondition` is on the object replaced, as for `PutObjectRequest`, and is judged last: a
-  * missing source, then `selectSource`, fail the call before it. A missing source is `NoSuchBucket`, or what
-  * `GetObjectRequest` says of a key or version that is missing or a delete marker; a missing target bucket is
-  * `NoSuchBucket`; a call that fails for any of these changes nothing.
+  * answer is refused. The core answers by the info it saw last. So if an earlier attempt turns out to have made the
+  * copy, the backend calls it once more with the info of that attempt's source. `precondition` is on the object
+  * replaced, as for `PutObjectRequest`, and is judged last: a missing source, then `selectSource`, fail the call before
+  * it. A missing source is `NoSuchBucket`, or what `GetObjectRequest` says of a key or version that is missing or a
+  * delete marker; a missing target bucket is `NoSuchBucket`; a call that fails for any of these changes nothing.
   *
   * `authorize` is called on the target's bucket and `authorizeSource` on the source's, both before the source's object
   * is read; within one bucket, both on that one.
