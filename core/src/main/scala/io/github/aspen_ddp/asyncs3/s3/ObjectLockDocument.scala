@@ -3,7 +3,7 @@ package io.github.aspen_ddp.asyncs3.s3
 import io.github.aspen_ddp.asyncs3.storage.{DefaultRetention, LegalHold, ObjectLockConfiguration, ObjectRetention,
   RetentionMode, RetentionPeriod}
 import io.github.aspen_ddp.asyncs3.xml.{XmlElement, XmlReader, XmlWriter}
-import java.time.{Instant, OffsetDateTime, ZoneOffset}
+import java.time.{Instant, OffsetDateTime}
 import java.time.format.{DateTimeFormatter, DateTimeParseException}
 import java.time.temporal.ChronoUnit
 
@@ -127,14 +127,15 @@ private[s3] object LegalHoldDocument:
   */
 private[s3] object LockDates:
 
+  private val First = Instant.parse("0001-01-01T00:00:00Z")
+  private val End = Instant.parse("+10000-01-01T00:00:00Z")
+
   def parse(text: String): Option[Instant] =
     val parsed =
       try Some(OffsetDateTime.parse(text, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant)
       catch case _: DateTimeParseException => None
-    parsed.filter: at =>
-      val year = at.atOffset(ZoneOffset.UTC).getYear
-      year >= 1 && year <= 9999
-    .map(_.truncatedTo(ChronoUnit.MILLIS))
+    // by instants, as an offset can carry a date past the years that have a calendar
+    parsed.filter(at => !at.isBefore(First) && at.isBefore(End)).map(_.truncatedTo(ChronoUnit.MILLIS))
 
   def render(at: Instant): String = BucketOperations.IsoDate.format(at)
 
