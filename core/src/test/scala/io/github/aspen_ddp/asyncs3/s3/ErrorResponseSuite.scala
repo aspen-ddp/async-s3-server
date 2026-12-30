@@ -123,7 +123,9 @@ class ErrorResponseSuite extends AnyFunSuite:
       S3Error.AuthorizationHeaderMalformed("m"), S3Error.MalformedTrailerError(),
       S3Error.AuthorizationQueryParametersError("m"),
       S3Error.IllegalLocationConstraintException("eu-west-3"), S3Error.MetadataTooLarge(2049, 2048),
-      S3Error.AccessForbidden("m", "GET", "BUCKET"), S3Error.BadRequest("m"), S3Error.NoSuchVersion("k", "v"))
+      S3Error.AccessForbidden("m", "GET", "BUCKET"), S3Error.BadRequest("m"), S3Error.NoSuchVersion("k", "v"),
+      S3Error.InvalidRetentionPeriod(), S3Error.InvalidBucketState(), S3Error.ObjectLockConfigurationNotFoundError("b"),
+      S3Error.NoSuchObjectLockConfiguration())
     for e <- all do
       assert(e.status >= 400 && e.status <= 599, e.code)
       assert(e.getMessage.nonEmpty, e.code)
@@ -210,6 +212,18 @@ class ErrorResponseSuite extends AnyFunSuite:
       val plain = answer(S3Error.NoSuchKey("k"))
       for name <- Seq("x-amz-delete-marker", "x-amz-version-id", "Last-Modified") do
         assert(plain.headers.get(name).isEmpty, name)
+
+  test("the errors of Object Lock carry S3's codes"):
+    val period = S3Error.InvalidRetentionPeriod()
+    assert(period.code == "InvalidRetentionPeriod" && period.status == 400)
+    val state = S3Error.InvalidBucketState()
+    assert(state.code == "InvalidBucketState" && state.status == 409)
+    val missing = S3Error.ObjectLockConfigurationNotFoundError("b")
+    assert(missing.code == "ObjectLockConfigurationNotFoundError" && missing.status == 404)
+    assert(missing.extraFields == Seq("BucketName" -> "b"))
+    val none = S3Error.NoSuchObjectLockConfiguration()
+    assert(none.code == "NoSuchObjectLockConfiguration" && none.status == 404)
+    for e <- Seq(period, state, missing, none) do assert(e.getMessage.nonEmpty, e.code)
 
   test("the errors of versioning carry S3's codes"):
     val missing = S3Error.NoSuchVersion("k", "v")

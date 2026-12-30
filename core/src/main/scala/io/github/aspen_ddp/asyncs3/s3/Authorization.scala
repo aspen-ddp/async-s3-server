@@ -52,6 +52,16 @@ enum S3Action(val name: String):
   case DeleteObjectVersion extends S3Action("s3:DeleteObjectVersion")
   case GetObjectVersionAcl extends S3Action("s3:GetObjectVersionAcl")
   case PutObjectVersionAcl extends S3Action("s3:PutObjectVersionAcl")
+  // The same for a version named as for the current one, as are the other actions of Object Lock
+  case PutObjectRetention extends S3Action("s3:PutObjectRetention")
+  case PutObjectLegalHold extends S3Action("s3:PutObjectLegalHold")
+  // Lifting a hold, which S3's policies do not name apart from setting one
+  case LiftObjectLegalHold extends S3Action("s3:PutObjectLegalHold")
+  case BypassGovernanceRetention extends S3Action("s3:BypassGovernanceRetention")
+  case GetObjectRetention extends S3Action("s3:GetObjectRetention")
+  case GetObjectLegalHold extends S3Action("s3:GetObjectLegalHold")
+  case GetBucketObjectLockConfiguration extends S3Action("s3:GetBucketObjectLockConfiguration")
+  case PutBucketObjectLockConfiguration extends S3Action("s3:PutBucketObjectLockConfiguration")
   // Nothing asks for these two yet: both are every account's, and neither has a bucket whose access could decide. Once
   // policies can refuse them, CreateBucket and ListBuckets must ask
   case CreateBucket extends S3Action("s3:CreateBucket")
@@ -65,7 +75,7 @@ enum ReadAccess:
   * everyone, account or not, what the bucket's policy and ACL give. An object's ACL gives reading it, which only
   * `reading` and `objectAclAllows` tell of. The bucket's policy and ACL give no access to a version by its id, nor to
   * the listing of versions. A `Write` grant can destroy no version that has an id: only the null version, by replacing
-  * it.
+  * it. It can lock any version, but not lift a hold nor bypass governance.
   */
 object Authorization:
   import Permission.{Read, Write}
@@ -92,11 +102,13 @@ object Authorization:
     action match
       case S3Action.GetObject | S3Action.GetObjectTagging | S3Action.GetObjectAttributes | S3Action.ListBucket |
           S3Action.GetObjectVersion | S3Action.GetObjectVersionTagging | S3Action.GetObjectVersionAttributes |
-          S3Action.ListBucketVersions => Granted(Read)
+          S3Action.ListBucketVersions | S3Action.GetObjectRetention | S3Action.GetObjectLegalHold => Granted(Read)
       case S3Action.PutObject | S3Action.PutObjectTagging | S3Action.DeleteObjectTagging | S3Action.DeleteObject |
           S3Action.AbortMultipartUpload | S3Action.ListMultipartUploadParts | S3Action.PutObjectVersionTagging |
-          S3Action.DeleteObjectVersionTagging => Granted(Write)
-      case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning =>
+          S3Action.DeleteObjectVersionTagging | S3Action.PutObjectRetention | S3Action.PutObjectLegalHold =>
+        Granted(Write)
+      case S3Action.ListBucketMultipartUploads | S3Action.GetBucketLocation | S3Action.GetBucketVersioning |
+          S3Action.GetBucketObjectLockConfiguration =>
         Granted(Read, Write)
       case S3Action.DeleteBucket | S3Action.GetBucketAcl | S3Action.PutBucketAcl | S3Action.GetObjectAcl |
           S3Action.PutObjectAcl | S3Action.GetBucketCORS | S3Action.PutBucketCORS |
@@ -105,7 +117,8 @@ object Authorization:
           S3Action.GetBucketPolicyStatus | S3Action.GetBucketPublicAccessBlock |
           S3Action.PutBucketPublicAccessBlock | S3Action.GetBucketOwnershipControls |
           S3Action.PutBucketOwnershipControls | S3Action.PutBucketVersioning | S3Action.DeleteObjectVersion |
-          S3Action.GetObjectVersionAcl | S3Action.PutObjectVersionAcl => OwnerOnly
+          S3Action.GetObjectVersionAcl | S3Action.PutObjectVersionAcl | S3Action.LiftObjectLegalHold |
+          S3Action.BypassGovernanceRetention | S3Action.PutBucketObjectLockConfiguration => OwnerOnly
       case S3Action.CreateBucket | S3Action.ListAllMyBuckets => EveryAccount
 
   /** Whether `requester` may perform `action` on the bucket whose access is `access`, or on its object `key`. `prefix`

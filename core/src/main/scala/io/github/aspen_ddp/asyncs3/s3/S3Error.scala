@@ -207,6 +207,23 @@ object S3Error:
   final case class IllegalVersioningConfiguration(message: String)
       extends S3Error("IllegalVersioningConfigurationException", 400, message)
 
+  final case class InvalidRetentionPeriod(message: String = "The retention period is invalid.")
+      extends S3Error("InvalidRetentionPeriod", 400, message)
+
+  final case class InvalidBucketState(message: String = "The request is not valid for the current state of the bucket.")
+      extends S3Error("InvalidBucketState", 409, message)
+
+  final case class ObjectLockConfigurationNotFoundError(
+    bucket: String,
+    message: String = "Object Lock configuration does not exist for this bucket")
+      extends S3Error("ObjectLockConfigurationNotFoundError", 404, message):
+    override def extraFields = Seq("BucketName" -> bucket)
+
+  /** A version that never had the retention or legal hold asked for. */
+  final case class NoSuchObjectLockConfiguration(
+    message: String = "The specified object does not have a ObjectLock configuration")
+      extends S3Error("NoSuchObjectLockConfiguration", 404, message)
+
   final case class NoSuchLifecycleConfiguration(
     bucket: String,
     message: String = "The lifecycle configuration does not exist")

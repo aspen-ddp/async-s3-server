@@ -62,6 +62,14 @@ class AuthorizationSuite extends AnyFunSuite:
     (DeleteObjectVersion, "s3:DeleteObjectVersion", false, false, false),
     (GetObjectVersionAcl, "s3:GetObjectVersionAcl", false, false, false),
     (PutObjectVersionAcl, "s3:PutObjectVersionAcl", false, false, false),
+    (PutObjectRetention, "s3:PutObjectRetention", false, true, true),
+    (PutObjectLegalHold, "s3:PutObjectLegalHold", false, true, true),
+    (LiftObjectLegalHold, "s3:PutObjectLegalHold", false, false, false),
+    (BypassGovernanceRetention, "s3:BypassGovernanceRetention", false, false, false),
+    (GetObjectRetention, "s3:GetObjectRetention", true, false, true),
+    (GetObjectLegalHold, "s3:GetObjectLegalHold", true, false, true),
+    (GetBucketObjectLockConfiguration, "s3:GetBucketObjectLockConfiguration", true, true, true),
+    (PutBucketObjectLockConfiguration, "s3:PutBucketObjectLockConfiguration", false, false, false),
     (CreateBucket, "s3:CreateBucket", true, true, true),
     (ListAllMyBuckets, "s3:ListAllMyBuckets", true, true, true))
 
@@ -88,6 +96,17 @@ class AuthorizationSuite extends AnyFunSuite:
       assert(Authorization.allows(Reader, action, Access) == read, action)
       assert(Authorization.allows(Writer, action, Access) == write, action)
       assert(Authorization.allows(Both, action, Access) == both, action)
+
+  private val Locking = Seq(PutObjectRetention, PutObjectLegalHold, LiftObjectLegalHold, BypassGovernanceRetention,
+    GetObjectRetention, GetObjectLegalHold, GetBucketObjectLockConfiguration, PutBucketObjectLockConfiguration)
+
+  test("neither a policy nor a public ACL gives any action of Object Lock"):
+    val access = Access.copy(publicRules = AllRules, acl = CannedAcl.PublicRead,
+      ownership = Some(ObjectOwnership.ObjectWriter), objectLock = true)
+    for action <- Locking do
+      for requester <- Seq[Requester](Anonymous, Stranger) do
+        assert(!Authorization.allows(requester, action, access, key = Some("k"), prefix = Some("")),
+          (requester, action))
 
   private def authorize(account: AccountId, expectedOwners: Seq[String] = Nil): Either[S3Error, Unit] =
     Authorization.authorize(account, GetObject, "bucket", Some("key"), expectedOwners)(Access)
