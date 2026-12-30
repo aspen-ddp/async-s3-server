@@ -5,12 +5,21 @@ import io.github.aspen_ddp.asyncs3.http.Headers
 import io.github.aspen_ddp.asyncs3.storage.{BypassGovernance, LegalHold, ObjectLock, ObjectRetention, RetentionMode}
 import java.time.Instant
 
-/** The headers of Object Lock: the lock a write asks for and a read shows, and the bypass of governance. */
+/** The headers of Object Lock: whether a new bucket has it, the lock a write asks for and a read shows, and the bypass
+  * of governance.
+  */
 object ObjectLockHeaders:
+  private val BucketEnabled = "x-amz-bucket-object-lock-enabled"
   private val Mode = "x-amz-object-lock-mode"
   private val RetainUntil = "x-amz-object-lock-retain-until-date"
   private val Hold = "x-amz-object-lock-legal-hold"
   private val Bypass = "x-amz-bypass-governance-retention"
+
+  /** Whether a new bucket is to have Object Lock: not without the header. A value that is neither `true` nor `false`,
+    * in any case, is `InvalidArgument`: whoever sends it may take the bucket for one that locks.
+    */
+  def onNewBucket(headers: Headers): Either[S3Error, Boolean] =
+    single(headers, BucketEnabled, _.toBooleanOption).map(_.getOrElse(false))
 
   /** The lock that a write asks for, `ObjectLock.None` without any of the headers. A mode without a date or a date
     * without a mode, a value that is none, two different ones, or a date that is not after `now` is `InvalidArgument`.

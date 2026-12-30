@@ -115,6 +115,18 @@ class ObjectLockOperationsSuite extends ObjectAclTesting:
     assertEmpty(world.request("PUT", "/three", headers = Seq("x-amz-bucket-object-lock-enabled" -> "true")), 200)
     assert(world.configured("three").isEmpty)
 
+  test("CreateBucket with an Object Lock header that says neither true nor false is refused, and makes no bucket"):
+    val world = LockWorld()
+    val header = "x-amz-bucket-object-lock-enabled"
+    val wrong = Seq("yes", "1", "Enabled", "", "true false").map(value => Seq(header -> value)) :+
+      Seq(header -> "true", header -> "false")
+    for headers <- wrong do
+      assert(refusal(world.request("PUT", "/new", headers = headers)) == BadArgument, headers)
+      assert(world.request("HEAD", "/new")._1.status == 404, headers)
+    for (name, value) <- Seq("upper" -> "FALSE", "spaced" -> " false ") do
+      assertEmpty(world.request("PUT", s"/$name", headers = Seq(header -> value)), 200)
+      assert(world.configured(name).isEmpty)
+
   test("a configuration is put, shown, replaced and loses its default, and stays on"):
     val world = LockWorld()
     def got(): Element = document(world.request("GET", "/bucket", "object-lock"), "ObjectLockConfiguration")

@@ -735,11 +735,12 @@ trait StorageBackend:
     Future.failed(S3Error.NotImplemented("Listing an object's parts is not implemented"))
   def deleteObject(request: DeleteObjectRequest): Future[DeleteResult]
   /** One result per identifier, in order, each paired with the identifier sent; a repeated key gets one result per
-    * mention. An identifier that `authorize` refuses, or else whose condition fails, has that error as its result and
-    * leaves the others unaffected. A missing bucket fails the whole call with `NoSuchBucket`. Each identifier is a
-    * `DeleteObjectRequest`'s key, `versionId` and `condition`, its result what that would answer, an id that is not one
-    * included. A backend that keeps no versions refuses any identifier with a `versionId` by failing the whole call
-    * with `NotImplemented`, before deleting anything.
+    * mention. An identifier that `authorize` refuses, or else whose condition fails, or else which names a version that
+    * its lock protects (`AccessDenied`), has that error as its result and leaves the others unaffected. A missing
+    * bucket fails the whole call with `NoSuchBucket`. Each identifier is a `DeleteObjectRequest`'s key, `versionId` and
+    * `condition`, its result what that would answer, an id that is not one included. A backend that keeps no
+    * versions refuses any identifier with a `versionId` by failing the whole call with `NotImplemented`, before
+    * deleting anything.
     */
   def deleteObjects(request: DeleteObjectsRequest): Future[Vector[(ObjectIdentifier, Either[S3Error, DeleteResult])]]
   def listObjects(request: ListObjectsRequest): Future[ListObjectsResult]

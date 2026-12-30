@@ -25,21 +25,21 @@ final class BucketOperations(config: S3Config, backend: StorageBackend)(using Ex
   def createBucket(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val name = bucketName(request)
     val headers = request.http.headers
-    val objectLock = headers.get(ObjectLockHeader).exists(_.trim.equalsIgnoreCase("true"))
-    def validated: Either[S3Error, ObjectOwnership] =
+    def validated: Either[S3Error, (ObjectOwnership, Boolean)] =
       for
         _ <- BucketName.validate(name)
         ownership <- ownershipOf(headers)
+        objectLock <- ObjectLockHeaders.onNewBucket(headers)
         asked <- AclHeaders.parse(headers, onObject = false)
         _ <- asked.fold(Right(()))(takesAtCreation(context.account, ownership, _))
         // A body declared too long is refused before any of it is read.
         _ <- Either.cond(!context.contentLength.exists(_ > MaxConfigurationBytes), (), S3Error.MalformedXML())
-      yield ownership
+      yield (ownership, objectLock)
     validated match
       case Left(error) =>
         request.http.body.cancel()
         Future.failed(error)
-      case Right(ownership) =>
+      case Right((ownership, objectLock)) =>
         ByteStream.readAll(request.http.body, MaxConfigurationBytes)
           .recoverWith { case _: BodyTooLarge => Future.failed(S3Error.MalformedXML()) }
           .flatMap(body => checkConfiguration(body).fold(Future.failed, Future.successful))
@@ -152,7 +152,6 @@ object BucketOperations:
   val MaxBuckets = 10000
 
   private val OwnershipHeader = "x-amz-object-ownership"
-  private val ObjectLockHeader = "x-amz-bucket-object-lock-enabled"
 
   /** The most CreateBucket body read (rgw's `rgw_max_put_param_size`). */
   val MaxConfigurationBytes: Long = 1L << 20

@@ -5,12 +5,12 @@ import io.github.aspen_ddp.asyncs3.http.ByteStream
 import io.github.aspen_ddp.asyncs3.s3.S3Error
 import io.github.aspen_ddp.asyncs3.storage.*
 import io.github.aspen_ddp.asyncs3.storage.Authorize.Always
-import java.time.{Duration, Instant, ZoneOffset}
+import java.time.{Duration as JavaDuration, Instant, ZoneOffset}
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.{CompletableFuture, TimeUnit}
 import org.scalatest.Assertion
 import scala.concurrent.{Future, Promise}
-import scala.util.Success
+import scala.util.{Failure, Success}
 
 /** Object Lock: a bucket's configuration, the retention and legal hold of each version, and that no delete and no
   * lifecycle run destroys a version against them. A backend that keeps no locks has `keepsLocks` false, which cancels
@@ -47,7 +47,7 @@ trait ObjectLockConformance extends CopyConformance:
   /** Completes once `time` is past by a tenth of a second. It blocks no thread. */
   private def past(time: Instant): Future[Unit] =
     val passed = Promise[Unit]()
-    val wait = math.max(Duration.between(Instant.now(), time).toMillis, 0) + 100
+    val wait = math.max(JavaDuration.between(Instant.now(), time).toMillis, 0) + 100
     CompletableFuture.delayedExecutor(wait, TimeUnit.MILLISECONDS).execute(() => passed.success(()))
     passed.future
 
@@ -207,7 +207,10 @@ trait ObjectLockConformance extends CopyConformance:
         config <- configured(b)
         state <- versioning(b)
       yield
-        assert(outcomes.count(_.isSuccess) == 1, outcomes)
+        val refusals = outcomes.count:
+          case Failure(_: S3Error.InvalidBucketState) => true
+          case _ => false
+        assert(outcomes.count(_.isSuccess) == 1 && refusals == 1, outcomes)
         assert(config.isDefined == state.contains(BucketVersioning.Enabled))
     .map(_ => succeed)
 
@@ -423,8 +426,7 @@ trait ObjectLockConformance extends CopyConformance:
     yield assert(denied(single.head) && many.head.isRight && left.isEmpty)
 
   locking("once its date has passed a retention protects no more, is still kept, and any other may follow"):
-    // Long enough for what must be refused before
-    val until = Instant.now().truncatedTo(ChronoUnit.MILLIS).plusSeconds(2)
+    val until = Instant.now().truncatedTo(ChronoUnit.MILLIS).plusMillis(retentionMargin.toMillis)
     for
       b <- lockBucket()
       ids <- oneAfterAnother(RetentionMode.values.toSeq)(mode => putId(b, "k", retained(mode, until)))
@@ -502,7 +504,11 @@ trait ObjectLockConformance extends CopyConformance:
           d <- deleted
           left <- versionsOf(b, s"k$n")
         yield
-          assert(l.isSuccess != d.isSuccess, (l, d))
+          val asOneAfterTheOther = (l, d) match
+            case (Success(_), Failure(_: S3Error.AccessDenied)) => true
+            case (Failure(_: (S3Error.NoSuchKey | S3Error.NoSuchVersion)), Success(_)) => true
+            case _ => false
+          assert(asOneAfterTheOther, (l, d))
           assert(left.contains(id) == l.isSuccess)
     yield succeed
 

@@ -56,6 +56,11 @@ trait ConformanceSupport extends AsyncFunSuiteLike:
   /** How long a test's body may take, and then how long its `settle()` may take: each is bounded separately. */
   protected def conformanceTimeout: FiniteDuration = 30.seconds
 
+  /** How far ahead the date is of a retention whose end a test waits for. What is to be refused until then must be
+    * asked for within it
+    */
+  protected def retentionMargin: FiniteDuration = 2.seconds
+
   /** Registers a conformance test: `body`, then `settle()`, each under [[Conformance.timed]]. The body's failure wins
     * over `settle()`'s; an exception thrown while building `body` counts as the body's failure.
     */
