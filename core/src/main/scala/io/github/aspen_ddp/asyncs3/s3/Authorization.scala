@@ -52,7 +52,8 @@ enum S3Action(val name: String):
   case DeleteObjectVersion extends S3Action("s3:DeleteObjectVersion")
   case GetObjectVersionAcl extends S3Action("s3:GetObjectVersionAcl")
   case PutObjectVersionAcl extends S3Action("s3:PutObjectVersionAcl")
-  // The same for a version named as for the current one, as are the other actions of Object Lock
+  // The actions on a version's retention and hold have no variant for a request that names a version, unlike those
+  // above: the same right is asked for either way
   case PutObjectRetention extends S3Action("s3:PutObjectRetention")
   case PutObjectLegalHold extends S3Action("s3:PutObjectLegalHold")
   // Lifting a hold, which S3's policies do not name apart from setting one
