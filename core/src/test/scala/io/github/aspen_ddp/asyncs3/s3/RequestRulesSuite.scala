@@ -56,8 +56,8 @@ class RequestRulesSuite extends AnyFunSuite with HandlerTesting:
       check(header("\u0100"))
       assert(RequestRules.metadata(header("\u00ff")).isRight)
     // What the server refuses to send, or would not send as it is
-    val unsendable = Seq("a\u0001b", "a\u000bb", "a\u000cb", "a\u001fb", "a\u007fb", "\u000bb", " b", "\tb", "b ", "b\t",
-      " ", "a\uD800b", "a\uDC00")
+    val unsendable = Seq("a\u0001b", "a\u000bb", "a\u000cb", "a\u001fb", "a\u007fb", "\u000bb", " b", "\tb", "b ",
+      "b\t", " ", "a\uD800b", "a\uDC00")
     for value <- unsendable do
       check(user("x" -> value))
       for header <- content do check(header(value))
