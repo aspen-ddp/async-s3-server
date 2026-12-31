@@ -26,12 +26,15 @@ object RequestRules:
       Either.cond(bytes <= Router.MaxKeyBytes, (), S3Error.KeyTooLongError(bytes, Router.MaxKeyBytes))
 
   /** The metadata as a PUT would store it: names lowercased, as `ObjectHeaders.metadata`. What no header can carry is
-    * `InvalidArgument`: a user name that is no header name, a CR, LF or NUL in any value, and a character above U+00FF
-    * in a content header's.
+    * `InvalidArgument`: a user name that is no header name; in any value a control character other than a tab, a space
+    * or tab at either end, or an unpaired surrogate; and a character above U+00FF in a content header's. A server
+    * would fail to send such an object's headers, or send other values.
     */
   def metadata(asked: ObjectMetadata): Either[S3Error, ObjectMetadata] =
     def refused(what: String) = Left(S3Error.InvalidArgument(s"No header can carry $what"))
-    def breaks(value: String) = value.exists(c => c == '\r' || c == '\n' || c == '\u0000')
+    def blank(c: Char) = c == ' ' || c == '\t'
+    def breaks(value: String) = value.exists(c => (c < ' ' && c != '\t') || c == '\u007f') ||
+      value.headOption.exists(blank) || value.lastOption.exists(blank) || !UTF_8.newEncoder().canEncode(value)
     val content = Seq(
       "Content-Type" -> asked.contentType,
       "Content-Encoding" -> asked.contentEncoding,
@@ -71,7 +74,10 @@ object RequestRules:
     else if codings.length == all.length then Some(v)
     else Some(codings.mkString(", "))
 
-  /** The retention date a write asks for must be after `now`, and before the year 10000, else `InvalidArgument`. */
+  /** The retention date a write asks for must be after `now`, and before the year 10000, else `InvalidArgument`.
+    * `until` must be in whole milliseconds, as `ObjectRetention` keeps it: a caller with a finer `Instant` truncates it
+    * first.
+    */
   def checkLock(lock: ObjectLock, now: Instant): Either[S3Error, Unit] =
     lock.retention.map(_.until) match
       case Some(until) if !until.isBefore(LockDates.End) =>

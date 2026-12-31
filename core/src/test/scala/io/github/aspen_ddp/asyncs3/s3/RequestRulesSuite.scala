@@ -55,6 +55,17 @@ class RequestRulesSuite extends AnyFunSuite with HandlerTesting:
     for header <- content do
       check(header("\u0100"))
       assert(RequestRules.metadata(header("\u00ff")).isRight)
+    // What the server refuses to send, or would not send as it is
+    val unsendable = Seq("a\u0001b", "a\u000bb", "a\u000cb", "a\u001fb", "a\u007fb", "\u000bb", " b", "\tb", "b ", "b\t",
+      " ", "a\uD800b", "a\uDC00")
+    for value <- unsendable do
+      check(user("x" -> value))
+      for header <- content do check(header(value))
+    // Encoded as a word, a value with a surrogate pair is sent
+    assert(RequestRules.metadata(user("x" -> "a\uD83D\uDE00")).isRight)
+    for value <- Seq("a\tb", "a b", "") do
+      assert(RequestRules.metadata(user("x" -> value)) == Right(user("x" -> value)))
+      for header <- content do assert(RequestRules.metadata(header(value)).isRight, value)
 
   test("HTTP takes the metadata it took, whatever values may be asked"):
     val headers = Headers("x-amz-meta-" -> "a", "x-amz-meta-a:b" -> "b\u0000", "Content-Type" -> "a\nb")
