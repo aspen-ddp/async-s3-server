@@ -5,7 +5,6 @@ import io.github.aspen_ddp.asyncs3.http.{Headers, HttpResponse}
 import io.github.aspen_ddp.asyncs3.storage.{ByteRange, ChecksumType, CopyObjectRequest, CopySource,
   Multipart, ObjectInfo, ObjectMetadata, ObjectTags, PartInfo, StorageBackend, UploadPartCopyRequest}
 import io.github.aspen_ddp.asyncs3.xml.XmlWriter
-import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Clock
 import java.util.Locale
 import scala.concurrent.{ExecutionContext, Future}
@@ -32,41 +31,22 @@ final class CopyOperation(backend: StorageBackend, clock: Clock)(using Execution
         precondition <- ObjectHeaders.writePrecondition(headers)
         metadata <- replacementMetadata(headers)
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
-        // A version named is how an old one is restored
-        _ <- Either.cond(
-          metadata.isDefined || source.versionId.isDefined || source.bucket != bucket || source.key != key, (),
-          S3Error.InvalidRequest("This copy request is illegal because it is trying to copy an object to itself " +
-            "without changing the object's metadata."))
-        read = sourceRead(headers, context, source)
+        _ <- RequestRules.checkOntoItself(source, bucket, key, metadata)
+        read = sourceRead(headers, context, source, tags)
         seen = SourceVersion()
       yield (read, seen) -> CopyObjectRequest(
         Authorization.ofWrite(request, context, precondition, acl, tags.getOrElse(ObjectTags.Empty), lock),
         read.authorize, bucket, key, source, context.account, metadata,
         info =>
           seen.id = info.versionId
-          for
-            _ <- read.found(info)
-            _ <- mayTakeTags(read, source, tags, info)
-            _ <- selectSource(headers, info)
-          yield (),
+          read.select(info, Preconditions.checkCopySource(headers, _)).flatMap(_ => checkChecksum(headers, info)),
         precondition, AclHeaders.toStore(acl), tags, lock)
     checked match
       case Left(error) => Future.failed(error)
       case Right(((read, seen), copy)) =>
         copied(request, read, backend.copyObject(copy)).flatMap: made =>
-          mayTakeTags(read, copy.source, copy.tags, made)
+          read.mayTakeTags(made)
             .fold(Future.failed, _ => Future.successful(result(made, seen.id)))
-
-  /** Whether a copy may have the tags of `info`: always if it `replaced` the source's, else only if there are none or
-    * the requester may read them. Of the source, before the copy; and of the copy, whose backend may not have asked.
-    * Only for a requester found to be allowed the object itself, as the refusal tells that it has tags.
-    */
-  private def mayTakeTags(read: JudgedRead, source: CopySource, replaced: Option[ObjectTags], info: ObjectInfo)
-    : Either[S3Error, Unit] =
-    def needed = Authorization.ofVersion(S3Action.GetObjectTagging, source.versionId).name
-    Either.cond(replaced.isDefined || info.tags.isEmpty || read.maySeeTags, (), S3Error.AccessDenied(
-      s"Access Denied: the source has tags, which you may not read ($needed). To copy it without them, send " +
-        "x-amz-tagging-directive: REPLACE."))
 
   def uploadPartCopy(request: S3Request, context: RequestContext): Future[HttpResponse] =
     val (bucket, key) = objectOf(request)
@@ -77,7 +57,8 @@ final class CopyOperation(backend: StorageBackend, clock: Clock)(using Execution
         _ <- MultipartOperations.refusedPartHeader(headers).orElse(refusedSourceEncryption(headers)).toLeft(())
         source <- parseSource(headers.get(SourceHeader).getOrElse(""))
         range <- sourceRange(headers)
-        read = sourceRead(headers, context, source)
+        // A part takes no tags of the source
+        read = sourceRead(headers, context, source, Some(ObjectTags.Empty))
         seen = SourceVersion()
       yield (read, seen) -> UploadPartCopyRequest(Authorization.ofRequest(request, context, S3Action.PutObject),
         read.authorize, bucket, key, request.query.get("uploadId").getOrElse(""), partNumber, source,
@@ -92,19 +73,16 @@ final class CopyOperation(backend: StorageBackend, clock: Clock)(using Execution
   /** What `copy` made of its source, if it had the source's info judged. A backend that did not has already written,
     * but its copy is not answered as made. A source that is a delete marker, named by its id, is `InvalidRequest`.
     */
-  private def copied[T](request: S3Request, read: JudgedRead, copy: => Future[T]): Future[T] =
-    val judged = read.hiding(copy).recoverWith:
-      case _: S3Error.DeleteMarkerRead => Future.failed(S3Error.InvalidRequest(
-        "The source of a copy request may not specifically refer to a delete marker by version id."))
-    ObjectOperations.unnamed(request)(judged).flatMap: made =>
+  private def copied[T](request: S3Request, read: CopySourceRead, copy: => Future[T]): Future[T] =
+    ObjectOperations.unnamed(request)(read.reading(copy)).flatMap: made =>
       if read.isJudged then Future.successful(made) else Future.failed(S3Error.AccessDenied())
 
   /** The read of `source`, which the requester must be allowed, and whose bucket's owner must be the one
     * `x-amz-source-expected-bucket-owner` names, if sent.
     */
-  private def sourceRead(headers: Headers, context: RequestContext, source: CopySource): JudgedRead =
-    JudgedRead(context.requester, source.key, headers.getAll(ExpectedOwnerHeader).map(_.trim),
-      versionId = source.versionId)
+  private def sourceRead(headers: Headers, context: RequestContext, source: CopySource,
+    tags: Option[ObjectTags]): CopySourceRead =
+    CopySourceRead(context.requester, source, tags, headers.getAll(ExpectedOwnerHeader).map(_.trim))
 
   private def partResult(part: PartInfo, sourceVersion: Option[String]): HttpResponse =
     val w = XmlWriter()
@@ -162,8 +140,7 @@ object CopyOperation:
       _ <- Either.cond(slash > 0 && slash < named.length - 1, (),
         invalid("Copy Source must mention the source bucket and key: sourcebucket/sourcekey"))
       key = named.substring(slash + 1)
-      keyBytes = key.getBytes(UTF_8).length
-      _ <- Either.cond(keyBytes <= Router.MaxKeyBytes, (), S3Error.KeyTooLongError(keyBytes, Router.MaxKeyBytes))
+      _ <- RequestRules.checkKey(key)
     yield CopySource(named.substring(0, slash), key, versionId)
 
   /** What a CopyObject refuses beyond what a PUT does: a range of the source, and the source's encryption. */
@@ -204,10 +181,6 @@ object CopyOperation:
       case Some("REPLACE") => Right(true)
       case Some(v) => Left(S3Error.InvalidArgument(s"Unknown $name", Some(name -> v)))
 
-  private def checkSize(size: Long, max: Long): Either[S3Error, Unit] =
-    Either.cond(size <= max, (), S3Error.InvalidRequest(
-      s"The specified copy source is larger than the maximum allowable size for a copy source: $max"))
-
   /** What an UploadPartCopy takes of the source: its conditions are judged, then the range, which must lie within it
     * (unlike a GET's, it is not cut short), then the size of what is copied.
     */
@@ -217,21 +190,16 @@ object CopyOperation:
       _ <- Preconditions.checkCopySource(headers, info)
       _ <- Either.cond(range.forall(_.last < info.size), (),
         S3Error.InvalidRange(headers.get(RangeHeader).getOrElse(""), info.size))
-      _ <- checkSize(range.fold(info.size)(_.length), Multipart.MaxPartSize)
+      _ <- CopySourceRead.checkSize(range.fold(info.size)(_.length), Multipart.MaxPartSize)
     yield range
 
-  /** Judged on the source: the `x-amz-copy-source-if-*` conditions, then S3's limit on what one CopyObject copies,
-    * then `x-amz-checksum-algorithm`, which only the source's own full-object checksum satisfies (another would need
-    * the data read).
+  /** Judged on the source after `CopySourceRead.select`: `x-amz-checksum-algorithm`, which only the source's own
+    * full-object checksum satisfies (another would need the data read).
     */
-  private def selectSource(headers: Headers, info: ObjectInfo): Either[S3Error, Unit] =
-    for
-      _ <- Preconditions.checkCopySource(headers, info)
-      _ <- checkSize(info.size, ObjectOperations.MaxPutBytes)
-      _ <- headers.get("x-amz-checksum-algorithm").map(_.trim) match
-        case None => Right(())
-        case Some(name) =>
-          val own = info.checksum.filter(_.checksumType == ChecksumType.FullObject).map(_.algorithm)
-          Either.cond(ChecksumAlgorithm.fromName(name).exists(own.contains), (), S3Error.NotImplemented(
-            s"A copy cannot compute a $name checksum: only the source's own full-object checksum is kept"))
-    yield ()
+  private def checkChecksum(headers: Headers, info: ObjectInfo): Either[S3Error, Unit] =
+    headers.get("x-amz-checksum-algorithm").map(_.trim) match
+      case None => Right(())
+      case Some(name) =>
+        val own = info.checksum.filter(_.checksumType == ChecksumType.FullObject).map(_.algorithm)
+        Either.cond(ChecksumAlgorithm.fromName(name).exists(own.contains), (), S3Error.NotImplemented(
+          s"A copy cannot compute a $name checksum: only the source's own full-object checksum is kept"))

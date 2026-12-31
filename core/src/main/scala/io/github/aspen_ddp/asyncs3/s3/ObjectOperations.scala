@@ -111,8 +111,8 @@ final class ObjectOperations(backend: StorageBackend, clock: Clock)(using Execut
       case Left(error) => Future.failed(error)
       case Right(condition) =>
         val versionId = versionIdOf(request)
-        val actions = Authorization.deleting(condition).map(Authorization.ofVersion(_, versionId))
-        val authorize = Authorization.ofRequest(request, context, actions*)
+        val authorize = RequestRules.ofDelete(context.requester, bucket, key, versionId, condition,
+          Authorization.expectedOwners(request))
         val bypass = ObjectLockHeaders.bypass(request.http.headers, context.requester)
         unnamed(request)(
           backend.deleteObject(DeleteObjectRequest(authorize, bucket, key, versionId, condition, bypass)))

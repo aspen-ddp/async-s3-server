@@ -1,7 +1,7 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.Requester
-import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo, ObjectLock}
+import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, ObjectInfo, ObjectLock, ObjectTags}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.control.NonFatal
 
@@ -17,7 +17,7 @@ import scala.util.control.NonFatal
   * may list the bucket's versions is told: nor is anyone else told of the marker behind a missing key. That is judged
   * on the access the read itself was.
   */
-private[s3] final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String],
+final class JudgedRead(requester: Requester, key: String, expectedOwners: Seq[String],
   reads: Set[S3Action] = Set(S3Action.GetObject), versionId: Option[String] = None):
   // All volatile, as the backend may call from any thread.
   /** The access `authorize` last passed, `None` once it has refused one since. */
@@ -62,6 +62,14 @@ private[s3] final class JudgedRead(requester: Requester, key: String, expectedOw
   def visible(lock: ObjectLock): ObjectLock =
     ObjectLock(lock.retention.filter(_ => maySee(S3Action.GetObjectRetention)),
       lock.hold.filter(_ => maySee(S3Action.GetObjectLegalHold)))
+
+  /** `info`, found under the access last passed, for a caller that is not HTTP: what the requester may see of it, the
+    * owner shown, and no ACL. Throws `AccessDenied` while the read is not judged.
+    */
+  def shown(info: ObjectInfo): ObjectInfo =
+    val access = passed.filter(_ => judged).getOrElse(throw S3Error.AccessDenied())
+    Authorization.shownListed(access, info).copy(
+      tags = if maySeeTags then info.tags else ObjectTags.Empty, lock = visible(info.lock))
 
   private def maySee(action: S3Action): Boolean = judged && passed.exists(allows(action, _))
 

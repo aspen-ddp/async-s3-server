@@ -2,7 +2,7 @@ package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.auth.{AccountId, Anonymous, Requester}
 import io.github.aspen_ddp.asyncs3.storage.{Authorize, BucketAccess, CannedAcl, DeleteCondition, KeyPattern,
-  LegalHold, ObjectAcl, ObjectLock, ObjectOwnership, ObjectTags, Permission, WritePrecondition}
+  LegalHold, ObjectAcl, ObjectInfo, ObjectLock, ObjectOwnership, ObjectTags, Permission, WritePrecondition}
 
 /** What a request is checked for, by the name S3's policies use. Several operations may share one. */
 enum S3Action(val name: String):
@@ -228,6 +228,11 @@ object Authorization:
     Either.cond(ownership != ObjectOwnership.BucketOwnerEnforced || access.acl == CannedAcl.Private, (),
       S3Error.InvalidBucketAclWithObjectOwnership())
 
+  /** `info` as a listing shows it of an object: the owner shown, and neither tags, lock nor ACL. */
+  def shownListed(access: BucketAccess, info: ObjectInfo): ObjectInfo =
+    info.copy(owner = shownOwner(access, info.owner, info.acl), acl = ObjectAcl(), tags = ObjectTags.Empty,
+      lock = ObjectLock.None)
+
   /** The account shown as the owner of an object that `writer` wrote. No right depends on it. */
   def shownOwner(access: BucketAccess, writer: AccountId, acl: ObjectAcl): AccountId = access.ownership match
     case Some(ObjectOwnership.BucketOwnerEnforced) => access.owner
@@ -304,14 +309,13 @@ object Authorization:
       case Resource.Service => throw IllegalArgumentException("not a bucket or an object")
     authorizeAll(context.requester, actions, bucket, key, expectedOwners(request))
 
-  /** The check of a write of the request's object: the requester's rights, then the ACL asked for, then, if it asks for
-    * a `lock`, that the bucket has Object Lock.
-    */
+  /** `RequestRules.ofPut` of the request's object. */
   private[s3] def ofWrite(request: S3Request, context: RequestContext, precondition: Option[WritePrecondition],
     asked: Option[AskedAcl], tags: ObjectTags, lock: ObjectLock): Authorize =
-    val rights = ofRequest(request, context, writing(precondition, asked, tags, lock)*)
-    val taking = alsoTaking(rights, asked, onObject = true)
-    if lock == ObjectLock.None then taking else alsoTakingLocks(taking)
+    val (bucket, key) = request.resource match
+      case Resource.Object(bucket, key) => (bucket, key)
+      case other => throw IllegalArgumentException(s"not an object: $other")
+    RequestRules.ofPut(context.requester, bucket, key, precondition, asked, tags, lock, expectedOwners(request))
 
   /** `rights`, then whether the bucket has Object Lock (`takesLocks`), on the same access. */
   private[s3] def alsoTakingLocks(rights: Authorize): Authorize =

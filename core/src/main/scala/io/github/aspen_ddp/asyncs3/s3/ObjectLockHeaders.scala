@@ -11,7 +11,7 @@ import java.time.Instant
 object ObjectLockHeaders:
   private val BucketEnabled = "x-amz-bucket-object-lock-enabled"
   private val Mode = "x-amz-object-lock-mode"
-  private val RetainUntil = "x-amz-object-lock-retain-until-date"
+  private[s3] val RetainUntil = "x-amz-object-lock-retain-until-date"
   private val Hold = "x-amz-object-lock-legal-hold"
   private val Bypass = "x-amz-bypass-governance-retention"
 
@@ -22,7 +22,8 @@ object ObjectLockHeaders:
     single(headers, BucketEnabled, _.toBooleanOption).map(_.getOrElse(false))
 
   /** The lock that a write asks for, `ObjectLock.None` without any of the headers. A mode without a date or a date
-    * without a mode, a value that is none, two different ones, or a date that is not after `now` is `InvalidArgument`.
+    * without a mode, a value that is none, two different ones, or a date that is not after `now`
+    * (`RequestRules.checkLock`) is `InvalidArgument`.
     */
   def asked(headers: Headers, now: Instant): Either[S3Error, ObjectLock] =
     for
@@ -30,20 +31,18 @@ object ObjectLockHeaders:
       until <- single(headers, RetainUntil, LockDates.parse)
       hold <- single(headers, Hold, text => LegalHold.values.find(_.name == text))
       retention <- (mode, until) match
-        case (Some(m), Some(at)) if at.isAfter(now) => Right(Some(ObjectRetention(m, at)))
-        case (Some(_), Some(at)) =>
-          Left(S3Error.InvalidArgument("The retain until date must be in the future",
-            Some(RetainUntil -> LockDates.render(at))))
+        case (Some(m), Some(at)) => Right(Some(ObjectRetention(m, at)))
         case (None, None) => Right(None)
         case _ => Left(S3Error.InvalidArgument(s"$RetainUntil and $Mode must both be supplied"))
-    yield ObjectLock(retention, hold)
+      lock = ObjectLock(retention, hold)
+      _ <- RequestRules.checkLock(lock, now)
+    yield lock
 
   /** Whether `headers` ask to bypass governance and `requester` has the right to. From one without it the header counts
     * as not sent, as tools send it with plain deletes too.
     */
   def bypass(headers: Headers, requester: Requester): BypassGovernance =
-    val asks = headers.get(Bypass).exists(_.trim.equalsIgnoreCase("true"))
-    access => asks && Authorization.allows(requester, S3Action.BypassGovernanceRetention, access)
+    RequestRules.bypass(requester, headers.get(Bypass).exists(_.trim.equalsIgnoreCase("true")))
 
   /** The headers that show `lock`: none for what a version never had. */
   private[s3] def shown(lock: ObjectLock): Seq[(String, String)] =

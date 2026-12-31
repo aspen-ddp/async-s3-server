@@ -244,3 +244,38 @@ class JudgedReadSuite extends AnyFunSuite with HandlerTesting:
     val byAcl = JudgedRead(Other.account, "k", Nil, versionId = Some("v"))
     assert(byAcl.authorize(On) == Passed && !byAcl.isJudged)
     assert(byAcl.found(info(CannedAcl.PublicRead)) == Passed && byAcl.isJudged && !byAcl.maySeeTags)
+
+  test("shown leaves out what the reader may not see"):
+    val tags = ObjectTags.of(Seq("a" -> "b")).fold(throw _, identity)
+    val lock = ObjectLock(Some(ObjectRetention(RetentionMode.Governance, clock.instant().plusSeconds(60))),
+      Some(LegalHold.On))
+    val stored = info(CannedAcl.PublicRead).copy(tags = tags, lock = lock, versionId = Some("v"))
+    def shown(requester: Requester, access: BucketAccess): ObjectInfo =
+      val judged = read(requester)
+      assert(judged.authorize(access) == Passed && judged.found(stored) == Passed)
+      judged.shown(stored)
+    // By the ACL alone: neither tags nor lock, and the writer is the owner shown
+    assert(shown(Anonymous, On) == stored.copy(acl = ObjectAcl(), tags = ObjectTags.Empty, lock = ObjectLock.None))
+    assert(shown(Creds.account, Off) == stored.copy(acl = ObjectAcl()))
+    val written = stored.copy(owner = Other.account)
+    val judged = read(Creds.account)
+    judged.authorize(Off)
+    assert(judged.shown(written).owner == Authorization.shownOwner(Off, Other.account, written.acl))
+    assert(judged.shown(written).owner == Creds.account)
+    judged.authorize(On)
+    assert(judged.shown(written).owner == Other.account)
+
+  test("shown answers nothing while the read is not judged"):
+    val stored = info(CannedAcl.Private)
+    val unchecked = read(Creds.account)
+    assert(intercept[S3Error](unchecked.shown(stored)) == S3Error.AccessDenied())
+    val undecided = read(Anonymous)
+    undecided.authorize(On)
+    assert(intercept[S3Error](undecided.shown(stored)) == S3Error.AccessDenied())
+
+  test("an object listed shows no tags, lock or ACL"):
+    val stored = info(CannedAcl.PublicRead).copy(owner = Other.account,
+      tags = ObjectTags.of(Seq("a" -> "b")).fold(throw _, identity), lock = ObjectLock(hold = Some(LegalHold.On)))
+    val bare = stored.copy(acl = ObjectAcl(), tags = ObjectTags.Empty, lock = ObjectLock.None)
+    assert(Authorization.shownListed(On, stored) == bare)
+    assert(Authorization.shownListed(Off, stored) == bare.copy(owner = Creds.account))

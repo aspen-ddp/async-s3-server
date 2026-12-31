@@ -18,9 +18,8 @@ final class DeleteObjectsOperation(backend: StorageBackend)(using ExecutionConte
     val bucket = request.resource match
       case Resource.Bucket(name) => name
       case other => throw IllegalArgumentException(s"not a bucket: $other")
-    def authorize(id: ObjectIdentifier): Authorize = Authorization.authorizeAll(context.requester,
-      Authorization.deleting(id.condition).map(Authorization.ofVersion(_, id.versionId)), bucket, Some(id.key),
-      Authorization.expectedOwners(request))
+    def authorize(id: ObjectIdentifier): Authorize = RequestRules.ofDelete(context.requester, bucket, id.key,
+      id.versionId, id.condition, Authorization.expectedOwners(request))
     for
       // The bucket comes first, as in rgw: a missing one is NoSuchBucket whatever the body (S3Handler cancels it).
       // The requester's rights are judged by object, with the deletion.

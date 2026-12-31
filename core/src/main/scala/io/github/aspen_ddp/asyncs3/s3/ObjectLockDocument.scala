@@ -127,8 +127,9 @@ private[s3] object LegalHoldDocument:
   */
 private[s3] object LockDates:
 
-  private val First = Instant.parse("0001-01-01T00:00:00Z")
-  private val End = Instant.parse("+10000-01-01T00:00:00Z")
+  /** The years that have a calendar: from `First`, before `End`. */
+  val First: Instant = Instant.parse("0001-01-01T00:00:00Z")
+  val End: Instant = Instant.parse("+10000-01-01T00:00:00Z")
 
   def parse(text: String): Option[Instant] =
     val parsed =

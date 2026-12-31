@@ -1,7 +1,6 @@
 package io.github.aspen_ddp.asyncs3.s3
 
 import io.github.aspen_ddp.asyncs3.http.HttpRequest
-import java.nio.charset.StandardCharsets.UTF_8
 
 /** Decoded query parameters, in order. Names are case-sensitive; a parameter without `=` has the value `""`. */
 final case class QueryParams(entries: Vector[(String, String)]):
@@ -105,7 +104,7 @@ object Router:
   def route(request: HttpRequest): Either[S3Error, S3Request] =
     for
       resource <- parseResource(request.rawPath)
-      _ <- checkKeyLength(resource)
+      _ <- checkKeyOf(resource)
       query <- QueryParams.parse(request.rawQuery).toRight(InvalidURI())
       operation <- operation(request, resource, query)
     yield S3Request(operation, resource, query, request, request)
@@ -131,10 +130,8 @@ object Router:
         UriCodec.decode(rawKey, plusIsSpace = false).toRight(InvalidURI()).map: key =>
           if key.isEmpty then Resource.Bucket(bucket) else Resource.Object(bucket, key)
 
-  private def checkKeyLength(resource: Resource): Either[S3Error, Unit] = resource match
-    case Resource.Object(_, key) =>
-      val keyBytes = key.getBytes(UTF_8).length
-      Either.cond(keyBytes <= MaxKeyBytes, (), KeyTooLongError(keyBytes, MaxKeyBytes))
+  private def checkKeyOf(resource: Resource): Either[S3Error, Unit] = resource match
+    case Resource.Object(_, key) => RequestRules.checkKey(key)
     case _ => Right(())
 
   /** S3's name for the kind of `resource`, in errors. */

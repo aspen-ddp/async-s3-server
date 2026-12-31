@@ -15,37 +15,24 @@ object ObjectHeaders:
 
   private val MetaPrefix = "x-amz-meta-"
 
-  /** The content headers as received (byte strings), `aws-chunked` taken out of `Content-Encoding`, and the
-    * `x-amz-meta-*` headers, names lowercased, in first-appearance order, repeats joined with `,`, their values decoded
-    * as [[MetadataText]] says (and sized in UTF-8 bytes).
+  /** The content headers as received (byte strings) and the `x-amz-meta-*` headers without that prefix, their values
+    * decoded as [[MetadataText]] says, stored as `RequestRules.stored` says (and sized in UTF-8 bytes).
     */
   def metadata(headers: Headers): Either[S3Error, ObjectMetadata] =
-    val user = scala.collection.mutable.LinkedHashMap.empty[String, String]
-    for (n, v) <- headers.entries do
-      val name = n.toLowerCase(Locale.ROOT)
-      if name.startsWith(MetaPrefix) then
-        val key = name.substring(MetaPrefix.length)
-        val text = MetadataText.decode(v)
-        user(key) = user.get(key).fold(text)(_ + "," + text)
-    val size = user.iterator.map((k, v) => k.length + v.getBytes(UTF_8).length).sum
-    if size > MaxUserMetadataBytes then Left(S3Error.MetadataTooLarge(size, MaxUserMetadataBytes))
-    else
-      Right(ObjectMetadata(
-        contentType = headers.get("Content-Type"),
-        contentEncoding = headers.get("Content-Encoding").flatMap(withoutAwsChunked),
-        contentDisposition = headers.get("Content-Disposition"),
-        contentLanguage = headers.get("Content-Language"),
-        cacheControl = headers.get("Cache-Control"),
-        expires = headers.get("Expires"),
-        user = user.toVector))
-
-  /** The value as received when it has no `aws-chunked` coding; else the other codings joined with `, `. */
-  private def withoutAwsChunked(v: String): Option[String] =
-    val all = v.split(',').iterator.map(_.trim).filter(_.nonEmpty).toSeq
-    val codings = all.filterNot(_.equalsIgnoreCase("aws-chunked"))
-    if codings.isEmpty then None
-    else if codings.length == all.length then Some(v)
-    else Some(codings.mkString(", "))
+    val user =
+      for
+        (n, v) <- headers.entries
+        name = n.toLowerCase(Locale.ROOT)
+        if name.startsWith(MetaPrefix)
+      yield name.substring(MetaPrefix.length) -> MetadataText.decode(v)
+    RequestRules.stored(ObjectMetadata(
+      contentType = headers.get("Content-Type"),
+      contentEncoding = headers.get("Content-Encoding"),
+      contentDisposition = headers.get("Content-Disposition"),
+      contentLanguage = headers.get("Content-Language"),
+      cacheControl = headers.get("Cache-Control"),
+      expires = headers.get("Expires"),
+      user = user))
 
   private val Overrides = Seq(
     "response-content-type" -> "Content-Type",

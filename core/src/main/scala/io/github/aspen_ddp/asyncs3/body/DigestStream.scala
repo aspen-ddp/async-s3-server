@@ -18,6 +18,14 @@ final case class BodyDigests(length: Long, md5: Array[Byte], checksum: Option[(C
   def md5Hex: String = md5.map(b => f"${b & 0xFF}%02x").mkString
   def checksumBase64: Option[String] = checksum.map((alg, d) => alg.encode(d))
 
+object BodyDigests:
+  /** Those of a body held in memory that was sent without a checksum: its MD5 and, defaulted, its CRC64NVME. */
+  def of(bytes: Array[Byte]): BodyDigests =
+    val checksum = ChecksumAlgorithm.CRC64NVME.newDigest()
+    checksum.update(ByteBuffer.wrap(bytes))
+    BodyDigests(bytes.length, MessageDigest.getInstance("MD5").digest(bytes),
+      Some(ChecksumAlgorithm.CRC64NVME -> checksum.result()), checksumDefaulted = true)
+
 /** A checksum sent as a trailer of an aws-chunked body: `value` is the trailer as sent, readable once the stream
   * carrying it has ended.
   */
